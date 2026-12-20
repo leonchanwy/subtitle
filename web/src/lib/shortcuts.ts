@@ -1,0 +1,295 @@
+// 字幕校對的鍵盤快捷鍵：預設照 Premiere Pro 的預設鍵，也可以讀使用者匯出的 Premiere 快捷鍵檔（.kys）。
+
+export type Action =
+  | "togglePlay"
+  | "shuttleLeft"
+  | "stop"
+  | "shuttleRight"
+  | "stepBack"
+  | "stepBack5"
+  | "stepForward"
+  | "stepForward5"
+  | "prevCue"
+  | "nextCue"
+  | "split"
+  | "merge"
+  | "setStart"
+  | "setEnd"
+  | "deleteCue"
+  | "editText"
+  | "playCue"
+  | "undo"
+  | "redo"
+  | "prevFlag"
+  | "nextFlag"
+  | "acceptSuggestion"
+  | "keepOriginal";
+
+/** mod：Mac 是 ⌘，Windows 是 Ctrl；ctrl 只在 Mac 上另外算（Mac 的 Control 鍵） */
+export type Binding = { code: string; mod?: boolean; alt?: boolean; shift?: boolean; ctrl?: boolean };
+export type Bindings = Record<Action, Binding[]>;
+
+export const ACTION_LABELS: Record<Action, string> = {
+  togglePlay: "播放／暫停",
+  shuttleLeft: "倒退",
+  stop: "停止",
+  shuttleRight: "播放／加速",
+  stepBack: "往前一格",
+  stepBack5: "往前五格",
+  stepForward: "往後一格",
+  stepForward5: "往後五格",
+  prevCue: "上一句",
+  nextCue: "下一句",
+  split: "在播放點切開",
+  merge: "和下一句合併",
+  setStart: "把起點設到播放點",
+  setEnd: "把終點設到播放點",
+  deleteCue: "刪掉這句",
+  editText: "改字",
+  playCue: "播放這一句",
+  undo: "復原",
+  redo: "重做",
+  prevFlag: "上一個要確認的",
+  nextFlag: "下一個要確認的",
+  acceptSuggestion: "用 AI 的建議",
+  keepOriginal: "保留原文",
+};
+
+/** 面板上顯示的順序和分組 */
+export const ACTION_GROUPS: { title: string; actions: Action[] }[] = [
+  { title: "播放", actions: ["togglePlay", "shuttleLeft", "stop", "shuttleRight", "stepBack", "stepForward", "playCue"] },
+  { title: "移動", actions: ["prevCue", "nextCue", "prevFlag", "nextFlag"] },
+  { title: "編輯", actions: ["editText", "split", "merge", "setStart", "setEnd", "deleteCue", "undo", "redo"] },
+  { title: "AI 校對", actions: ["acceptSuggestion", "keepOriginal"] },
+];
+
+const k = (code: string, m: Omit<Binding, "code"> = {}): Binding => ({ code, ...m });
+
+/** Premiere Pro 的預設鍵（Mac 的 ⌘ 在 Windows 是 Ctrl） */
+export const DEFAULT_BINDINGS: Bindings = {
+  togglePlay: [k("Space")],
+  shuttleLeft: [k("KeyJ")],
+  stop: [k("KeyK")],
+  shuttleRight: [k("KeyL")],
+  stepBack: [k("ArrowLeft")],
+  stepBack5: [k("ArrowLeft", { shift: true })],
+  stepForward: [k("ArrowRight")],
+  stepForward5: [k("ArrowRight", { shift: true })],
+  prevCue: [k("ArrowUp")],
+  nextCue: [k("ArrowDown")],
+  split: [k("KeyK", { mod: true })],
+  merge: [k("KeyM", { alt: true })],
+  setStart: [k("KeyI"), k("KeyQ")],
+  setEnd: [k("KeyO"), k("KeyW")],
+  deleteCue: [k("Backspace"), k("Delete")],
+  editText: [k("Enter")],
+  playCue: [k("Space", { shift: true })],
+  undo: [k("KeyZ", { mod: true })],
+  redo: [k("KeyZ", { mod: true, shift: true })],
+  prevFlag: [k("KeyM", { mod: true, shift: true })],
+  nextFlag: [k("KeyM", { shift: true })],
+  acceptSuggestion: [k("Enter", { mod: true })],
+  keepOriginal: [k("Backspace", { mod: true })],
+};
+
+// Premiere 指令名稱 → 這裡的動作
+const COMMANDS: Record<string, Action> = {
+  "cmd.transport.toggleplay": "togglePlay",
+  "cmd.transport.shuttle.left": "shuttleLeft",
+  "cmd.transport.shuttle.right": "shuttleRight",
+  "cmd.transport.shuttle.stop": "stop",
+  "cmd.transport.stop": "stop",
+  "cmd.transport.step.back": "stepBack",
+  "cmd.transport.step.back.five": "stepBack5",
+  "cmd.transport.step.forward": "stepForward",
+  "cmd.transport.step.forward.five": "stepForward5",
+  "cmd.tlnav.prev.edit": "prevCue",
+  "cmd.tlnav.next.edit": "nextCue",
+  "cmd.timeline.goto.prev.caption.trackitem": "prevCue",
+  "cmd.timeline.goto.next.caption.trackitem": "nextCue",
+  "cmd.sequence.razorateditline": "split",
+  "cmd.caption.edit.split": "split",
+  "cmd.caption.edit.merge": "merge",
+  "cmd.common.setin": "setStart",
+  "cmd.sequence.rippletrimpreviousedittoplayhead": "setStart",
+  "cmd.sequence.extendpreviousedittoplayhead": "setStart",
+  "cmd.tlnav.trim.in.to.cti": "setStart",
+  "cmd.common.setout": "setEnd",
+  "cmd.sequence.rippletrimnextedittoplayhead": "setEnd",
+  "cmd.sequence.extendnextedittoplayhead": "setEnd",
+  "cmd.tlnav.trim.out.to.cti": "setEnd",
+  "cmd.edit.rippledelete": "deleteCue",
+  "cmd.edit.clear": "deleteCue",
+  "cmd.text.edit.segment": "editText",
+  "cmd.transport.playintoout": "playCue",
+  "cmd.edit.undo": "undo",
+  "cmd.edit.redo": "redo",
+  "cmd.marker.gotomarker.previous": "prevFlag",
+  "cmd.marker.gotomarker.next": "nextFlag",
+};
+
+// 只讀這幾個面板的設定，順序代表同一個鍵衝突時誰優先
+const CONTEXTS = ["context.global", "context.timeline", "context.com.adobe.dva.text", "context.program.monitor"];
+
+const SPECIAL: Record<number, string> = {
+  1: "Space",
+  2: "Backspace",
+  4: "Enter",
+  35: "Delete",
+  36: "Home",
+  37: "End",
+  38: "PageUp",
+  39: "PageDown",
+  42: "ArrowLeft",
+  43: "ArrowRight",
+  44: "ArrowUp",
+  45: "ArrowDown",
+};
+const PUNCT: Record<string, string> = {
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+  ";": "Semicolon",
+  "'": "Quote",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  "\\": "Backslash",
+  "-": "Minus",
+  "=": "Equal",
+  "`": "Backquote",
+};
+
+/** Premiere 的 virtualkey 換成瀏覽器的 KeyboardEvent.code；認不得的回傳 null */
+export function virtualKeyToCode(vk: number): string | null {
+  if (vk >= 0x80000000) {
+    const ch = String.fromCharCode(vk - 0x80000000).toUpperCase();
+    if (/^[A-Z]$/.test(ch)) return `Key${ch}`;
+    if (/^[0-9]$/.test(ch)) return `Digit${ch}`;
+    return PUNCT[ch] ?? null;
+  }
+  return SPECIAL[vk] ?? null;
+}
+
+export type ParsedKys = { bindings: Bindings; found: Action[]; platform: string };
+
+/** 讀 Premiere 匯出的 .kys（XML）。檔案裡沒設定的動作沿用預設鍵。 */
+export function parseKys(xml: string): ParsedKys {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length || !doc.querySelector("PremiereData shortcuts")) throw new Error("這不是 Premiere 的快捷鍵檔（.kys）。");
+  const shortcuts = doc.querySelector("PremiereData shortcuts")!;
+  const platform = shortcuts.querySelector(":scope > platform")?.textContent?.trim() ?? "";
+  const mac = platform === "macintosh";
+  const fromFile: Partial<Record<Action, Binding[]>> = {};
+  const used = new Set<string>();
+  for (const ctxName of CONTEXTS) {
+    const ctx = shortcuts.querySelector(`:scope > ${ctxName.replace(/\./g, "\\.")}`);
+    if (!ctx) continue;
+    for (const item of Array.from(ctx.children)) {
+      if (!item.tagName.startsWith("item.")) continue;
+      const cmd = item.querySelector(":scope > commandname")?.textContent?.trim() ?? "";
+      const vkText = item.querySelector(":scope > virtualkey")?.textContent?.trim();
+      const action = COMMANDS[cmd];
+      if (!action || !vkText) continue;
+      const code = virtualKeyToCode(Number(vkText));
+      if (!code) continue;
+      const flag = (n: string) => item.querySelector(`:scope > modifier\\.${n}`)?.textContent?.trim() === "true";
+      const b: Binding = mac
+        ? { code, mod: flag("command"), alt: flag("opt"), shift: flag("shift"), ctrl: flag("ctrl") }
+        : { code, mod: flag("ctrl"), alt: flag("alt") || flag("opt"), shift: flag("shift") };
+      const sig = bindingKey(b);
+      if (used.has(sig)) continue; // 同一個鍵只給第一個動作
+      used.add(sig);
+      (fromFile[action] ??= []).push(b);
+    }
+  }
+  const found = Object.keys(fromFile) as Action[];
+  const bindings = { ...DEFAULT_BINDINGS } as Bindings;
+  for (const a of found) bindings[a] = fromFile[a]!;
+  // 檔案沒提到的動作用預設鍵，但不能和檔案裡已經用掉的鍵衝突
+  for (const a of Object.keys(DEFAULT_BINDINGS) as Action[]) {
+    if (found.includes(a)) continue;
+    bindings[a] = DEFAULT_BINDINGS[a].filter((b) => !used.has(bindingKey(b)));
+  }
+  return { bindings, found, platform };
+}
+
+export function bindingKey(b: Binding): string {
+  return [b.mod ? "M" : "", b.alt ? "A" : "", b.shift ? "S" : "", b.ctrl ? "C" : "", b.code].join("-");
+}
+
+export const isMacPlatform = () => typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+export function matches(e: Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">, b: Binding, mac = isMacPlatform()): boolean {
+  if (e.code !== b.code) return false;
+  if (!!e.altKey !== !!b.alt || !!e.shiftKey !== !!b.shift) return false;
+  if (mac) return !!e.metaKey === !!b.mod && !!e.ctrlKey === !!b.ctrl;
+  return !!e.ctrlKey === !!(b.mod || b.ctrl) && !e.metaKey;
+}
+
+export function actionFor(e: Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">, bindings: Bindings, mac = isMacPlatform()): Action | null {
+  for (const a of Object.keys(bindings) as Action[]) if (bindings[a].some((b) => matches(e, b, mac))) return a;
+  return null;
+}
+
+const CODE_LABEL: Record<string, string> = {
+  Space: "空白鍵",
+  Backspace: "⌫",
+  Delete: "Del",
+  Enter: "↩",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  PageUp: "PgUp",
+  PageDown: "PgDn",
+  Home: "Home",
+  End: "End",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Semicolon: ";",
+  Quote: "'",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Minus: "-",
+  Equal: "=",
+  Backquote: "`",
+};
+
+export function formatBinding(b: Binding, mac = isMacPlatform()): string {
+  const key = CODE_LABEL[b.code] ?? b.code.replace(/^Key|^Digit/, "");
+  const parts: string[] = [];
+  if (mac) {
+    if (b.ctrl) parts.push("⌃");
+    if (b.alt) parts.push("⌥");
+    if (b.shift) parts.push("⇧");
+    if (b.mod) parts.push("⌘");
+    return parts.join("") + key;
+  }
+  if (b.mod || b.ctrl) parts.push("Ctrl");
+  if (b.alt) parts.push("Alt");
+  if (b.shift) parts.push("Shift");
+  return [...parts, key].join("+");
+}
+
+const STORE_KEY = "atsub.shortcuts";
+export type StoredShortcuts = { name: string; bindings: Bindings; found: Action[] };
+
+export function loadShortcuts(): StoredShortcuts | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(STORE_KEY) ?? "null") as StoredShortcuts | null;
+    if (v && v.bindings && typeof v.name === "string") return { ...v, bindings: { ...DEFAULT_BINDINGS, ...v.bindings } };
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+export function saveShortcuts(s: StoredShortcuts | null) {
+  try {
+    if (s) localStorage.setItem(STORE_KEY, JSON.stringify(s));
+    else localStorage.removeItem(STORE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
