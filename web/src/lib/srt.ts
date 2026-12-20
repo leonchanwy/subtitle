@@ -1,4 +1,5 @@
 // SRT 讀取與輸出，邏輯對應 SubtitleX 的 SubtitleProcessor
+import type { Episode } from "./pipeline/types";
 
 export type Subtitle = { id: string; timestamp: string; text: string };
 
@@ -112,26 +113,34 @@ export function baseName(fileName: string): string {
 
 const HANDOFF_KEY = "atsub.handoff";
 
-/** langs：華馬混講時每句講的語言（"zh"、"ms" 或 "en"），順序和字幕一樣 */
-export function handOff(name: string, content: string, preset?: string, langs?: string[]) {
+/**
+ * langs：華馬混講時每句講的語言（"zh"、"ms" 或 "en"），順序和字幕一樣。
+ * episode：新流程的每句一筆資料（原文鎖定後交給翻譯）；太大放不進 sessionStorage 時只交 SRT。
+ */
+export function handOff(name: string, content: string, preset?: string, langs?: string[], episode?: Episode) {
   try {
-    sessionStorage.setItem(HANDOFF_KEY, JSON.stringify({ name, content, preset, langs }));
+    sessionStorage.setItem(HANDOFF_KEY, JSON.stringify({ name, content, preset, langs, ...(episode ? { episode } : {}) }));
   } catch {
-    /* ignore */
+    try {
+      sessionStorage.setItem(HANDOFF_KEY, JSON.stringify({ name, content, preset, langs }));
+    } catch {
+      /* ignore */
+    }
   }
 }
 
-/** 取出交接的字幕檔，取一次就清掉；preset 是上一步用的斷句風格（例如 ccy-long） */
-export function takeHandoff(): { file: File; preset?: string; langs?: ("zh" | "ms" | "en")[] } | null {
+/** 取出交接的字幕檔，取一次就清掉；preset 是上一步用的斷句風格（例如 ccy-long）；episode 是新流程的資料（有的話） */
+export function takeHandoff(): { file: File; preset?: string; langs?: ("zh" | "ms" | "en")[]; episode?: Episode } | null {
   try {
     const raw = sessionStorage.getItem(HANDOFF_KEY);
     if (!raw) return null;
     sessionStorage.removeItem(HANDOFF_KEY);
-    const { name, content, preset, langs } = JSON.parse(raw) as { name: string; content: string; preset?: string; langs?: unknown };
+    const { name, content, preset, langs, episode } = JSON.parse(raw) as { name: string; content: string; preset?: string; langs?: unknown; episode?: Episode };
     if (typeof content !== "string" || !content) return null;
     const file = new File([content], typeof name === "string" && name ? name : "subtitle.srt", { type: "text/plain" });
     const okLangs = Array.isArray(langs) && langs.every((l) => l === "zh" || l === "ms" || l === "en") ? (langs as ("zh" | "ms" | "en")[]) : undefined;
-    return { file, preset: typeof preset === "string" ? preset : undefined, langs: okLangs };
+    const okEpisode = episode && episode.v === 1 && Array.isArray(episode.lines) ? episode : undefined;
+    return { file, preset: typeof preset === "string" ? preset : undefined, langs: okLangs, ...(okEpisode ? { episode: okEpisode } : {}) };
   } catch {
     return null;
   }

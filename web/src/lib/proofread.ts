@@ -1,6 +1,6 @@
 // 校對頁的鍵盤校對：播放速度、跳句、「之後回來看」標記、各家版本、人手修正紀錄和名詞表提示。
 // 這裡只放不碰畫面的邏輯，校對畫面（pages/SubtitlePreview.tsx）和測試都用這裡的函式。
-import type { Candidate, CandidateSource } from "./pipeline/types";
+import type { Candidate, CandidateSource, LineFlag } from "./pipeline/types";
 import type { ReviewedCue } from "./review";
 import { type Glossary, type GlossaryGroup, entryKey, glossaryEntries } from "./glossary";
 import { kvGet, kvList, kvSet } from "./store";
@@ -9,9 +9,20 @@ import { kvGet, kvList, kvSet } from "./store";
  * 校對頁的一句。除了 ReviewedCue 的欄位，還可以帶：
  * - marked：使用者按 M 標記「之後回來看」（和 AI 的「要確認」是兩回事），跟著自動存檔一起存
  * - speaker：說話者編號（轉錄服務給的，之後才會有）
- * - candidates：各家在這句時間範圍聽到的內容（核心型別 LineRecord.candidates，之後校對頁會改讀 LineRecord）
+ * - candidates：各家在這句時間範圍聽到的內容（核心型別 LineRecord.candidates）
+ * - id：對應的 LineRecord 編號（新流程才有）；校對頁改字、切開、合併後用它寫回 LineRecord（見 lineCues.ts）
+ * - speakerName：使用者指定「這是誰」的名字（同一個說話者編號的句子一起套用）
+ * - flags、flagNotes：LineRecord 的旗標和白話原因（校對頁用來篩選高風險句）
  */
-export type ProofCue = ReviewedCue & { marked?: boolean; speaker?: string; candidates?: Candidate[] };
+export type ProofCue = ReviewedCue & {
+  marked?: boolean;
+  speaker?: string;
+  speakerName?: string;
+  candidates?: Candidate[];
+  id?: string;
+  flags?: LineFlag[];
+  flagNotes?: Partial<Record<LineFlag, string>>;
+};
 
 // ---------- 播放速度 ----------
 
