@@ -2222,3 +2222,26 @@ p.cost-line {
 .fallback-note::before {
   content: "ⓘ ";
 }
+.error-screen {
+  padding: 28px;
+}
+.error-screen h2 {
+  margin: 0 0 8px;
+}
+.error-screen .actions {
+  flex-wrap: wrap;
+  margin: 14px 0 6px;
+}
+.resume-card {
+  border: 1px solid var(--accent);
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.resume-card p {
+  margin: 0 0 10px;
+}
+.resume-card .actions {
+  flex-wrap: wrap;
+}

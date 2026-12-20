@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RunButton, Section, Segmented, PriceLine, modelPrice, useSrtStats } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { translateCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import {
@@ -56,6 +56,8 @@ export default function Translate() {
   const [result, setResult] = useState<{ subs: Subtitle[]; trans: Translation[]; lang1: string; lang2: string; name: string } | null>(null);
   const [formatIdx, setFormatIdx] = useState(0);
   const abort = useRef<AbortController | null>(null);
+  const [downloaded, setDownloaded] = useState(false);
+  useLeaveWarning(!!result && !downloaded);
 
   // 取得 OpenAI 可用模型（失敗就用預設值）
   useEffect(() => {
@@ -128,6 +130,7 @@ export default function Translate() {
       const { results, fatalError } = await translator.translateAll(subs);
       const trans = mixed ? keepSpokenLines(subs, results, handoff?.file === file ? handoff?.langs : undefined) : results;
       setResult({ subs, trans, lang1, lang2, name: baseName(file.name) });
+      setDownloaded(false);
       setFormatIdx(0);
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);
       else setNotice(`完成，共 ${subs.length} 條，花了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒。`);
@@ -298,7 +301,7 @@ export default function Translate() {
               </option>
             ))}
           </select>
-          <button className="btn primary big" onClick={() => downloadText(output, downloadFileName(fmt))}>
+          <button className="btn primary big" onClick={() => (downloadText(output, downloadFileName(fmt)), setDownloaded(true))}>
             下載 SRT
           </button>
           <CopyButton text={output} />

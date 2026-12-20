@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useSrtStats } from "../components";
+import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { correctCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
@@ -20,6 +20,8 @@ export default function Correct() {
   const [saved, setSaved] = useState(false);
   const [cues, setCues] = useState<CorrectedCue[] | null>(null);
   const stats = useSrtStats(file);
+  const [downloaded, setDownloaded] = useState(false);
+  useLeaveWarning(!!cues && !downloaded);
   const systemChars = systemPrompt(terms.split("\n").map((t) => t.trim()).filter(Boolean)).length;
   const costFor = (m: string) => (s: { lines: number; chars: number }) => correctCost(m, s, systemChars);
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -45,6 +47,7 @@ export default function Correct() {
     try {
       const r = await correctAll(provider, apiKey, model, srt, termList(), setProgress, ctrl.signal);
       setCues(r.cues);
+      setDownloaded(false);
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -129,11 +132,11 @@ export default function Correct() {
             </div>
           </div>
           <div className="actions">
-            <button className="btn primary big" onClick={() => downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt")}>
+            <button className="btn primary big" onClick={() => (downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt"), setDownloaded(true))}>
               下載修正後的 SRT
             </button>
             {Object.keys(edits).length > 0 && (
-              <button className="btn" onClick={() => downloadText(autoSrt, "corrected.srt")}>
+              <button className="btn" onClick={() => (downloadText(autoSrt, "corrected.srt"), setDownloaded(true))}>
                 下載自動修正版
               </button>
             )}

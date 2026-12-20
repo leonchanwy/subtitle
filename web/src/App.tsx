@@ -1,13 +1,30 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import { KeyDrawer, openKeys, useKeyCount } from "./components";
+import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
 import Home from "./pages/Home";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
 
-// 會用到 AI SDK 的頁面等需要時才載入，首頁比較快
-const Translate = lazy(() => import("./pages/Translate"));
-const Correct = lazy(() => import("./pages/Correct"));
-const Transcribe = lazy(() => import("./pages/Transcribe"));
+// 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
+// 網站更新後舊版的程式檔會不見，載入失敗就重新整理一次拿新版。
+function page<T>(load: () => Promise<T>) {
+  return lazy(() =>
+    load().catch((e) => {
+      if (isStaleChunkError(e) && reloadForUpdate()) return new Promise<T>(() => {});
+      throw e;
+    }) as Promise<{ default: React.ComponentType }>,
+  );
+}
+const Translate = page(() => import("./pages/Translate"));
+const Correct = page(() => import("./pages/Correct"));
+const Transcribe = page(() => import("./pages/Transcribe"));
+
+// Vite 預先載入相依檔案失敗時也一樣
+if (typeof window !== "undefined") {
+  window.addEventListener("vite:preloadError", (e) => {
+    if (reloadForUpdate()) e.preventDefault();
+  });
+}
 
 export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" };
 
@@ -27,8 +44,9 @@ export const GROUPS: { id: Route["group"]; label: string }[] = [
 // ExactSub 已經併進影音轉字幕（AI 語意斷句），舊網址轉過去
 const ALIASES: Record<string, string> = { whisper: "transcribe", exactsub: "transcribe" };
 
+/** 網址像 #/transcribe/4：第一段是頁面，後面是那一頁自己的步驟 */
 function currentPath() {
-  const p = window.location.hash.replace(/^#\/?/, "") || "";
+  const p = (window.location.hash.replace(/^#\/?/, "") || "").split(/[/?]/)[0];
   return ALIASES[p] ?? p;
 }
 
@@ -51,25 +69,25 @@ export default function App() {
     document.title = route ? `${route.label} · 字幕台` : "字幕台 · 影片轉字幕、雙語翻譯";
   }, [route]);
 
-  let page;
+  let content;
   switch (path) {
     case "translate":
-      page = <Translate />;
+      content = <Translate />;
       break;
     case "sync":
-      page = <TimeSync />;
+      content = <TimeSync />;
       break;
     case "resize":
-      page = <Resize />;
+      content = <Resize />;
       break;
     case "correct":
-      page = <Correct />;
+      content = <Correct />;
       break;
     case "transcribe":
-      page = <Transcribe />;
+      content = <Transcribe />;
       break;
     default:
-      page = <Home />;
+      content = <Home />;
   }
 
   return (
@@ -123,7 +141,9 @@ export default function App() {
         </div>
       </aside>
       <main className="content">
-        <Suspense fallback={<div className="loading">載入中…</div>}>{page}</Suspense>
+        <ErrorBoundary key={path}>
+          <Suspense fallback={<div className="loading">載入中…</div>}>{content}</Suspense>
+        </ErrorBoundary>
       </main>
       <KeyDrawer />
     </div>
