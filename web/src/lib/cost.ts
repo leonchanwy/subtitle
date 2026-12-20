@@ -140,10 +140,11 @@ export function translateCost(model: string, s: { lines: number; chars: number }
   return llmCost(model, input, out);
 }
 
-/** 錯字修正：每條字幕呼叫一次，每次都會送出規則和術語表。 */
+/** 錯字修正：每 40 條送一次（每次都帶規則和術語表），模型只回傳要改的行，抓兩成。 */
 export function correctCost(model: string, s: { lines: number; chars: number }, systemChars: number): number | null {
-  const input = s.lines * (systemChars + 30) + s.chars * TOKENS_PER_CHAR;
-  const out = s.chars * TOKENS_PER_CHAR + s.lines * (model.startsWith("claude") || model.startsWith("gpt-6") ? 150 : 50);
+  const batches = Math.max(1, Math.ceil(s.lines / 40));
+  const input = batches * (systemChars + 60) + s.chars * TOKENS_PER_CHAR + s.lines * 4;
+  const out = 0.2 * (s.chars * TOKENS_PER_CHAR + s.lines * 4) + batches * THINKING_PER_CALL;
   return llmCost(model, input, out);
 }
 
