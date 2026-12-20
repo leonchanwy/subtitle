@@ -1,0 +1,424 @@
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type Provider, clearKeys, setKey, setRemember, useKeys } from "./lib/keys";
+
+// ---------- API key 面板（從右邊滑出來） ----------
+
+type KeyField = { id: Provider; label: string; placeholder: string; hint: string; url?: boolean };
+
+export const KEY_GROUPS: { title: string; fields: KeyField[] }[] = [
+  {
+    title: "翻譯、斷句、錯字修正",
+    fields: [
+      { id: "openai", label: "OpenAI", placeholder: "sk-...", hint: "翻譯、ExactSub 斷句、錯字修正" },
+      { id: "anthropic", label: "Claude", placeholder: "sk-ant-...", hint: "翻譯（可代替 OpenAI）" },
+    ],
+  },
+  {
+    title: "轉字幕",
+    fields: [
+      { id: "elevenlabs", label: "ElevenLabs", placeholder: "Scribe", hint: "ExactSub、影音轉字幕" },
+      { id: "groq", label: "Groq", placeholder: "gsk_...", hint: "Whisper large-v3，便宜又快" },
+      { id: "google", label: "Google AI Studio", placeholder: "AIza...", hint: "Gemini Transcribe 1，有免費額度" },
+      { id: "xai", label: "xAI", placeholder: "xai-...", hint: "Grok Voice Transcribe 2.0" },
+      { id: "azure", label: "Azure Speech", placeholder: "key", hint: "MAI-Transcribe-2.5" },
+      { id: "azureEndpoint", label: "Azure 資源網址", placeholder: "https://名稱.cognitiveservices.azure.com", hint: "和上面的 key 一起用", url: true },
+    ],
+  },
+];
+
+const KEY_LABEL: Record<string, string> = Object.fromEntries(KEY_GROUPS.flatMap((g) => g.fields.map((f) => [f.id, f.label])));
+
+let drawerState: { open: boolean; focus: Provider | null } = { open: false, focus: null };
+const drawerListeners = new Set<() => void>();
+export function openKeys(focus?: Provider) {
+  drawerState = { open: true, focus: focus ?? null };
+  drawerListeners.forEach((l) => l());
+}
+function closeKeys() {
+  drawerState = { open: false, focus: null };
+  drawerListeners.forEach((l) => l());
+}
+function useDrawer() {
+  return useSyncExternalStore(
+    (cb) => {
+      drawerListeners.add(cb);
+      return () => drawerListeners.delete(cb);
+    },
+    () => drawerState,
+  );
+}
+
+export function useKeyCount() {
+  const { keys } = useKeys();
+  return KEY_GROUPS.flatMap((g) => g.fields).filter((f) => !f.url && keys[f.id]).length;
+}
+
+function KeyInput({ f, value, autoFocus }: { f: KeyField; value: string; autoFocus: boolean }) {
+  const [show, setShow] = useState(false);
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (autoFocus) ref.current?.focus();
+  }, [autoFocus]);
+  return (
+    <label className="key-field">
+      <span className="key-label">
+        <strong>{f.label}</strong>
+        {value && !f.url && <span className="pill ok">已填</span>}
+        <small>{f.hint}</small>
+      </span>
+      <span className="key-input">
+        <input
+          ref={ref}
+          type={f.url ? "url" : show ? "text" : "password"}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={f.placeholder}
+          value={value}
+          onChange={(e) => setKey(f.id, e.target.value)}
+        />
+        {!f.url && value && (
+          <button type="button" className="ghost small" onClick={() => setShow((v) => !v)}>
+            {show ? "隱藏" : "顯示"}
+          </button>
+        )}
+      </span>
+    </label>
+  );
+}
+
+export function KeyDrawer() {
+  const { open, focus } = useDrawer();
+  const { keys, remember } = useKeys();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeKeys();
+    if (open) window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+  if (!open) return null;
+  const anyKey = Object.values(keys).some(Boolean);
+  return (
+    <div className="drawer-wrap" role="dialog" aria-modal="true" aria-label="API Key">
+      <div className="backdrop" onClick={closeKeys} />
+      <aside className="drawer">
+        <header className="drawer-head">
+          <div>
+            <h2>API Key</h2>
+            <p>只存在你的瀏覽器，直接送到各家 AI 服務，不經過我們的伺服器。只要填你會用到的。</p>
+          </div>
+          <button className="icon-btn" onClick={closeKeys} aria-label="關閉">
+            ✕
+          </button>
+        </header>
+        <div className="drawer-body">
+          {KEY_GROUPS.map((g) => (
+            <section key={g.title} className="key-group">
+              <h3>{g.title}</h3>
+              {g.fields.map((f) => (
+                <KeyInput key={f.id} f={f} value={keys[f.id]} autoFocus={focus === f.id} />
+              ))}
+            </section>
+          ))}
+        </div>
+        <footer className="drawer-foot">
+          <label className="check">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+            <span>
+              記住在這台電腦
+              <small>{remember ? "關掉瀏覽器也會保留" : "關掉分頁就會清除"}</small>
+            </span>
+          </label>
+          <div className="drawer-actions">
+            {anyKey && (
+              <button className="ghost danger" onClick={clearKeys}>
+                清除全部
+              </button>
+            )}
+            <button className="btn primary" onClick={closeKeys}>
+              完成
+            </button>
+          </div>
+        </footer>
+      </aside>
+    </div>
+  );
+}
+
+/** 頁面上缺 key 的提示，按一下打開 key 面板 */
+export function NeedKeys({ ids }: { ids: Provider[] }) {
+  const { keys } = useKeys();
+  const missing = ids.filter((id) => !keys[id]);
+  if (!missing.length) return null;
+  return (
+    <div className="need-key">
+      <span className="need-key-icon">🔑</span>
+      <span>還需要 {missing.map((m) => KEY_LABEL[m]).join("、")} 的 API Key</span>
+      <button className="btn small" onClick={() => openKeys(missing[0])}>
+        填入
+      </button>
+    </div>
+  );
+}
+
+// ---------- 版面元件 ----------
+
+export function PageHeader({ icon, title, desc }: { icon: string; title: string; desc: string }) {
+  return (
+    <header className="page-header">
+      <span className="page-icon" aria-hidden>
+        {icon}
+      </span>
+      <div>
+        <h1>{title}</h1>
+        <p>{desc}</p>
+      </div>
+    </header>
+  );
+}
+
+export function Section({ step, title, aside, children, className }: { step?: number; title?: string; aside?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={`card ${className ?? ""}`}>
+      {(title || aside) && (
+        <div className="card-head">
+          {step !== undefined && <span className="step">{step}</span>}
+          {title && <h2>{title}</h2>}
+          {aside && <div className="card-aside">{aside}</div>}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+
+export function Advanced({ title = "進階設定", summary, children, open }: { title?: string; summary?: string; children: ReactNode; open?: boolean }) {
+  return (
+    <details className="advanced" open={open}>
+      <summary>
+        <span className="chev" aria-hidden>
+          ›
+        </span>
+        <span>{title}</span>
+        {summary && <small>{summary}</small>}
+      </summary>
+      <div className="advanced-body">{children}</div>
+    </details>
+  );
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span className="field-label">{label}</span>
+      {children}
+      {hint && <small className="hint">{hint}</small>}
+    </label>
+  );
+}
+
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  disabled,
+  label,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  return (
+    <div className="segmented" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={o.value === value}
+          className={o.value === value ? "on" : ""}
+          onClick={() => onChange(o.value)}
+          disabled={disabled}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function formatSize(bytes: number) {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export function FileDrop({
+  accept,
+  label,
+  file,
+  onFile,
+  hint,
+  compact,
+}: {
+  accept: string;
+  label: string;
+  file: File | null;
+  onFile: (f: File | null) => void;
+  hint?: string;
+  compact?: boolean;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  return (
+    <div
+      className={`drop ${over ? "over" : ""} ${file ? "has-file" : ""} ${compact ? "compact" : ""}`}
+      onClick={() => input.current?.click()}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f) onFile(f);
+      }}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") input.current?.click();
+      }}
+    >
+      <input
+        ref={input}
+        type="file"
+        accept={accept}
+        hidden
+        onChange={(e) => {
+          onFile(e.target.files?.[0] ?? null);
+          e.target.value = "";
+        }}
+      />
+      <span className="drop-icon" aria-hidden>
+        {file ? "📄" : "↑"}
+      </span>
+      {file ? (
+        <span className="drop-text">
+          <strong>{file.name}</strong>
+          <small>{formatSize(file.size)} · 點一下換檔案</small>
+        </span>
+      ) : (
+        <span className="drop-text">
+          <strong>{label}</strong>
+          <small>{hint ?? "拖進來，或點一下選檔案"}</small>
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function Alert({ kind, children }: { kind: "error" | "success" | "info" | "warn"; children: ReactNode }) {
+  return <div className={`alert ${kind}`}>{children}</div>;
+}
+
+export function Progress({ value, label }: { value: number; label?: string }) {
+  const pct = Math.round(value * 100);
+  return (
+    <div className="progress-wrap">
+      {label && (
+        <div className="progress-label">
+          <span>{label}</span>
+          <span>{pct}%</span>
+        </div>
+      )}
+      <div className="progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+        <div style={{ width: `${Math.max(3, pct)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+export function Actions({ children }: { children: ReactNode }) {
+  return <div className="actions">{children}</div>;
+}
+
+/** 完成後的結果區：標題、主要下載按鈕、可展開的預覽 */
+export function Result({
+  title,
+  note,
+  children,
+  preview,
+  previewLabel = "預覽內容",
+  extra,
+}: {
+  title: string;
+  note?: ReactNode;
+  children: ReactNode;
+  preview?: string;
+  previewLabel?: string;
+  extra?: ReactNode;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // 做好時把結果捲到畫面上，不用自己往下找
+    ref.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, []);
+  return (
+    <section className="card result" ref={ref}>
+      <div className="result-head">
+        <span className="result-check" aria-hidden>
+          ✓
+        </span>
+        <div>
+          <h2>{title}</h2>
+          {note && <p>{note}</p>}
+        </div>
+      </div>
+      <div className="actions">{children}</div>
+      {extra}
+      {preview !== undefined && (
+        <Advanced title={previewLabel}>
+          <textarea className="preview" readOnly value={preview} rows={14} aria-label={previewLabel} />
+        </Advanced>
+      )}
+    </section>
+  );
+}
+
+export function CopyButton({ text, label = "複製" }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      className="btn"
+      onClick={() => {
+        void navigator.clipboard?.writeText(text);
+        setDone(true);
+        setTimeout(() => setDone(false), 1500);
+      }}
+    >
+      {done ? "已複製 ✓" : label}
+    </button>
+  );
+}
+
+export function RunButton({ running, disabled, onRun, onStop, label, runningLabel }: { running: boolean; disabled: boolean; onRun: () => void; onStop?: () => void; label: string; runningLabel: string }) {
+  return (
+    <div className="actions">
+      <button className="btn primary big" disabled={disabled || running} onClick={onRun}>
+        {running ? (
+          <>
+            <span className="spinner" aria-hidden /> {runningLabel}
+          </>
+        ) : (
+          label
+        )}
+      </button>
+      {running && onStop && (
+        <button className="btn" onClick={onStop}>
+          停止
+        </button>
+      )}
+    </div>
+  );
+}

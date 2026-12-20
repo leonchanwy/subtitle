@@ -1,0 +1,117 @@
+import { useRef, useState } from "react";
+import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, Progress, RunButton, Section } from "../components";
+import { useKeys } from "../lib/keys";
+import { friendlyError } from "../lib/llm";
+import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_TERMS, buildSrt, correctAll, loadTerms, saveTerms, validateSrt } from "../lib/corrector";
+import { downloadText, readFileText } from "../lib/srt";
+
+export default function Correct() {
+  const { keys } = useKeys();
+  const [terms, setTerms] = useState(() => loadTerms().join("\n"));
+  const [model, setModel] = useState(DEFAULT_CORRECTOR_MODEL);
+  const [file, setFile] = useState<File | null>(null);
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [cues, setCues] = useState<CorrectedCue[] | null>(null);
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const abort = useRef<AbortController | null>(null);
+
+  const termList = () => terms.split("\n").map((t) => t.trim()).filter(Boolean);
+
+  async function run() {
+    if (!file || !keys.openai) return;
+    setError(null);
+    setCues(null);
+    setEdits({});
+    const srt = await readFileText(file);
+    const v = validateSrt(srt);
+    if (!v.ok) {
+      setError(`SRT 格式有問題：${v.message}`);
+      return;
+    }
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    setRunning(true);
+    setProgress(0);
+    try {
+      const r = await correctAll(keys.openai, model, srt, termList(), setProgress, ctrl.signal);
+      setCues(r.cues);
+    } catch (e) {
+      setError(friendlyError(e));
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  const changes = cues?.filter((c) => c.original !== c.content) ?? [];
+  const autoSrt = cues ? buildSrt(cues) : "";
+  const editedSrt = cues ? buildSrt(cues.map((c) => ({ ...c, content: edits[c.index] ?? c.content }))) : "";
+
+  return (
+    <div>
+      <PageHeader icon="📝" title="錯字修正" desc="依你的詞彙表修正人名、地名、民族名和明顯錯字，並轉成繁體。每一處修改都可以再手動調整。" />
+      <Section step={1} title="上傳字幕">
+        <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
+        <Advanced title="詞彙表" summary={`${termList().length} 個詞`}>
+          <Field label="一行一個詞" hint="會優先用這些寫法。儲存後下次打開還在。">
+            <textarea rows={7} value={terms} onChange={(e) => (setTerms(e.target.value), setSaved(false))} />
+          </Field>
+          <div className="actions">
+            <button className="btn small" onClick={() => (saveTerms(termList()), setSaved(true))}>
+              儲存在這台電腦
+            </button>
+            <button className="btn small" onClick={() => (setTerms(DEFAULT_TERMS.join("\n")), setSaved(false))}>
+              還原預設
+            </button>
+            {saved && <span className="pill ok">已儲存</span>}
+          </div>
+        </Advanced>
+        <Advanced title="模型" summary={model}>
+          <Field label="OpenAI 模型">
+            <input value={model} onChange={(e) => setModel(e.target.value)} disabled={running} />
+          </Field>
+        </Advanced>
+        <NeedKeys ids={["openai"]} />
+        <RunButton running={running} disabled={!file || !keys.openai} onRun={run} onStop={() => abort.current?.abort()} label="開始修正" runningLabel="修正中…" />
+        {running && <Progress value={progress} label="修正中" />}
+        {error && <Alert kind="error">{error}</Alert>}
+      </Section>
+      {cues && (
+        <section className="card result">
+          <div className="result-head">
+            <span className="result-check" aria-hidden>
+              ✓
+            </span>
+            <div>
+              <h2>{changes.length ? `找到 ${changes.length} 處修正` : "沒有需要修正的地方"}</h2>
+              <p>{changes.length ? "劃線的是原文，下面的框可以再手動改。" : "字幕裡的字都沒有改動。"}</p>
+            </div>
+          </div>
+          <div className="actions">
+            <button className="btn primary big" onClick={() => downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt")}>
+              下載修正後的 SRT
+            </button>
+            {Object.keys(edits).length > 0 && (
+              <button className="btn" onClick={() => downloadText(autoSrt, "corrected.srt")}>
+                下載自動修正版
+              </button>
+            )}
+          </div>
+          {changes.length > 0 && (
+            <Advanced title="查看每一處修改" open={changes.length <= 12}>
+              {changes.map((c) => (
+                <div key={c.index} className="change">
+                  <div className="change-head">#{c.index}</div>
+                  <div className="change-orig">{c.original}</div>
+                  <textarea rows={2} value={edits[c.index] ?? c.content} onChange={(e) => setEdits({ ...edits, [c.index]: e.target.value })} />
+                </div>
+              ))}
+            </Advanced>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,510 @@
+// 影音轉字幕：可以切換不同的轉錄服務。全部從使用者的瀏覽器直接呼叫，key 用使用者自己的。
+import type { AudioChunk } from "./audio";
+import type { Provider as KeyId } from "./keys";
+import { msToSrtTime } from "./timesync";
+
+export type Word = { text: string; start: number; end: number };
+export type Segment = { text: string; start: number; end: number };
+export type ChunkResult = { words: Word[]; segments: Segment[]; text: string };
+export type Cue = { start: number; end: number; text: string };
+
+export type TranscribeOptions = {
+  apiKey: string;
+  model: string;
+  language: string; // "" = 自動偵測；其他是 LANGUAGES 的 code
+  prompt?: string;
+  terms?: string[];
+  temperature?: number;
+  endpoint?: string; // Azure 資源網址
+};
+
+export type ProviderId = "groq" | "elevenlabs" | "gemini" | "xai" | "azure" | "openai";
+
+export type ProviderDef = {
+  id: ProviderId;
+  label: string;
+  short: string;
+  tag?: string;
+  blurb: string;
+  keyId: KeyId;
+  keyLabel: string;
+  models: { id: string; label: string }[];
+  chunkSec: number;
+  supportsPrompt: boolean;
+  supportsTerms: boolean;
+  needsEndpoint?: boolean;
+  note: string;
+  buildRequest: (o: TranscribeOptions, chunk: Blob) => Promise<{ url: string; init: RequestInit }>;
+  parse: (json: unknown) => ChunkResult;
+};
+
+export const LANGUAGES: { code: string; label: string }[] = [
+  { code: "", label: "自動偵測" },
+  { code: "zh", label: "中文（普通話）" },
+  { code: "yue", label: "粵語" },
+  { code: "en", label: "English" },
+  { code: "ms", label: "Bahasa Melayu" },
+  { code: "ja", label: "日本語" },
+  { code: "ko", label: "한국어" },
+];
+
+const GEMINI_LANG: Record<string, string> = {
+  zh: "cmn-Hans-CN",
+  yue: "yue-Hant-HK",
+  en: "en-US",
+  ms: "ms-MY",
+  ja: "ja-JP",
+  ko: "ko-KR",
+};
+
+// ---------- 小工具 ----------
+
+type Json = Record<string, unknown>;
+const obj = (v: unknown): Json => (v && typeof v === "object" ? (v as Json) : {});
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const num = (v: unknown): number => (typeof v === "number" ? v : parseFloat(String(v ?? "0").replace(/s$/, "")) || 0);
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) bin += String.fromCharCode(...bytes.subarray(i, i + step));
+  return btoa(bin);
+}
+
+function whisperForm(o: TranscribeOptions, chunk: Blob, whisperLang: string) {
+  const form = new FormData();
+  form.append("file", chunk, "audio.wav");
+  form.append("model", o.model);
+  form.append("response_format", "verbose_json");
+  form.append("timestamp_granularities[]", "segment");
+  if (whisperLang) form.append("language", whisperLang);
+  if (o.prompt) form.append("prompt", o.prompt);
+  if (o.temperature !== undefined) form.append("temperature", String(o.temperature));
+  return form;
+}
+
+function parseWhisper(json: unknown): ChunkResult {
+  const j = obj(json);
+  const segments = arr(j.segments).map((s) => {
+    const x = obj(s);
+    return { text: str(x.text).trim(), start: num(x.start), end: num(x.end) };
+  });
+  return { words: [], segments: segments.filter((s) => s.text), text: str(j.text).trim() };
+}
+
+// ---------- 各家服務 ----------
+
+export const PROVIDERS: ProviderDef[] = [
+  {
+    id: "groq",
+    label: "Groq · Whisper large-v3",
+    short: "Groq Whisper",
+    tag: "便宜",
+    blurb: "Whisper large-v3，速度快",
+    keyId: "groq",
+    keyLabel: "Groq",
+    models: [
+      { id: "whisper-large-v3", label: "whisper-large-v3（準確）" },
+      { id: "whisper-large-v3-turbo", label: "whisper-large-v3-turbo（便宜、快）" },
+    ],
+    chunkSec: 600, // 免費方案每個檔案最多 25MB，10 分鐘的 WAV 約 19MB
+    supportsPrompt: true,
+    supportsTerms: false,
+    note: "和 OpenAI Whisper 同一套格式，一小時約 US$0.04–0.11。免費方案每段最多 25MB（網站會自動切段）。",
+    async buildRequest(o, chunk) {
+      return {
+        url: "https://api.groq.com/openai/v1/audio/transcriptions",
+        init: { method: "POST", headers: { Authorization: `Bearer ${o.apiKey}` }, body: whisperForm(o, chunk, o.language) },
+      };
+    },
+    parse: parseWhisper,
+  },
+  {
+    id: "elevenlabs",
+    label: "ElevenLabs · Scribe v3",
+    short: "ElevenLabs",
+    tag: "準確",
+    blurb: "Scribe v3，逐字時間",
+    keyId: "elevenlabs",
+    keyLabel: "ElevenLabs",
+    models: [
+      { id: "scribe_v3", label: "scribe_v3（最新）" },
+      { id: "scribe_v2", label: "scribe_v2" },
+    ],
+    chunkSec: 1800,
+    supportsPrompt: false,
+    supportsTerms: true,
+    note: "逐字時間戳，ExactSub 用的就是它。填專有名詞會多收約 20%。",
+    async buildRequest(o, chunk) {
+      const form = new FormData();
+      form.append("model_id", o.model);
+      form.append("file", chunk, "audio.wav");
+      form.append("timestamps_granularity", "word");
+      form.append("tag_audio_events", "false");
+      if (o.language) form.append("language_code", o.language);
+      for (const t of o.terms ?? []) form.append("keyterms", t);
+      return { url: "https://api.elevenlabs.io/v1/speech-to-text", init: { method: "POST", headers: { "xi-api-key": o.apiKey }, body: form } };
+    },
+    parse(json) {
+      const j = obj(json);
+      const words = arr(j.words)
+        .map(obj)
+        .filter((w) => (w.type ?? "word") === "word")
+        .map((w) => ({ text: str(w.text), start: num(w.start), end: num(w.end) }));
+      return { words, segments: [], text: str(j.text).trim() };
+    },
+  },
+  {
+    id: "gemini",
+    label: "Google · Gemini Transcribe 1",
+    short: "Gemini",
+    tag: "有免費額度",
+    blurb: "Gemini Transcribe 1",
+    keyId: "google",
+    keyLabel: "Google AI Studio",
+    models: [{ id: "gemini-transcribe-1", label: "gemini-transcribe-1" }],
+    chunkSec: 300, // 音訊放在請求裡送出，切小一點比較穩
+    supportsPrompt: false,
+    supportsTerms: false,
+    note: "逐字時間戳，Google AI Studio 有免費額度（免費額度的資料會被 Google 拿去改進產品）。",
+    async buildRequest(o, chunk) {
+      const transcription_config: Json = { mode: { type: "verbatim", timestamp_granularities: ["word"] } };
+      if (o.language && GEMINI_LANG[o.language]) transcription_config.language_codes = [GEMINI_LANG[o.language]];
+      const body = {
+        model: o.model,
+        store: false,
+        input: [{ type: "audio", mime_type: "audio/wav", data: await blobToBase64(chunk) }],
+        generation_config: { transcription_config },
+      };
+      return {
+        url: "https://generativelanguage.googleapis.com/v1beta/interactions",
+        init: {
+          method: "POST",
+          headers: { "x-goog-api-key": o.apiKey, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      };
+    },
+    parse(json) {
+      const words: Word[] = [];
+      const texts: string[] = [];
+      const walk = (v: unknown) => {
+        if (Array.isArray(v)) return v.forEach(walk);
+        if (!v || typeof v !== "object") return;
+        const x = v as Json;
+        if (x.type === "word_info") {
+          words.push({ text: str(x.text), start: num(x.start_offset), end: num(x.end_offset) });
+          return;
+        }
+        if (x.type === "text" && typeof x.text === "string") texts.push(x.text);
+        Object.values(x).forEach(walk);
+      };
+      walk(json);
+      const j = obj(json);
+      return { words, segments: [], text: (str(j.output_text) || texts.join("")).trim() };
+    },
+  },
+  {
+    id: "xai",
+    label: "xAI · Grok Voice Transcribe 2.0",
+    short: "Grok",
+    blurb: "Grok Voice Transcribe 2.0",
+    keyId: "xai",
+    keyLabel: "xAI",
+    models: [{ id: "grok-voice-transcribe-2.0", label: "grok-voice-transcribe-2.0" }],
+    chunkSec: 1800,
+    supportsPrompt: false,
+    supportsTerms: true,
+    note: "逐字時間戳，每個檔案最多 500MB，專有名詞最多 100 個。",
+    async buildRequest(o, chunk) {
+      const form = new FormData();
+      form.append("model", o.model);
+      if (o.language) {
+        form.append("language", o.language);
+        form.append("format", "true");
+      }
+      for (const t of (o.terms ?? []).slice(0, 100)) form.append("keyterm", t);
+      form.append("file", chunk, "audio.wav"); // 官方文件要求 file 放最後
+      return { url: "https://api.grok.com/v1/stt", init: { method: "POST", headers: { Authorization: `Bearer ${o.apiKey}` }, body: form } };
+    },
+    parse(json) {
+      const j = obj(json);
+      const words = arr(j.words)
+        .map(obj)
+        .map((w) => ({ text: str(w.text), start: num(w.start), end: num(w.end) }));
+      return { words, segments: [], text: str(j.text).trim() };
+    },
+  },
+  {
+    id: "azure",
+    label: "Microsoft · MAI-Transcribe-2.5",
+    short: "Microsoft",
+    blurb: "MAI-Transcribe-2.5，要 Azure",
+    keyId: "azure",
+    keyLabel: "Azure Speech",
+    models: [
+      { id: "MAI-Transcribe-2.5", label: "MAI-Transcribe-2.5" },
+      { id: "MAI-Transcribe-2", label: "MAI-Transcribe-2" },
+    ],
+    chunkSec: 1800,
+    supportsPrompt: false,
+    supportsTerms: true,
+    needsEndpoint: true,
+    note: "需要先在 Azure 建一個 Speech 資源（選有 MAI-Transcribe 的地區，例如 eastus、southeastasia），填它的網址和 key。",
+    async buildRequest(o, chunk) {
+      const definition: Json = {
+        enhancedMode: { enabled: true, model: o.model },
+        modelOptions: { timestamps: "word" },
+      };
+      if (o.language) definition.locales = [o.language];
+      if (o.terms?.length) definition.phraseList = { phrases: o.terms };
+      const form = new FormData();
+      form.append("audio", chunk, "audio.wav");
+      form.append("definition", JSON.stringify(definition));
+      return { url: azureUrl(o.endpoint ?? ""), init: { method: "POST", headers: { "Ocp-Apim-Subscription-Key": o.apiKey }, body: form } };
+    },
+    parse(json) {
+      const j = obj(json);
+      const words: Word[] = [];
+      const segments: Segment[] = [];
+      for (const p of arr(j.phrases).map(obj)) {
+        const ps = num(p.offsetMilliseconds) / 1000;
+        segments.push({ text: str(p.text).trim(), start: ps, end: ps + num(p.durationMilliseconds) / 1000 });
+        for (const w of arr(p.words).map(obj)) {
+          const s = num(w.offsetMilliseconds) / 1000;
+          words.push({ text: str(w.text), start: s, end: s + num(w.durationMilliseconds) / 1000 });
+        }
+      }
+      const combined = arr(j.combinedPhrases).map((c) => str(obj(c).text)).join("\n");
+      return { words, segments: segments.filter((s) => s.text), text: (combined || segments.map((s) => s.text).join(" ")).trim() };
+    },
+  },
+  {
+    id: "openai",
+    label: "OpenAI · whisper-1（2027/2/26 停用）",
+    short: "OpenAI",
+    tag: "即將停用",
+    blurb: "whisper-1，2027/2/26 停用",
+    keyId: "openai",
+    keyLabel: "OpenAI",
+    models: [{ id: "whisper-1", label: "whisper-1" }],
+    chunkSec: 600,
+    supportsPrompt: true,
+    supportsTerms: false,
+    note: "OpenAI 公告 whisper-1 在 2027 年 2 月 26 日停用，新的 gpt-transcribe 不提供時間戳，不能做字幕。建議改用其他服務。",
+    async buildRequest(o, chunk) {
+      const lang = o.language === "yue" ? "zh" : o.language;
+      return {
+        url: "https://api.openai.com/v1/audio/transcriptions",
+        init: { method: "POST", headers: { Authorization: `Bearer ${o.apiKey}` }, body: whisperForm(o, chunk, lang) },
+      };
+    },
+    parse: parseWhisper,
+  },
+];
+
+export function getProvider(id: ProviderId): ProviderDef {
+  return PROVIDERS.find((p) => p.id === id)!;
+}
+
+export function azureUrl(endpoint: string): string {
+  const e = endpoint.trim().replace(/\/+$/, "");
+  if (!e) throw new TranscribeError("請先填 Azure Speech 資源的網址（例如 https://你的資源名稱.cognitiveservices.azure.com）。");
+  if (!/^https:\/\/[a-z0-9.-]+\.(cognitiveservices\.azure\.com|api\.cognitive\.microsoft\.com)(\/|$)/i.test(e))
+    throw new TranscribeError("Azure 網址格式不對，應該像 https://你的資源名稱.cognitiveservices.azure.com");
+  if (e.includes("/speechtotext/")) return e;
+  return `${e}/speechtotext/transcriptions:transcribe?api-version=2025-10-15`;
+}
+
+// ---------- 錯誤 ----------
+
+export class TranscribeError extends Error {
+  constructor(
+    message: string,
+    public status = 0,
+    public fatal = true,
+  ) {
+    super(message);
+  }
+}
+
+async function errorFromResponse(res: Response, label: string): Promise<TranscribeError> {
+  let detail = "";
+  try {
+    const t = await res.text();
+    try {
+      const j = obj(JSON.parse(t));
+      const e = j.error ?? j.detail ?? j.message;
+      detail = typeof e === "string" ? e : str(obj(e).message) || str(obj(e).msg) || t;
+    } catch {
+      detail = t;
+    }
+  } catch {
+    /* ignore */
+  }
+  detail = detail.slice(0, 300);
+  const s = res.status;
+  if (s === 401 || s === 403) return new TranscribeError(`${label} 拒絕了這個 API key（${s}），請檢查 key 是否正確、有沒有開通這個功能。${detail ? `\n${detail}` : ""}`, s);
+  if (s === 413) return new TranscribeError(`檔案太大，${label} 不收（413）。${detail}`, s);
+  if (s === 429) return new TranscribeError(`${label} 回覆請求太多或額度不足（429）。${detail}`, s, false);
+  if (s >= 500) return new TranscribeError(`${label} 伺服器錯誤（${s}）。${detail}`, s, false);
+  return new TranscribeError(`${label} 回覆錯誤（${s}）：${detail}`, s);
+}
+
+export function networkErrorMessage(label: string): string {
+  return `瀏覽器連不到 ${label}。可能是網路問題，也可能是這家服務不允許網頁直接呼叫（CORS）。可以換一家服務，或改用 Streamlit 備用版。`;
+}
+
+// ---------- 執行 ----------
+
+export type RunHooks = {
+  onProgress?: (done: number, total: number) => void;
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  retries?: number;
+};
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export async function transcribeChunk(p: ProviderDef, o: TranscribeOptions, chunk: Blob, hooks: RunHooks = {}): Promise<ChunkResult> {
+  const f = hooks.fetchImpl ?? fetch;
+  const sleep = hooks.sleep ?? defaultSleep;
+  const retries = hooks.retries ?? 2;
+  for (let attempt = 0; ; attempt++) {
+    const { url, init } = await p.buildRequest(o, chunk);
+    let res: Response;
+    try {
+      res = await f(url, { ...init, signal: hooks.signal });
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") throw e;
+      if (attempt < retries) {
+        await sleep(3000 * (attempt + 1));
+        continue;
+      }
+      throw new TranscribeError(networkErrorMessage(p.label));
+    }
+    if (res.ok) return p.parse(await res.json());
+    const err = await errorFromResponse(res, p.label);
+    if (err.fatal || attempt >= retries) throw err;
+    await sleep(4000 * (attempt + 1));
+  }
+}
+
+/** 依序轉錄每一段，把時間加回原本的位置。 */
+export async function transcribeChunks(p: ProviderDef, o: TranscribeOptions, chunks: AudioChunk[], hooks: RunHooks = {}): Promise<ChunkResult> {
+  const all: ChunkResult = { words: [], segments: [], text: "" };
+  const texts: string[] = [];
+  hooks.onProgress?.(0, chunks.length);
+  for (let i = 0; i < chunks.length; i++) {
+    if (hooks.signal?.aborted) throw new DOMException("已停止", "AbortError");
+    const c = chunks[i];
+    const r = await transcribeChunk(p, o, c.blob, hooks);
+    const shift = <T extends { start: number; end: number }>(x: T) => ({ ...x, start: x.start + c.offsetSec, end: x.end + c.offsetSec });
+    all.words.push(...r.words.map(shift));
+    all.segments.push(...r.segments.map(shift));
+    if (r.text) texts.push(r.text);
+    hooks.onProgress?.(i + 1, chunks.length);
+  }
+  all.text = texts.join("\n");
+  return all;
+}
+
+// ---------- 斷句成字幕 ----------
+
+export type CueOptions = { maxChars: number; maxDuration: number; maxGap: number; stripPunct: boolean };
+
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+const SENTENCE_END = /[。！？!?…]$|[^.]\.$/;
+const SOFT_BREAK = /[，、；：,;:]$/;
+
+export function isMostlyCjk(text: string): boolean {
+  const letters = text.replace(/[\s\p{P}\d]/gu, "");
+  if (!letters) return false;
+  let cjk = 0;
+  for (const ch of letters) if (CJK.test(ch)) cjk++;
+  return cjk / [...letters].length > 0.3;
+}
+
+export function defaultCueOptions(sampleText: string): CueOptions {
+  return { maxChars: isMostlyCjk(sampleText) ? 16 : 42, maxDuration: 7, maxGap: 0.8, stripPunct: false };
+}
+
+function joinToken(a: string, b: string): string {
+  if (!a) return b;
+  if (/[A-Za-z0-9'’]$/.test(a) && /^[A-Za-z0-9]/.test(b)) return `${a} ${b}`;
+  if (/[,.!?;:]$/.test(a) && /^[A-Za-z0-9]/.test(b)) return `${a} ${b}`;
+  return a + b;
+}
+
+const visibleLength = (s: string) => [...s.replace(/\s+/g, " ").trim()].length;
+
+export function cleanCueText(text: string, stripPunct: boolean): string {
+  let t = text.replace(/\s+/g, " ").trim();
+  if (stripPunct) t = t.replace(/[，。、；：！？]+/g, " ").replace(/\s+/g, " ").trim();
+  return t;
+}
+
+export function buildCuesFromWords(words: Word[], opt: CueOptions): Cue[] {
+  const cues: Cue[] = [];
+  let cur: { text: string; start: number; end: number } | null = null;
+  const flush = () => {
+    if (cur && cur.text.trim()) cues.push({ ...cur });
+    cur = null;
+  };
+  for (const w of words) {
+    const t = w.text.trim();
+    if (!t) continue;
+    if (cur) {
+      const c: { text: string; start: number; end: number } = cur;
+      const gap = w.start - c.end;
+      const joined = joinToken(c.text, t);
+      if (gap > opt.maxGap || w.end - c.start > opt.maxDuration || visibleLength(joined) > opt.maxChars) flush();
+    }
+    if (!cur) cur = { text: t, start: w.start, end: w.end };
+    else {
+      const c: { text: string; start: number; end: number } = cur;
+      c.text = joinToken(c.text, t);
+      c.end = Math.max(c.end, w.end);
+    }
+    const c2: { text: string } = cur;
+    const len = visibleLength(c2.text);
+    if ((SENTENCE_END.test(t) && len >= 2) || (SOFT_BREAK.test(t) && len >= opt.maxChars * 0.6)) flush();
+  }
+  flush();
+  return fixTimes(cues.map((c) => ({ ...c, text: cleanCueText(c.text, opt.stripPunct) })).filter((c) => c.text));
+}
+
+export function cuesFromSegments(segments: Segment[], opt: CueOptions): Cue[] {
+  return fixTimes(segments.map((s) => ({ start: s.start, end: s.end, text: cleanCueText(s.text, opt.stripPunct) })).filter((c) => c.text));
+}
+
+/** 確保每一句結束時間比開始晚，而且不和下一句重疊。 */
+export function fixTimes(cues: Cue[]): Cue[] {
+  const out = [...cues].sort((a, b) => a.start - b.start);
+  for (let i = 0; i < out.length; i++) {
+    const next = out[i + 1];
+    const c = out[i];
+    let end = Math.max(c.end, c.start + 0.5);
+    if (next) end = Math.min(end, next.start);
+    if (end <= c.start) end = c.start + 0.01;
+    out[i] = { ...c, end };
+  }
+  return out;
+}
+
+export function buildCues(result: ChunkResult, opt: CueOptions): Cue[] {
+  return result.words.length ? buildCuesFromWords(result.words, opt) : cuesFromSegments(result.segments, opt);
+}
+
+export function cuesToSrt(cues: Cue[]): string {
+  return cues
+    .map((c, i) => `${i + 1}\n${msToSrtTime(Math.round(c.start * 1000))} --> ${msToSrtTime(Math.round(c.end * 1000))}\n${c.text}\n`)
+    .join("\n");
+}
+
+export function parseTerms(text: string): string[] {
+  return [...new Set(text.split(/[\n,，、]+/).map((t) => t.trim()).filter(Boolean))].map((t) => t.slice(0, 50));
+}

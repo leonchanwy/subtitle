@@ -1,0 +1,106 @@
+// SRT 讀取與輸出，邏輯對應 SubtitleX 的 SubtitleProcessor
+
+export type Subtitle = { id: string; timestamp: string; text: string };
+
+// 常見字幕編碼，依序嘗試（與 SubtitleX 相同順序；utf-16 只在檔案開頭有 BOM 時才用，避免把 Big5 誤判成 utf-16）
+const ENCODINGS = ["utf-8", "big5", "gbk", "gb18030", "shift_jis"] as const;
+
+export function decodeFile(bytes: Uint8Array): string {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder("utf-8").decode(bytes.subarray(3));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+  }
+  for (const enc of ENCODINGS) {
+    try {
+      return new TextDecoder(enc, { fatal: true }).decode(bytes);
+    } catch {
+      // 試下一個編碼
+    }
+  }
+  return new TextDecoder("windows-1252").decode(bytes);
+}
+
+export function cleanText(content: string): string {
+  return content.replace(/<[^>]+>/g, "").replace(/\{\\an\d\}/g, "");
+}
+
+const SRT_PATTERN =
+  /(\d+)\s*\n(\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{3}).*?\n([\s\S]*?)(?=\n+\d+\s*\n\d{1,2}:\d{2}:\d{2}[,.]\d{3}|$)/g;
+
+export function parseSrt(raw: string): Subtitle[] {
+  const content = raw.replace(/\r\n/g, "\n").trim();
+  const matches: Subtitle[] = [];
+  for (const m of content.matchAll(SRT_PATTERN)) {
+    matches.push({ id: m[1].trim(), timestamp: m[2].trim(), text: m[3].trim() });
+  }
+  if (matches.length === 0) {
+    for (const block of content.split("\n\n")) {
+      const lines = block.trim().split("\n");
+      if (lines.length >= 3 && /^\d+$/.test(lines[0]) && lines[1].includes("-->")) {
+        matches.push({ id: lines[0].trim(), timestamp: lines[1].trim(), text: lines.slice(2).join("\n") });
+      }
+    }
+  }
+  if (matches.length === 0) {
+    throw new Error("無法解析 SRT 檔案，請確認檔案格式正確。");
+  }
+  return matches;
+}
+
+export const FAIL_MARKER_ZH = "[翻譯失敗]";
+export const FAIL_MARKER_EN = "[Translation failed]";
+export const MISSING_MARKER_ZH = "[翻譯缺失]";
+export const MISSING_MARKER_EN = "[Translation missing]";
+
+export type Translation = { original: string } & Record<string, string>;
+export type FormatType = "bilingual" | "dual_lang" | "single";
+
+export function formatSrt(
+  subtitles: Subtitle[],
+  translations: (Translation | null | undefined)[],
+  formatType: FormatType,
+  lang1: string,
+  lang2?: string,
+): string {
+  const output: string[] = [];
+  subtitles.forEach((sub, i) => {
+    const t: Translation =
+      translations[i] ?? ({ original: sub.text, [lang1]: MISSING_MARKER_ZH, [lang2 ?? ""]: MISSING_MARKER_EN } as Translation);
+    output.push(`${sub.id}\n${sub.timestamp}`);
+    if (formatType === "bilingual") {
+      output.push(`${t.original ?? sub.text}\n${t[lang1] ?? MISSING_MARKER_ZH}`);
+    } else if (formatType === "dual_lang") {
+      output.push(`${t[lang1] ?? MISSING_MARKER_ZH}\n${(lang2 && t[lang2]) ?? MISSING_MARKER_EN}`);
+    } else {
+      output.push(t[lang1] ?? MISSING_MARKER_ZH);
+    }
+    output.push("");
+  });
+  return output.join("\n").trim();
+}
+
+export function downloadText(content: string, fileName: string, mime = "text/plain") {
+  const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function readFileText(file: File): Promise<string> {
+  return decodeFile(new Uint8Array(await file.arrayBuffer()));
+}
+
+export function baseName(fileName: string): string {
+  const i = fileName.lastIndexOf(".");
+  return i > 0 ? fileName.slice(0, i) : fileName;
+}

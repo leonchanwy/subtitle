@@ -31,3 +31,7 @@ coverage.xml
 # OS
 .DS_Store
 Thumbs.db
+# Web
+node_modules/
+web/dist/
+.wrangler/
