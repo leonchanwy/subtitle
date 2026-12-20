@@ -911,14 +911,14 @@ export default function SubtitlePreview({
                         <>
                           <span className="review-badge">要確認</span>
                           <span className="review-text">
-                            AI 建議「{r.suggestion}」・{r.reason}
-                            {r.alt && r.alt !== r.suggestion ? `・另一家聽到「${r.alt}」` : ""}
+                            AI 沒把握，先用了它的寫法・原本「{r.original}」
+                            {r.alt && r.alt !== r.suggestion && r.alt !== r.original ? `・另一家聽到「${r.alt}」` : ""}・{r.reason}
                           </span>
-                          <button type="button" className="link-btn" onClick={(e) => (e.stopPropagation(), resolve(i, "accepted"))}>
-                            用建議
+                          <button type="button" className="link-btn" title={`快捷鍵：${keyOf("keepOriginal")}`} onClick={(e) => (e.stopPropagation(), resolve(i, "kept"))}>
+                            改回原文
                           </button>
-                          <button type="button" className="link-btn" onClick={(e) => (e.stopPropagation(), resolve(i, "kept"))}>
-                            保留原文
+                          <button type="button" className="link-btn" title={`快捷鍵：${keyOf("acceptSuggestion")}`} onClick={(e) => (e.stopPropagation(), resolve(i, "accepted"))}>
+                            沒問題
                           </button>
                         </>
                       )}
