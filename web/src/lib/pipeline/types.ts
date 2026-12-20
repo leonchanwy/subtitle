@@ -23,6 +23,13 @@ export type Candidate = {
   lang?: Lang;
   /** 服務給的說話者編號（有的話） */
   speaker?: string;
+  /**
+   * 這份候選是怎麼放進這句的：word 用逐字時間、segment 用片段時間平均分給每個字、
+   * text-match 用文字比對分配（只有整段文字時）、proportional 照時間比例硬分（文字比對不起來時，最不可靠）
+   */
+  timing?: "word" | "segment" | "text-match" | "proportional";
+  /** 這份候選裡只出現在給它的提示（名詞、背景）、其他家都沒有的詞（統一後的寫法） */
+  hintOnly?: string[];
 };
 
 /** 這句為什麼要特別注意 */
@@ -57,6 +64,8 @@ export type Decision = {
   picked?: CandidateSource | null;
   confidence: Confidence;
   reason?: string;
+  /** Opus 建議、但程式沒有直接套用的寫法（例如只靠提示裡的詞才寫得出來），留給人決定 */
+  proposed?: string;
 };
 
 /** 翻譯的一行 */
@@ -97,6 +106,10 @@ export type LineRecord = {
   before?: string;
   /** 人手標記的備註 */
   note?: string;
+  /** 各家統一後的差異，0 一樣、1 完全不同（沒有第二家時不填） */
+  diverge?: number;
+  /** 每個旗標的白話原因，例如 name：「Dayana」只有一家寫出來 */
+  flagNotes?: Partial<Record<LineFlag, string>>;
 };
 
 /** 一份工作（一集）的全部資料 */
@@ -113,7 +126,38 @@ export type Episode = {
   stages?: Partial<Record<StageName, { hash: string; at: number }>>;
 };
 
-export type StageName = "transcribe-main" | "transcribe-second" | "align" | "relisten" | "judge" | "lock" | "translate-zh" | "translate-ms" | "qc";
+/** glossary 是名詞表的規則層（純程式，很快）；relisten 是第三家重聽分歧片段 */
+export type StageName = "transcribe-main" | "transcribe-second" | "align" | "glossary" | "relisten" | "judge" | "lock" | "translate-zh" | "translate-ms" | "qc";
+
+// ---------- 轉錄結果交給核心模組的格式 ----------
+
+/** 一個字（或一個英文、馬來文單字）和它的時間 */
+export type TimedWord = { text: string; start: number; end: number; speaker?: string };
+/** 一段話和它的時間（沒有逐字時間的服務） */
+export type TimedSegment = { text: string; start: number; end: number; speaker?: string };
+
+/**
+ * 一家轉錄服務的結果。words 有就用逐字時間；沒有就用 segments；兩個都沒有只有 text 時，
+ * 用文字比對分配到句子（見 align.ts）。
+ */
+export type SourceTranscript = {
+  source: CandidateSource;
+  provider: string;
+  model: string;
+  words: TimedWord[];
+  segments: TimedSegment[];
+  text: string;
+};
+
+/** 第三家只聽一小段（例如 5–10 秒）的結果：words 可以是空的，只有整段文字 */
+export type ClipTranscript = {
+  start: number;
+  end: number;
+  text: string;
+  words?: TimedWord[];
+  /** 送給第三家的提示詞（名詞、背景）；用來找只出現在提示裡的詞 */
+  hints?: string[];
+};
 
 /** 結果檔（測試模式下載、命令列輸出、評分工具讀的都是這個） */
 export type RunResult = {
