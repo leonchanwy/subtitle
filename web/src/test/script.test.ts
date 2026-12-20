@@ -1,7 +1,9 @@
 // 這集的腳本：讀檔、程式抽詞、模型整理（API 是假的）、摘要、給 Opus 的提示片段、存檔相容
 import { afterEach, describe, expect, it } from "vitest";
 import { estimate, scriptCost } from "../lib/cost";
-import { defaultGlossary } from "../lib/glossary";
+import { defaultGlossary, glossaryEntries } from "../lib/glossary";
+import { applyGlossary } from "../lib/pipeline/glossaryLayer";
+import type { LineRecord } from "../lib/pipeline/types";
 import { setClientOverridesForTests } from "../lib/llm";
 import {
   SCRIPT_CLAUDE_MODEL,
@@ -199,6 +201,16 @@ describe("剪輯腳本的說話者代號", () => {
     const terms = extractTerms(CODED);
     expect(terms.filter((t) => t.group === "people").map((t) => t.text).sort()).toEqual(["Amira", "Dina", "Kenji", "小芳"]);
     for (const t of terms) expect(["Kbazar", "Kamira", "P5-8", "Aw-amira", "午餐花費"]).not.toContain(t.text);
+  });
+
+  it("代號表用英文拼頻道名時，寫成名詞表的中文寫法；字幕裡的英文拼法也會換掉", () => {
+    const g = defaultGlossary("ccy-long");
+    const people = extractTerms(["K- kenji", "C - ccwhy", "K我覺得可以", "C 好啊"].join("\n"), g).map((t) => t.text);
+    expect(people).toContain("西西歪");
+    expect(people.map((t) => t.toLowerCase())).not.toContain("ccwhy");
+    const line: LineRecord = { id: "l0001", start: 0, end: 1, candidates: [{ source: "main", provider: "a", model: "m", text: "Ccwhy 你來選" }], source: "Ccwhy 你來選", lang: "zh", flags: [], status: "auto" };
+    const rules = glossaryEntries(g).flatMap((e) => e.misheard.map((m) => [m, e.zh] as [string, string]));
+    expect(applyGlossary([line], rules)[0].source).toBe("西西歪 你來選");
   });
 
   it("一般的對話和問答不會被當成代號表", () => {
