@@ -8,7 +8,7 @@ import { FOREIGN_MODES, type ForeignMode, MIXED, cleanForLang, labelLangs, zhOnl
 import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName } from "../lib/work";
 import { PRICES_CHECKED, PRICE_NOTES, THIRD_SHARE, aboutUsd, estimate, formatUsd, opusCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
-import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryEntries, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
+import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryEntries, glossaryRules, loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
 import { SCRIPT_CLAUDE_MODEL, type ScriptState, mergeCandidates, mergeTerms, organizeScript, scriptContextBlock, scriptForSave, scriptFromSave } from "../lib/script";
 import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
@@ -1238,6 +1238,13 @@ export default function Transcribe() {
             cutScan={cutScan}
             autoAlign={autoCutAlignOf(preset)}
             fresh={edits === null}
+            glossary={glossary}
+            onAddGlossary={(g) => {
+              // 校對時人手改的名詞：加進這個風格的名詞表，下一集轉錄和校對沿用
+              const next = mergeEntries(glossary, [{ group: g.group, zh: g.right, ms: "", misheard: [g.wrong] }], "merge").glossary;
+              setGlossaryState(next);
+              saveGlossary(presetId, next);
+            }}
           />
           <Advanced title="斷句設定" summary={`每句最多 ${segOpt.maxChars} 字、${segOpt.maxDuration} 秒${overCount ? ` · ${overCount} 句超過字數` : ""}`}>
             <div className="seg-controls">

@@ -5,7 +5,7 @@
 // 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
 import { recordTranscribe } from "./history";
-import type { ReviewedCue } from "./review";
+import type { ProofCue } from "./proofread";
 import type { ScriptState } from "./script";
 import { kvDelete, kvGet, kvSet } from "./store";
 import { cuesToSrt, type ChunkResult } from "./transcribe";
@@ -22,7 +22,11 @@ export type SavedWork = {
   presetId: string;
   language: string;
   mode: string;
-  cues: ReviewedCue[];
+  /**
+   * 字幕。每句的 marked 是使用者按 M 標記的「之後回來看」（和 AI 的「要確認」分開），
+   * 存在句子裡才會跟著切開、合併、復原一起走；舊的存檔沒有這個欄位，讀進來就是沒有標記。
+   */
+  cues: ProofCue[];
   /** 轉錄的原始結果；太大就不存（只影響重新斷句） */
   result?: ChunkResult | null;
   second?: ChunkResult | null;

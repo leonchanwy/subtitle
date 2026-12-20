@@ -23,7 +23,18 @@ export type Action =
   | "prevFlag"
   | "nextFlag"
   | "acceptSuggestion"
-  | "keepOriginal";
+  | "keepOriginal"
+  | "prevCuePlay"
+  | "nextCuePlay"
+  | "toggleMark"
+  | "prevMark"
+  | "nextMark"
+  | "speedDown"
+  | "speedUp"
+  | "playAround"
+  | "pick1"
+  | "pick2"
+  | "pick3";
 
 /** mod：Mac 是 ⌘，Windows 是 Ctrl；ctrl 只在 Mac 上另外算（Mac 的 Control 鍵） */
 export type Binding = { code: string; mod?: boolean; alt?: boolean; shift?: boolean; ctrl?: boolean };
@@ -53,14 +64,26 @@ export const ACTION_LABELS: Record<Action, string> = {
   nextFlag: "下一個要確認的",
   acceptSuggestion: "用 AI 的建議",
   keepOriginal: "保留原文",
+  prevCuePlay: "上一句並播放",
+  nextCuePlay: "下一句並播放",
+  toggleMark: "標記之後回來看／取消標記",
+  prevMark: "上一個標記",
+  nextMark: "下一個標記",
+  speedDown: "放慢",
+  speedUp: "加快",
+  playAround: "播放這句前後 2 秒",
+  pick1: "用第 1 個版本（主稿）",
+  pick2: "用第 2 個版本（對照）",
+  pick3: "用第 3 個版本",
 };
 
 /** 面板上顯示的順序和分組 */
 export const ACTION_GROUPS: { title: string; actions: Action[] }[] = [
-  { title: "播放", actions: ["togglePlay", "shuttleLeft", "stop", "shuttleRight", "stepBack", "stepForward", "playCue"] },
+  { title: "快速校對", actions: ["prevCuePlay", "nextCuePlay", "toggleMark", "prevMark", "nextMark", "playAround"] },
+  { title: "播放", actions: ["togglePlay", "speedDown", "speedUp", "shuttleLeft", "stop", "shuttleRight", "stepBack", "stepForward", "playCue"] },
   { title: "移動", actions: ["prevCue", "nextCue", "prevFlag", "nextFlag"] },
   { title: "編輯", actions: ["editText", "split", "merge", "setStart", "setEnd", "deleteCue", "undo", "redo"] },
-  { title: "AI 校對", actions: ["acceptSuggestion", "keepOriginal"] },
+  { title: "選版本、AI 校對", actions: ["pick1", "pick2", "pick3", "acceptSuggestion", "keepOriginal"] },
 ];
 
 const k = (code: string, m: Omit<Binding, "code"> = {}): Binding => ({ code, ...m });
@@ -90,6 +113,19 @@ export const DEFAULT_BINDINGS: Bindings = {
   nextFlag: [k("KeyM", { shift: true })],
   acceptSuggestion: [k("Enter", { mod: true })],
   keepOriginal: [k("Backspace", { mod: true })],
+  // 以下不是 Premiere 的鍵：給左手快速看字幕用（A 上一句、S 下一句、D 聽前後、M 標記）
+  prevCuePlay: [k("KeyA")],
+  nextCuePlay: [k("KeyS")],
+  toggleMark: [k("KeyM")],
+  prevMark: [k("KeyA", { shift: true })],
+  nextMark: [k("KeyS", { shift: true })],
+  // 和 YouTube 一樣：Shift+, 放慢、Shift+. 加快（就是 < 和 >）
+  speedDown: [k("Comma", { shift: true })],
+  speedUp: [k("Period", { shift: true })],
+  playAround: [k("KeyD")],
+  pick1: [k("Digit1")],
+  pick2: [k("Digit2")],
+  pick3: [k("Digit3")],
 };
 
 // Premiere 指令名稱 → 這裡的動作
@@ -124,6 +160,11 @@ const COMMANDS: Record<string, Action> = {
   "cmd.transport.playintoout": "playCue",
   "cmd.edit.undo": "undo",
   "cmd.edit.redo": "redo",
+  // Premiere 的「加標記」（預設 M）：這裡是標記之後回來看。指令名稱不同版本可能不一樣，常見的幾個都認
+  "cmd.marker.add": "toggleMark",
+  "cmd.marker.addmarker": "toggleMark",
+  "cmd.marker.set": "toggleMark",
+  "cmd.marker.setmarker": "toggleMark",
   "cmd.marker.gotomarker.previous": "prevFlag",
   "cmd.marker.gotomarker.next": "nextFlag",
 };
@@ -279,7 +320,13 @@ export type StoredShortcuts = { name: string; bindings: Bindings; found: Action[
 export function loadShortcuts(): StoredShortcuts | null {
   try {
     const v = JSON.parse(localStorage.getItem(STORE_KEY) ?? "null") as StoredShortcuts | null;
-    if (v && v.bindings && typeof v.name === "string") return { ...v, bindings: { ...DEFAULT_BINDINGS, ...v.bindings } };
+    if (v && v.bindings && typeof v.name === "string") {
+      // 舊的存檔沒有後來新增的動作：補上預設鍵，但不能和存檔裡已經用掉的鍵衝突
+      const used = new Set(Object.values(v.bindings).flatMap((bs) => (bs ?? []).map(bindingKey)));
+      const bindings = { ...v.bindings } as Bindings;
+      for (const a of Object.keys(DEFAULT_BINDINGS) as Action[]) if (!bindings[a]) bindings[a] = DEFAULT_BINDINGS[a].filter((b) => !used.has(bindingKey(b)));
+      return { ...v, bindings };
+    }
   } catch {
     /* ignore */
   }
