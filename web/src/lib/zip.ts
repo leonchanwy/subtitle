@@ -62,7 +62,8 @@ export function makeZip(entries: ZipEntry[], when: Date = new Date()): Uint8Arra
     const cen = new Uint8Array(46 + nameBytes.length);
     const cv = new DataView(cen.buffer);
     cv.setUint32(0, 0x02014b50, true); // 中央目錄
-    cv.setUint16(4, 20, true); // 建立的版本
+    // 建立的版本：高位元組 3 是 Unix。寫 0（MS-DOS）的話，Mac 內建的 unzip 會把檔名當成舊的 DOS 編碼轉換，中文檔名解不開
+    cv.setUint16(4, (3 << 8) | 20, true);
     cv.setUint16(6, 20, true);
     cv.setUint16(8, 0x0800, true);
     cv.setUint16(10, 0, true);
@@ -73,7 +74,7 @@ export function makeZip(entries: ZipEntry[], when: Date = new Date()): Uint8Arra
     cv.setUint32(24, data.length, true);
     cv.setUint16(28, nameBytes.length, true);
     // 30 額外欄位長度、32 註解長度、34 磁碟編號、36 內部屬性都是 0
-    cv.setUint32(38, 0, true); // 外部屬性
+    cv.setUint32(38, (0o100644 << 16) >>> 0, true); // 外部屬性：一般檔案、可讀寫（Unix 權限放在高 16 位元）
     cv.setUint32(42, offset, true);
     cen.set(nameBytes, 46);
 
