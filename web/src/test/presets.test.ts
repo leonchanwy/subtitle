@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest";
+import { cleanText, displayLength, finishTimes, getPreset, mergeCues, optionsFromPreset, presetAiPrompt, segmentWords, splitCue, wordsFromSegments } from "../lib/presets";
+import { formatSrt, handOff, takeHandoff } from "../lib/srt";
+import { downloadFormats } from "../lib/translator";
+
+const ccy = optionsFromPreset(getPreset("ccy-long"));
+
+function words(spec: string, per = 0.2) {
+  // 「|」代表停頓 0.4 秒，「‖」代表停頓 1 秒
+  const out: { text: string; start: number; end: number }[] = [];
+  let t = 0;
+  for (const tok of spec.match(/[A-Za-z0-9]+|‖|\||\S/g) ?? []) {
+    if (tok === "|") t += 0.4;
+    else if (tok === "‖") t += 1;
+    else {
+      out.push({ text: tok, start: t, end: t + per });
+      t += per;
+    }
+  }
+  return out;
+}
+
+describe("CCY 標點規則", () => {
+  it("逗號換空格、拿掉句號驚嘆號、問號統一全形", () => {
+    expect(cleanText("對，而且好貴。", "ccy")).toBe("對 而且好貴");
+    expect(cleanText("真的嗎?", "ccy")).toBe("真的嗎？");
+    expect(cleanText("好啦！走吧", "ccy")).toBe("好啦 走吧");
+    expect(cleanText("看到嗎？真的", "ccy")).toBe("看到嗎？ 真的");
+  });
+  it("英文詞和中文之間空一格，數字範圍保留", () => {
+    expect(cleanText("我們一起搭MRT過去", "ccy")).toBe("我們一起搭 MRT 過去");
+    expect(cleanText("Amy你最喜歡哪一家?", "ccy")).toBe("Amy 你最喜歡哪一家？");
+    expect(cleanText("RM5到RM8", "ccy")).toBe("RM5 到 RM8");
+    expect(cleanText("4-5年級吧", "ccy")).toBe("4-5年級吧");
+  });
+  it("一般長影片保留標點", () => {
+    expect(cleanText("對，而且好貴。", "keep")).toBe("對，而且好貴。");
+  });
+  it("字數：標點和空格不算，英文約 2.6 個字母算 1 個字", () => {
+    expect(displayLength("對 而且好貴？")).toBe(5);
+    expect(displayLength("搭 MRT 過去")).toBe(5);
+  });
+});
+
+describe("依停頓斷句", () => {
+  it("長停頓一定斷，句子在字數內不硬切", () => {
+    const cues = segmentWords(words("我們台灣人就不在意‖排隊又怎樣"), ccy);
+    expect(cues.map((c) => c.text)).toEqual(["我們台灣人就不在意", "排隊又怎樣"]);
+  });
+  it("太長的句子在停頓或連接詞前面切，每句不超過上限", () => {
+    const cues = segmentWords(words("我覺得因為他們不想等太久|所以都喜歡去便利商店買東西"), ccy);
+    expect(cues.map((c) => c.text)).toEqual(["我覺得因為他們不想等太久", "所以都喜歡去便利商店買東西"]);
+    for (const c of cues) expect(displayLength(c.text)).toBeLessThanOrEqual(ccy.maxChars);
+  });
+  it("沒有標點的停頓補成空格", () => {
+    const w = words("對|而且好貴");
+    expect(segmentWords(w, ccy).map((c) => c.text)).toEqual(["對 而且好貴"]);
+  });
+  it("不把英文單字切開", () => {
+    const cues = segmentWords(words("我們一起搭 MRT 過去然後去吃飯好不好", 0.15), { ...ccy, maxChars: 8, idealChars: 5 });
+    expect(cues.some((c) => c.text.includes("MRT"))).toBe(true);
+    expect(cues.every((c) => !/L$|^RT/.test(c.text))).toBe(true);
+  });
+  it("只有整句時間時，把字平均分開再斷句", () => {
+    const w = wordsFromSegments([{ text: "今天天氣很好我們去海邊散步然後吃晚餐", start: 0, end: 6 }]);
+    expect(w).toHaveLength(18);
+    const cues = segmentWords(w, ccy);
+    expect(cues.length).toBeGreaterThan(1);
+    expect(cues.every((c) => c.end - c.start <= 3.5)).toBe(true);
+  });
+});
+
+describe("時間規則", () => {
+  it("空檔不到 0.6 秒就接到下一句，超過就留空檔，而且不超過最長秒數", () => {
+    const out = finishTimes(
+      [
+        { start: 0, end: 1, text: "a" },
+        { start: 1.4, end: 2, text: "b" },
+        { start: 3, end: 3.5, text: "c" },
+      ],
+      { ...ccy },
+    );
+    expect(out.map((c) => [c.start, c.end])).toEqual([
+      [0, 1.4],
+      [1.4, 2],
+      [3, 3.5],
+    ]);
+  });
+  it("合併和拆開", () => {
+    expect(mergeCues({ start: 0, end: 1, text: "對" }, { start: 1, end: 2, text: "而且好貴" })).toEqual({ start: 0, end: 2, text: "對而且好貴" });
+    expect(splitCue({ start: 0, end: 2, text: "我們台灣人就不在意" }, 5)).toEqual([
+      { start: 0, end: 1.111, text: "我們台灣人" },
+      { start: 1.111, end: 2, text: "就不在意" },
+    ]);
+  });
+});
+
+describe("AI 斷句提示詞", () => {
+  it("CCY 用自己的規則和範例，字數跟著設定", () => {
+    const p = presetAiPrompt(getPreset("ccy-long"), 11, "保留語氣詞。");
+    expect(p).toContain("最多 11 個字");
+    expect(p).toContain("問句在句尾加全形問號");
+    expect(p).toContain("Amy 你最喜歡哪一家？");
+    expect(p).toMatch(/\d+\. 請以 JSON 格式輸出，將每行字幕放入 lines 陣列中。/);
+    expect(p).toContain("額外指令: 保留語氣詞。");
+  });
+});
+
+describe("CCY 雙語下載", () => {
+  it("有馬來語時多一個 CCY 格式，兩行都包深藍色", () => {
+    const f = downloadFormats("馬來語", "英文")[0];
+    expect(f.label).toContain("CCY");
+    const out = formatSrt([{ id: "1", timestamp: "00:00:00,000 --> 00:00:01,000", text: "對 是" }], [{ original: "對 是", 馬來語: "Ya betul " }], f.type, f.l1, f.l2, f.color);
+    expect(out).toBe("1\n00:00:00,000 --> 00:00:01,000\n<font color=#32347CFF>對 是</font>\n<font color=#32347CFF>Ya betul</font>");
+    expect(downloadFormats("日文", "英文").some((x) => x.color)).toBe(false);
+  });
+  it("頁面之間交接字幕和斷句風格，取一次就清掉", () => {
+    handOff("a.srt", "1\n00:00:00,000 --> 00:00:01,000\n對\n", "ccy-long");
+    const h = takeHandoff();
+    expect(h?.file.name).toBe("a.srt");
+    expect(h?.preset).toBe("ccy-long");
+    expect(takeHandoff()).toBeNull();
+  });
+});

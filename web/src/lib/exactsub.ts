@@ -597,7 +597,7 @@ export function makeSegCaller(apiKey: string, log: Logger, signal?: AbortSignal)
       } catch (e2) {
         if ((e2 as Error)?.name === "AbortError") throw e2;
         log(`JSON 模式失敗，改用純文字：${String((e2 as Error)?.message ?? e2).slice(0, 120)}`);
-        const plain = systemPrompt.replace("5. 請以 JSON 格式輸出，將每行字幕放入 lines 陣列中。", "5. 輸出格式為純文字，行與行之間用換行符號分隔。");
+        const plain = systemPrompt.replace(/(\d+)\. 請以 JSON 格式輸出，將每行字幕放入 lines 陣列中。/, "$1. 輸出格式為純文字，行與行之間用換行符號分隔。");
         const p: Json = {
           model,
           messages: [
@@ -682,14 +682,14 @@ export async function validateAndFixLines(
 
 export async function segmentTextWithLlm(
   fullText: string,
-  opts: { maxChars: number; style: SubtitleStyle; extraPrompt: string; model: string; reasoningEffort: string | null },
+  opts: { maxChars: number; style: SubtitleStyle; extraPrompt: string; model: string; reasoningEffort: string | null; systemPrompt?: string },
   seg: SegCaller,
   cost: CostTracker,
   log: Logger = () => {},
   onBatch?: (done: number, total: number) => void,
 ): Promise<string> {
   if (!fullText || !fullText.trim()) return "";
-  const systemPrompt = buildSegmentationPrompt(opts.maxChars, opts.style, opts.extraPrompt);
+  const systemPrompt = opts.systemPrompt ?? buildSegmentationPrompt(opts.maxChars, opts.style, opts.extraPrompt);
   const batches = splitTextIntoBatches(fullText.trim());
   log(`分成 ${batches.length} 批斷句`);
   const total: Usage = { input_tokens: 0, output_tokens: 0 };

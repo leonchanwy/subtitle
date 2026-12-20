@@ -3,13 +3,14 @@ import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, Progress, RunBu
 import { useKeys } from "../lib/keys";
 import { friendlyError } from "../lib/llm";
 import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_TERMS, buildSrt, correctAll, loadTerms, saveTerms, validateSrt } from "../lib/corrector";
-import { downloadText, readFileText } from "../lib/srt";
+import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
 
 export default function Correct() {
   const { keys } = useKeys();
   const [terms, setTerms] = useState(() => loadTerms().join("\n"));
   const [model, setModel] = useState(DEFAULT_CORRECTOR_MODEL);
-  const [file, setFile] = useState<File | null>(null);
+  const [handoff] = useState(() => takeHandoff());
+  const [file, setFile] = useState<File | null>(handoff?.file ?? null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +99,9 @@ export default function Correct() {
                 下載自動修正版
               </button>
             )}
+            <a className="btn" href="#/translate" onClick={() => handOff("corrected.srt", editedSrt, handoff?.preset)}>
+              {handoff?.preset === "ccy-long" ? "接著翻成馬來文 →" : "接著翻成雙語 →"}
+            </a>
           </div>
           {changes.length > 0 && (
             <Advanced title="查看每一處修改" open={changes.length <= 12}>

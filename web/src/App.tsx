@@ -8,26 +8,24 @@ import Resize from "./pages/Resize";
 const Translate = lazy(() => import("./pages/Translate"));
 const Correct = lazy(() => import("./pages/Correct"));
 const Transcribe = lazy(() => import("./pages/Transcribe"));
-const ExactSub = lazy(() => import("./pages/ExactSub"));
 
-export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" | "lab" };
+export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" };
 
 export const ROUTES: Route[] = [
-  { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "Groq、Gemini、ElevenLabs 等六家任選", group: "make" },
+  { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "長片、短片、CCY 風格斷句，在影片上預覽", group: "make" },
   { path: "translate", icon: "🌐", label: "雙語字幕翻譯", desc: "一次翻成兩種語言，五種下載格式", group: "edit" },
   { path: "correct", icon: "📝", label: "錯字修正", desc: "依詞彙表修正人名、地名和錯字", group: "edit" },
   { path: "sync", icon: "⏱️", label: "時間軸同步", desc: "字幕對齊到剪接 XML 的剪接點", group: "edit" },
   { path: "resize", icon: "📏", label: "雙語字幕大小", desc: "上下兩行不同字級，輸出 TTML", group: "edit" },
-  { path: "exactsub", icon: "🎯", label: "ExactSub 精準字幕", desc: "ElevenLabs 逐字時間 + AI 斷句再對齊", group: "lab" },
 ];
 
 export const GROUPS: { id: Route["group"]; label: string }[] = [
   { id: "make", label: "製作字幕" },
   { id: "edit", label: "處理字幕" },
-  { id: "lab", label: "實驗功能" },
 ];
 
-const ALIASES: Record<string, string> = { whisper: "transcribe" };
+// ExactSub 已經併進影音轉字幕（AI 語意斷句），舊網址轉過去
+const ALIASES: Record<string, string> = { whisper: "transcribe", exactsub: "transcribe" };
 
 function currentPath() {
   const p = window.location.hash.replace(/^#\/?/, "") || "";
@@ -50,7 +48,7 @@ export default function App() {
 
   const route = ROUTES.find((r) => r.path === path);
   useEffect(() => {
-    document.title = route ? `${route.label} · AT字幕神器` : "AT字幕神器 · AI 字幕工具";
+    document.title = route ? `${route.label} · 字幕台` : "字幕台 · 影片轉字幕、雙語翻譯";
   }, [route]);
 
   let page;
@@ -70,9 +68,6 @@ export default function App() {
     case "transcribe":
       page = <Transcribe />;
       break;
-    case "exactsub":
-      page = <ExactSub />;
-      break;
     default:
       page = <Home />;
   }
@@ -85,9 +80,9 @@ export default function App() {
         </button>
         <a href="#/" className="brand">
           <span className="logo" aria-hidden>
-            AT
+            字
           </span>
-          字幕神器
+          字幕台
         </a>
         <button className="icon-btn" aria-label="API Key" onClick={() => openKeys()}>
           🔑
@@ -97,9 +92,9 @@ export default function App() {
       <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
         <a href="#/" className="brand brand-side">
           <span className="logo" aria-hidden>
-            AT
+            字
           </span>
-          字幕神器
+          字幕台
         </a>
         <nav aria-label="工具">
           {GROUPS.map((g) => (
@@ -111,7 +106,6 @@ export default function App() {
                     {r.icon}
                   </span>
                   {r.label}
-                  {r.group === "lab" && <span className="pill beta">Beta</span>}
                 </a>
               ))}
             </div>

@@ -1,70 +1,178 @@
-import { useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RunButton, Section } from "../components";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, RunButton, Section, Segmented } from "../components";
 import { decodeToMono16k, splitToChunks } from "../lib/audio";
+import {
+  CostTracker,
+  OPENAI_MODELS,
+  REASONING_OPTIONS,
+  alignTranscript,
+  applyReplacementsToLines,
+  convertLinesToTraditional,
+  makeSegCaller,
+  parseKeywordRules,
+  segmentTextWithLlm,
+} from "../lib/exactsub";
 import { useKeys } from "../lib/keys";
-import { baseName, downloadText } from "../lib/srt";
+import {
+  type PresetId,
+  type SegmentOptions,
+  type VideoKind,
+  buildPresetCues,
+  displayLength,
+  finishAlignedCues,
+  getPreset,
+  optionsFromPreset,
+  presetAiPrompt,
+  presetsFor,
+  toAlignRaw,
+} from "../lib/presets";
+import { baseName, downloadText, handOff } from "../lib/srt";
 import {
   type ChunkResult,
-  type CueOptions,
+  type Cue,
   type ProviderId,
   LANGUAGES,
   PROVIDERS,
   TranscribeError,
-  buildCues,
   cuesToSrt,
-  defaultCueOptions,
   getProvider,
-  parseTerms,
+  isMostlyCjk,
   transcribeChunks,
 } from "../lib/transcribe";
+import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
 
 const PROVIDER_KEY = "atsub.transcribeProvider";
+const PRESET_KEY = "atsub.preset";
 
-function initialProvider(): ProviderId {
+function stored<T extends string>(key: string, ok: (v: string) => boolean, fallback: T): T {
   try {
-    const v = localStorage.getItem(PROVIDER_KEY) as ProviderId | null;
-    if (v && PROVIDERS.some((p) => p.id === v)) return v;
+    const v = localStorage.getItem(key);
+    if (v && ok(v)) return v as T;
   } catch {
     /* ignore */
   }
-  return "groq";
+  return fallback;
 }
+function store(key: string, v: string) {
+  try {
+    localStorage.setItem(key, v);
+  } catch {
+    /* ignore */
+  }
+}
+
+type SegMode = "rule" | "ai";
+type AiOutcome = { items: { start: string; end: string; text: string }[]; matchRate: number; maxChars: number; presetId: PresetId; cost: CostTracker };
 
 export default function Transcribe() {
   const { keys } = useKeys();
-  const [providerId, setProviderId] = useState<ProviderId>(initialProvider);
+  const [file, setFile] = useState<File | null>(null);
+  const initialPreset = stored<PresetId>(PRESET_KEY, (v) => ["ccy-long", "long", "short"].includes(v), "ccy-long");
+  const [presetId, setPresetId] = useState<PresetId>(initialPreset);
+  const preset = getPreset(presetId);
+  const kind: VideoKind = preset.kind;
+  const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v), "groq"));
   const provider = getProvider(providerId);
   const [model, setModel] = useState(provider.models[0].id);
   const [language, setLanguage] = useState("zh");
   const [prompt, setPrompt] = useState("繁體！");
-  const [terms, setTerms] = useState("");
-  const [file, setFile] = useState<File | null>(null);
+  const [glossary, setGlossary] = useState("");
+  const [toTraditional, setToTraditional] = useState(true);
+  const [mode, setMode] = useState<SegMode>(window.location.hash.includes("exactsub") ? "ai" : "rule");
+  const [aiModel, setAiModel] = useState("gpt-4.1");
+  const [effort, setEffort] = useState<string>("none");
+  const [extraPrompt, setExtraPrompt] = useState("保留語氣詞。");
+
   const [stage, setStage] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ChunkResult | null>(null);
-  const [cueOpt, setCueOpt] = useState<CueOptions | null>(null);
+  const [segOpt, setSegOpt] = useState<SegmentOptions>(() => optionsFromPreset(getPreset(initialPreset)));
+  const [ai, setAi] = useState<AiOutcome | null>(null);
+  const [edits, setEdits] = useState<Cue[] | null>(null);
+  const [look, setLookState] = useState<PreviewLook>(() => loadLook(getPreset(initialPreset).kind));
   const abort = useRef<AbortController | null>(null);
+  const resultRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // 轉好時把預覽捲到畫面上
+    if (result) resultRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }, [result]);
 
   const apiKey = keys[provider.keyId];
   const endpoint = keys.azureEndpoint;
-  const ready = !!file && !!apiKey && (!provider.needsEndpoint || !!endpoint);
+  const providerReady = !!apiKey && (!provider.needsEndpoint || !!endpoint);
+  const aiReady = mode === "rule" || !!keys.openai;
+  const ready = !!file && providerReady && aiReady;
   const running = stage !== null;
+  const rules = useMemo(() => parseKeywordRules(glossary), [glossary]);
 
+  function setLook(l: PreviewLook) {
+    setLookState(l);
+    saveLook(kind, l);
+  }
+
+  /** 改斷句設定前，如果使用者已經手動改過字幕，先問一下 */
+  function okToResegment(): boolean {
+    if (!edits) return true;
+    if (!window.confirm("重新斷句會蓋掉你在預覽裡手動改的字幕，要繼續嗎？")) return false;
+    setEdits(null);
+    return true;
+  }
+
+  function pickPreset(id: PresetId) {
+    if (id === presetId || !okToResegment()) return;
+    const p = getPreset(id);
+    setPresetId(id);
+    store(PRESET_KEY, id);
+    setSegOpt(optionsFromPreset(p, result?.text ?? ""));
+    if (p.kind !== kind) setLookState(loadLook(p.kind));
+  }
+  function pickKind(k: VideoKind) {
+    if (k === kind) return;
+    pickPreset(presetsFor(k)[0].id);
+  }
   function pickProvider(id: ProviderId) {
     setProviderId(id);
     setModel(getProvider(id).models[0].id);
-    try {
-      localStorage.setItem(PROVIDER_KEY, id);
-    } catch {
-      /* ignore */
-    }
+    store(PROVIDER_KEY, id);
+  }
+  function changeSeg(p: Partial<SegmentOptions>) {
+    if (!okToResegment()) return;
+    setSegOpt((o) => ({ ...o, ...p }));
+  }
+
+  async function runAi(r: ChunkResult, ctrl: AbortController) {
+    const cost = new CostTracker();
+    const raw = toAlignRaw(r);
+    const fullText = String(raw.text ?? "");
+    setStage(`${aiModel} 依語意斷句中…`);
+    const seg = makeSegCaller(keys.openai, () => {}, ctrl.signal);
+    const segmented = await segmentTextWithLlm(
+      fullText,
+      {
+        maxChars: segOpt.maxChars,
+        style: preset.aiStyle,
+        extraPrompt,
+        model: aiModel,
+        reasoningEffort: aiModel.startsWith("gpt-5") ? effort : null,
+        systemPrompt: presetAiPrompt(preset, segOpt.maxChars, extraPrompt),
+      },
+      seg,
+      cost,
+      () => {},
+      (d, t) => setProgress(t ? d / t : 1),
+    );
+    setStage("對齊時間軸…");
+    const aligned = alignTranscript(raw, segmented);
+    setAi({ items: aligned.srt, matchRate: aligned.total ? (aligned.matched / aligned.total) * 100 : 0, maxChars: segOpt.maxChars, presetId, cost });
   }
 
   async function run() {
     if (!file || !ready) return;
     setError(null);
     setResult(null);
+    setAi(null);
+    setEdits(null);
     const ctrl = new AbortController();
     abort.current = ctrl;
     try {
@@ -78,14 +186,15 @@ export default function Transcribe() {
       }
       const chunks = splitToChunks(samples, provider.chunkSec);
       setStage(`${provider.short} 轉錄中…`);
-      const r = await transcribeChunks(
+      const terms = [...rules.keepTerms, ...rules.replacements.map(([, to]) => to)];
+      let r = await transcribeChunks(
         provider,
         {
           apiKey,
           model,
           language,
           prompt: provider.supportsPrompt ? prompt : undefined,
-          terms: provider.supportsTerms ? parseTerms(terms) : undefined,
+          terms: provider.supportsTerms && terms.length ? terms : undefined,
           temperature: provider.supportsPrompt ? 0 : undefined,
           endpoint,
         },
@@ -99,8 +208,17 @@ export default function Transcribe() {
         },
       );
       if (!r.words.length && !r.segments.length) throw new TranscribeError("轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。");
-      setCueOpt((prev) => prev ?? defaultCueOptions(r.text || r.words.map((w) => w.text).join("")));
+      const sample = r.text || r.words.map((w) => w.text).join("");
+      if (toTraditional && isMostlyCjk(sample)) {
+        setStage("轉成繁體中文…");
+        const wt = await convertLinesToTraditional(r.words.map((w) => w.text));
+        const st = await convertLinesToTraditional(r.segments.map((s) => s.text));
+        const [tt] = await convertLinesToTraditional([r.text]);
+        r = { words: r.words.map((w, i) => ({ ...w, text: wt[i] ?? w.text })), segments: r.segments.map((s, i) => ({ ...s, text: st[i] ?? s.text })), text: tt ?? r.text };
+      }
+      setSegOpt(optionsFromPreset(preset, sample));
       setResult(r);
+      if (mode === "ai") await runAi(r, ctrl);
     } catch (e) {
       if ((e as Error)?.name === "AbortError") setError("已停止。");
       else setError((e as Error)?.message ?? String(e));
@@ -109,22 +227,88 @@ export default function Transcribe() {
     }
   }
 
-  const cues = useMemo(() => (result && cueOpt ? buildCues(result, cueOpt) : []), [result, cueOpt]);
+  async function rerunAi() {
+    if (!result || !keys.openai || !okToResegment()) return;
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+    setError(null);
+    try {
+      await runAi(result, ctrl);
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError") setError("已停止。");
+      else setError((e as Error)?.message ?? String(e));
+    } finally {
+      setStage(null);
+    }
+  }
+
+  const autoCues = useMemo(() => {
+    if (!result) return [];
+    const base = mode === "ai" && ai ? finishAlignedCues(ai.items, segOpt) : buildPresetCues(result, segOpt);
+    if (!rules.replacements.length) return base;
+    const texts = applyReplacementsToLines(
+      base.map((c) => c.text),
+      rules.replacements,
+    );
+    return base.map((c, i) => ({ ...c, text: texts[i] ?? c.text }));
+  }, [result, segOpt, mode, ai, rules]);
+  const cues = edits ?? autoCues;
   const srt = useMemo(() => cuesToSrt(cues), [cues]);
   const name = file ? baseName(file.name) : "subtitle";
-  const advancedSummary = [provider.models.find((m) => m.id === model)?.id, provider.supportsPrompt && prompt ? `提示詞：${prompt}` : null, provider.supportsTerms && terms.trim() ? `${parseTerms(terms).length} 個專有名詞` : null]
+  const overCount = cues.filter((c) => displayLength(c.text) > segOpt.maxChars).length;
+  const aiStale = mode === "ai" && !!ai && (ai.maxChars !== segOpt.maxChars || ai.presetId !== presetId);
+
+  const advancedSummary = [
+    provider.models.find((m) => m.id === model)?.id,
+    toTraditional ? "轉繁體" : null,
+    glossary.trim() ? `詞彙表 ${rules.replacements.length + rules.keepTerms.length} 個` : null,
+    mode === "ai" ? aiModel : null,
+  ]
     .filter(Boolean)
     .join(" · ");
 
   return (
     <div>
-      <PageHeader icon="🎙️" title="影音轉字幕" desc="上傳影片或音檔，選一家轉錄服務，直接得到 SRT。檔案先在你的電腦上轉成音訊，只送到你選的服務。" />
+      <PageHeader icon="🎙️" title="影音轉字幕" desc="上傳影片，選長片或短片的斷句風格，轉好後直接在影片上預覽、調整斷點再下載。" />
 
-      <Section step={1} title="上傳影音檔">
-        <FileDrop accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac" label="選擇影片或音檔" hint="mp4、mov、mp3、m4a、wav 都可以；長檔案會自動切段" file={file} onFile={setFile} />
+      <Section step={1} title="上傳影片或音檔">
+        <FileDrop accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac" label="選擇影片或音檔" hint="上傳影片可以在最後一步直接預覽字幕效果；長檔案會自動切段" file={file} onFile={setFile} />
       </Section>
 
-      <Section step={2} title="選服務和語言">
+      <Section step={2} title="影片類型和斷句風格">
+        <Field label="這是長影片還是短影片？">
+          <Segmented
+            label="影片類型"
+            value={kind}
+            onChange={pickKind}
+            disabled={running}
+            options={[
+              { value: "long", label: "長影片（橫式）" },
+              { value: "short", label: "短影片（直式）" },
+            ]}
+          />
+        </Field>
+        <div className="preset-list" role="radiogroup" aria-label="斷句風格">
+          {presetsFor(kind).map((p) => (
+            <button key={p.id} type="button" role="radio" aria-checked={p.id === presetId} className={`preset ${p.id === presetId ? "selected" : ""}`} onClick={() => pickPreset(p.id)} disabled={running}>
+              <span className="preset-top">
+                {p.label}
+                {p.id === "ccy-long" && <span className="pill accent">CCY</span>}
+              </span>
+              <small>{p.desc}</small>
+              <span className="preset-rules">
+                {p.rules.slice(0, 3).map((r) => (
+                  <span key={r} className="chip">
+                    {r}
+                  </span>
+                ))}
+              </span>
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      <Section step={3} title="轉錄和斷句">
         <div className="provider-list" role="radiogroup" aria-label="轉錄服務">
           {PROVIDERS.map((p) => (
             <button
@@ -145,76 +329,182 @@ export default function Transcribe() {
           ))}
         </div>
         <p className="provider-note">{provider.note}</p>
-        <Field label="影片裡說的語言">
-          <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={running}>
-            {LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.label}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Advanced summary={advancedSummary}>
-          <Field label="模型">
-            <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
-              {provider.models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
+        <div className="row">
+          <Field label="影片裡說的語言">
+            <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={running}>
+              {LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
                 </option>
               ))}
             </select>
           </Field>
-          {provider.supportsPrompt && (
-            <Field label="提示詞" hint="例如「繁體！」讓中文輸出繁體，也可以放專有名詞。">
-              <input value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={running} />
+          <Field label="怎麼斷句">
+            <Segmented
+              label="斷句方式"
+              value={mode}
+              onChange={setMode}
+              disabled={running}
+              options={[
+                { value: "rule", label: "依停頓斷句" },
+                { value: "ai", label: "AI 語意斷句 Beta" },
+              ]}
+            />
+          </Field>
+        </div>
+        <p className="hint">
+          {mode === "rule"
+            ? "免費、即時：照說話的停頓、語氣詞和字數斷句。轉好後改字數會馬上重新斷句。"
+            : "原本的 ExactSub：再請 OpenAI 依意思斷句，再對回每個字的時間。比較準，但要 OpenAI key，也會多花一點費用。"}
+        </p>
+        <Advanced summary={advancedSummary}>
+          <div className="row">
+            <Field label="轉錄模型">
+              <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
+                {provider.models.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
             </Field>
-          )}
-          {provider.supportsTerms && (
-            <Field label="專有名詞（一行一個）" hint="幫助辨認人名、地名。">
-              <textarea rows={3} value={terms} onChange={(e) => setTerms(e.target.value)} disabled={running} />
-            </Field>
+            {provider.supportsPrompt && (
+              <Field label="提示詞" hint="例如「繁體！」讓中文輸出繁體。">
+                <input value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={running} />
+              </Field>
+            )}
+          </div>
+          <Field label="詞彙表" hint="一行一組：「原詞=修正詞」會在字幕裡取代；沒有等號的詞會原樣保留，也會幫轉錄服務辨認人名、地名。">
+            <textarea rows={3} placeholder={"王小明=小明\nAmy"} value={glossary} onChange={(e) => setGlossary(e.target.value)} disabled={running} />
+          </Field>
+          <label className="check">
+            <input type="checkbox" checked={toTraditional} onChange={(e) => setToTraditional(e.target.checked)} disabled={running} />
+            <span>
+              中文轉成繁體
+              <small>用 OpenCC 在你的電腦上轉，不花 AI 費用。</small>
+            </span>
+          </label>
+          {mode === "ai" && (
+            <>
+              <div className="row">
+                <Field label="斷句模型（OpenAI）">
+                  <select
+                    value={aiModel}
+                    onChange={(e) => {
+                      setAiModel(e.target.value);
+                      setEffort(REASONING_OPTIONS[e.target.value]?.[0] ?? "none");
+                    }}
+                    disabled={running}
+                  >
+                    {OPENAI_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                {REASONING_OPTIONS[aiModel] && (
+                  <Field label="推理強度" hint="越低越快；最低就夠用。">
+                    <select value={effort} onChange={(e) => setEffort(e.target.value)} disabled={running}>
+                      {REASONING_OPTIONS[aiModel].map((o) => (
+                        <option key={o}>{o}</option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+              </div>
+              <Field label="給斷句 AI 的額外指令">
+                <input value={extraPrompt} onChange={(e) => setExtraPrompt(e.target.value)} disabled={running} />
+              </Field>
+            </>
           )}
         </Advanced>
-        <NeedKeys ids={provider.needsEndpoint ? [provider.keyId, "azureEndpoint"] : [provider.keyId]} />
-        <RunButton running={running} disabled={!ready} onRun={run} onStop={() => abort.current?.abort()} label="開始轉字幕" runningLabel="轉錄中…" />
+        <NeedKeys ids={[...(provider.needsEndpoint ? [provider.keyId, "azureEndpoint" as const] : [provider.keyId]), ...(mode === "ai" ? (["openai"] as const) : [])]} />
+        <RunButton running={running} disabled={!ready} onRun={run} onStop={() => abort.current?.abort()} label={result ? "重新轉錄" : "開始轉字幕"} runningLabel="處理中…" />
         {running && <Progress value={progress} label={stage ?? ""} />}
         {error && <Alert kind="error">{error}</Alert>}
       </Section>
 
-      {result && cueOpt && (
-        <Result
-          title="字幕做好了"
-          note={`${cues.length} 句，用 ${provider.short} 轉錄`}
-          preview={srt}
-          extra={
-            <Advanced title="斷句設定" summary={`每句最多 ${cueOpt.maxChars} 字、${cueOpt.maxDuration} 秒`}>
-              <div className="row">
-                <Field label="每句最多幾個字">
-                  <input type="number" min={6} max={80} value={cueOpt.maxChars} onChange={(e) => setCueOpt({ ...cueOpt, maxChars: Math.max(6, +e.target.value || 6) })} />
-                </Field>
-                <Field label="每句最長幾秒">
-                  <input type="number" min={2} max={15} step={0.5} value={cueOpt.maxDuration} onChange={(e) => setCueOpt({ ...cueOpt, maxDuration: Math.max(2, +e.target.value || 2) })} />
-                </Field>
-              </div>
-              <label className="check">
-                <input type="checkbox" checked={cueOpt.stripPunct} onChange={(e) => setCueOpt({ ...cueOpt, stripPunct: e.target.checked })} />
-                <span>把中文標點換成空格（中文字幕常用）</span>
-              </label>
-              {!result.words.length && <p className="hint">這家服務只給整句的時間，字數設定不會改變斷句。</p>}
-            </Advanced>
-          }
-        >
-          <button className="btn primary big" onClick={() => downloadText(srt, `${name}.srt`)}>
-            下載 SRT
-          </button>
-          <button className="btn" onClick={() => downloadText(result.text, `${name}.txt`)}>
-            下載純文字
-          </button>
-          <CopyButton text={srt} label="複製 SRT" />
-          <a className="btn" href="#/translate">
-            拿去翻譯 →
-          </a>
-        </Result>
+      {result && file && (
+        <section className="card result" aria-label="預覽和調整" ref={resultRef}>
+          <div className="card-head">
+            <span className="step">4</span>
+            <h2>預覽和調整斷點</h2>
+          </div>
+          <p className="result-note">
+            {cues.length} 句 · {preset.label} · 用 {provider.short} 轉錄{mode === "ai" && ai ? ` · AI 對齊 ${ai.matchRate.toFixed(0)}%` : ""}
+            {edits ? " · 有手動修改" : ""}
+          </p>
+          <div className="seg-controls">
+            <label className="mini">
+              <span>每句最多 {segOpt.maxChars} 字</span>
+              <input type="range" min={kind === "short" ? 4 : 8} max={kind === "short" ? 16 : 30} value={segOpt.maxChars} onChange={(e) => changeSeg({ maxChars: +e.target.value, idealChars: Math.max(3, Math.round(+e.target.value * 0.6)) })} aria-label="每句最多字數" />
+            </label>
+            <label className="mini">
+              <span>每句最長 {segOpt.maxDuration} 秒</span>
+              <input type="range" min={1} max={8} step={0.5} value={segOpt.maxDuration} onChange={(e) => changeSeg({ maxDuration: +e.target.value })} aria-label="每句最長秒數" />
+            </label>
+            <label className="check inline">
+              <input type="checkbox" checked={segOpt.fillGap > 0} onChange={(e) => changeSeg({ fillGap: e.target.checked ? 1.5 : 0 })} />
+              <span>字幕一句接一句</span>
+            </label>
+            <label className="check inline">
+              <input type="checkbox" checked={segOpt.punct !== "keep"} onChange={(e) => changeSeg({ punct: e.target.checked ? "ccy" : "keep" })} />
+              <span>拿掉標點</span>
+            </label>
+            {edits && (
+              <button className="btn small" onClick={() => okToResegment()}>
+                恢復自動斷句
+              </button>
+            )}
+          </div>
+          {aiStale && (
+            <Alert kind="info">
+              你改了字數或風格，AI 斷句要重跑才會照新的設定。
+              <button className="btn small" style={{ marginLeft: 8 }} disabled={running || !keys.openai} onClick={rerunAi}>
+                重新 AI 斷句
+              </button>
+            </Alert>
+          )}
+          {mode === "ai" && ai && ai.matchRate < 80 && <Alert kind="warn">AI 斷句和原文對上的比例偏低，時間軸可能不準，建議看一下預覽。</Alert>}
+          {overCount > 0 && <p className="hint">有 {overCount} 句超過 {segOpt.maxChars} 字（多半是英文詞或沒有停頓的長句），清單裡用紅字標出來。</p>}
+          <SubtitlePreview file={file} cues={cues} onChange={setEdits} look={look} onLook={setLook} kind={kind} maxChars={segOpt.maxChars} />
+
+          <div className="card-head" style={{ marginTop: 28 }}>
+            <span className="step">5</span>
+            <h2>下載</h2>
+          </div>
+          <div className="actions">
+            <button className="btn primary big" onClick={() => downloadText(srt, `${name}.srt`)}>
+              下載 SRT
+            </button>
+            <button className="btn" onClick={() => downloadText(cues.map((c) => c.text).join("\n"), `${name}.txt`)}>
+              下載純文字
+            </button>
+            <CopyButton text={srt} label="複製 SRT" />
+          </div>
+          <div className="next-steps">
+            <p className="next-title">{presetId === "ccy-long" ? "接下來（CCY 的順序：先修好中文，再翻馬來文，最後合併成雙語）" : "接下來"}</p>
+            <ol>
+              <li>
+                <strong>修好中文：</strong>在上面的清單直接改字、合併或拆開；要批次修人名，用
+                <a href="#/correct" onClick={() => handOff(`${name}.srt`, srt, presetId)}>
+                  錯字修正 →
+                </a>
+              </li>
+              <li>
+                <strong>{presetId === "ccy-long" ? "翻成馬來文並合併：" : "翻成雙語："}</strong>
+                <a href="#/translate" onClick={() => handOff(`${name}.srt`, srt, presetId)}>
+                  雙語字幕翻譯 →
+                </a>
+                {presetId === "ccy-long" ? "（會自動選馬來文，下載「CCY 雙語」就是上中文、下馬來文的深藍字幕）" : ""}
+              </li>
+            </ol>
+          </div>
+          <Advanced title="SRT 原始文字">
+            <textarea readOnly rows={8} className="preview" value={srt} />
+          </Advanced>
+        </section>
       )}
     </div>
   );

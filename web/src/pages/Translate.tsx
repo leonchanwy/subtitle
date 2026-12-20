@@ -10,7 +10,7 @@ import {
   isReasoningModel,
   listOpenAIChatModels,
 } from "../lib/llm";
-import { type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText } from "../lib/srt";
+import { type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText, takeHandoff } from "../lib/srt";
 import {
   type BatchStatus,
   LANGUAGE_OPTIONS,
@@ -18,8 +18,7 @@ import {
   SubtitleTranslator,
   TEMPERATURE,
   downloadFileName,
-  downloadFormats,
-} from "../lib/translator";
+  downloadFormats, CCY_MALAY_STYLE } from "../lib/translator";
 
 const ICONS: Record<BatchStatus["status"], string> = { pending: "⏳", running: "🔄", success: "✅", failed: "❌" };
 
@@ -30,14 +29,17 @@ export default function Translate() {
 
   const [openaiModels, setOpenaiModels] = useState<string[]>([DEFAULT_OPENAI_MODEL]);
   const [model, setModel] = useState(DEFAULT_OPENAI_MODEL);
-  const [lang1, setLang1] = useState("廣東話口語");
+  // 從影音轉字幕（CCY 長影片）接過來時，預設翻成馬來文、下載 CCY 雙語格式
+  const [handoff] = useState(() => takeHandoff());
+  const ccy = handoff?.preset === "ccy-long";
+  const [lang1, setLang1] = useState(ccy ? "馬來語" : "廣東話口語");
   const [lang2, setLang2] = useState("英文");
-  const [prompt1, setPrompt1] = useState("口語化帶俚語");
+  const [prompt1, setPrompt1] = useState(ccy ? CCY_MALAY_STYLE : "口語化帶俚語");
   const [prompt2, setPrompt2] = useState("都市俚語");
   const [continuous, setContinuous] = useState(true);
   const [temperature, setTemperature] = useState(TEMPERATURE);
   const [effort, setEffort] = useState("none");
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<File | null>(handoff?.file ?? null);
 
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -122,7 +124,7 @@ export default function Translate() {
 
   const formats = useMemo(() => (result ? downloadFormats(result.lang1, result.lang2) : []), [result]);
   const fmt = formats[formatIdx];
-  const output = useMemo(() => (result && fmt ? formatSrt(result.subs, result.trans, fmt.type, fmt.l1, fmt.l2) : ""), [result, fmt]);
+  const output = useMemo(() => (result && fmt ? formatSrt(result.subs, result.trans, fmt.type, fmt.l1, fmt.l2, fmt.color) : ""), [result, fmt]);
   const failed = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
   const active = statuses.filter((s) => s.status !== "pending");
 
@@ -132,6 +134,7 @@ export default function Translate() {
     <div>
       <PageHeader icon="🌐" title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。可以下載原文＋譯文、雙譯文或單一語言。" />
 
+      {ccy && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：翻成馬來文，下載時選「CCY 雙語」就會是上中文、下馬來文的深藍色字幕。</Alert>}
       <Section step={1} title="上傳字幕">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
       </Section>
