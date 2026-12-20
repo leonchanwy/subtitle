@@ -1,0 +1,438 @@
+// CCY 長影片的中文 → 馬來文翻譯（套用長影片字幕標準時用）：
+// - 已經校對好的中文行由程式原樣保留，模型只回傳馬來文；講馬來文或英文的句子才回傳中文意思。
+// - 每句帶停留秒數和字元上限；太長、沒照對照表寫的句子再送一次修正，還是不行就標成要確認。
+// - 一句話被切成好幾句字幕時，標成同一組，讓模型整組理解再分回各行；程式再整理大小寫和標點。
+// - 模型覺得語意不通（可能是轉錄錯）的句子標成要確認，不硬翻。
+import { type MalayRegister, MALAY_REGISTERS, applyVariants, cleanText } from "./presets";
+import { type SpokenLang, detectLang } from "./lang";
+import type { Subtitle } from "./srt";
+
+export const UNCLEAR_MARKER = "[要確認]";
+
+export type ZhMsSetup = {
+  /** 馬來文規則（preset 的 malay.rules） */
+  rules: string[];
+  register: MalayRegister;
+  /** 被切開的句子，後半句開頭用小寫 */
+  contLower: boolean;
+  /** 中文 → 馬來文對照表 */
+  pairs: [string, string][];
+  /** 聽錯 → 正確（中文行出現聽錯的寫法時標出來，不改中文行） */
+  misheard?: [string, string][];
+  /** 每句馬來文最多幾個字元，id → 字元數 */
+  budgets: Record<string, number>;
+  /** 每句實際講的語言（從影音轉字幕接過來的）；沒給就從字面判斷 */
+  langs?: (SpokenLang | undefined)[];
+  /** 中文用字表（寫外語句的中文意思時套用） */
+  variants?: [string, string][];
+  /** 馬來文的風格說明（翻譯風格欄位） */
+  style?: string;
+  /** 這集出現的人，例如「小胖 → Lim Li」，每批都送 */
+  people?: string[];
+};
+
+/** 送給模型的一句 */
+export type ZhMsCue = {
+  id: string;
+  /** 字幕原文（講華文的句子就是中文行） */
+  text: string;
+  sec: number;
+  max: number;
+  lang: SpokenLang;
+  /** 同一組（一句話被切開）的編號；自己一組時是 undefined */
+  group?: number;
+};
+
+/** 模型回傳的一句；cont 是 null 時用程式的分組 */
+export type ZhMsRaw = { ms: string; zh: string; cont: boolean | null; unclear: string };
+
+export type TranslateFlagKind = "long" | "unclear" | "glossary" | "name" | "zhMissing";
+export type TranslateFlag = { i: number; kind: TranslateFlagKind; msg: string };
+
+// ---------------- 分組：一句話被切成好幾句字幕 ----------------
+
+/** 前一句結尾是這些詞，通常話還沒講完（只放很少單獨結尾的詞，避免把兩句話接在一起） */
+const DANGLING_END = /(跟|和|把|被|從|讓|因為|然後|所以|但是|可是|如果|還有|就是|都是|其實|一個|這個|那個|還是|或者|比較|最|很|那種|這種|一些|的那個|在那邊|去到|\b(?:for|and|or|to|the|a|an|with|of|but|because|like|so|if))$/i;
+/** 下一句開頭是這些詞，通常是接著上一句 */
+const CONT_START = /^(的|跟|和|或者|而已|一下|的時候|以後|之後|之前|那邊|這邊)/;
+const SENTENCE_END = /[？?！!。]\s*$/;
+
+export function continuesSentence(prev: { text: string; end: number; lang: SpokenLang }, next: { text: string; start: number; lang: SpokenLang }): boolean {
+  if (prev.lang !== next.lang) return false;
+  if (next.start - prev.end > 0.3) return false;
+  const a = prev.text.trim();
+  const b = next.text.trim();
+  if (!a || !b || SENTENCE_END.test(a)) return false;
+  if (prev.lang === "zh") return DANGLING_END.test(a) || CONT_START.test(b);
+  // 英文、馬來文：上一句沒有句尾標點，下一句小寫開頭
+  return !/[,.;:]$/.test(a) && /^[a-z]/.test(b);
+}
+
+/** 每句的組號：連在一起的同組句子組號一樣，自己一組的是 undefined */
+export function markGroups(cues: { text: string; start: number; end: number; lang: SpokenLang }[]): (number | undefined)[] {
+  const out: (number | undefined)[] = new Array(cues.length).fill(undefined);
+  let g = 0;
+  for (let i = 1; i < cues.length; i++) {
+    if (!continuesSentence(cues[i - 1], cues[i])) continue;
+    if (out[i - 1] === undefined) out[i - 1] = ++g;
+    out[i] = out[i - 1];
+  }
+  return out;
+}
+
+/** 整理成送給模型的資料：語言、秒數、上限、組號 */
+export function prepareCues(subs: Subtitle[], setup: Pick<ZhMsSetup, "budgets" | "langs">, timeOf: (s: Subtitle, i: number) => { start: number; end: number }): ZhMsCue[] {
+  const base = subs.map((s, i) => {
+    const { start, end } = timeOf(s, i);
+    return { s, start, end, text: s.text, lang: setup.langs?.[i] ?? detectLang(s.text).lang };
+  });
+  const groups = markGroups(base);
+  return base.map((c, i) => ({
+    id: c.s.id,
+    text: c.text,
+    sec: Math.round((c.end - c.start) * 10) / 10,
+    max: setup.budgets[c.s.id] ?? 42,
+    lang: c.lang,
+    group: groups[i],
+  }));
+}
+
+/** 切批次：每批大約 size 句，不把同一組拆到兩批 */
+export function batchRanges(cues: ZhMsCue[], size: number): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  let start = 0;
+  while (start < cues.length) {
+    let end = Math.min(cues.length, start + size);
+    while (end < cues.length && cues[end].group !== undefined && cues[end].group === cues[end - 1].group) end++;
+    out.push({ start, end });
+    start = end;
+  }
+  return out;
+}
+
+// ---------------- 提示詞 ----------------
+
+/** 這批字幕裡有出現的對照表詞（全部列出太長，只列用得到的） */
+export function pairsFor(text: string, pairs: [string, string][]): [string, string][] {
+  const t = text.toLowerCase();
+  return pairs.filter(([zh]) => zh && t.includes(zh.toLowerCase()));
+}
+
+export function zhmsSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
+  const reg = MALAY_REGISTERS.find((r) => r.value === setup.register) ?? MALAY_REGISTERS[0];
+  const rules = setup.rules.map((r, i) => `${i + 1}. ${r}`).join("\n");
+  return `你是馬來西亞節目的字幕翻譯。輸入是已經校對好的中文字幕，要做成上中文、下馬來文的雙語字幕。
+
+每句輸入有：
+- id：編號
+- text：字幕原文
+- lang：這句實際講的語言，zh 是華文，ms 是馬來文，en 是英文
+- sec：這句在畫面上停留幾秒
+- max：這句馬來文最多幾個字元（含空格），照停留時間的閱讀速度算的
+- g：組號。組號一樣的連續幾句是同一句話被切開，要整組一起理解，翻成一句完整的馬來文，再照中文的切法分回各行，每行對應自己那段中文的意思
+
+怎麼回傳：
+- lang 是 zh 的句子：中文行已經定稿，程式會原樣保留，你只寫 ms（馬來文），zh 留空字串。不要改寫、潤飾或重抄中文。
+- lang 是 en 的句子：ms 寫馬來文翻譯，zh 寫這句的中文意思。
+- lang 是 ms 的句子：馬來文行程式會用原話，ms 留空字串，zh 寫這句的中文意思。
+- 寫中文意思時照中文字幕的規則：不加逗號、句號、冒號、驚嘆號，停頓用一個半形空格，問句用全形「？」；人名、品牌、LRT、OK 和 RM 金額照原文，其他英文和馬來文寫成中文。
+- cont：這句的馬來文是不是接著上一句、同一句話的後半段（true／false）。
+- unclear：這句中文看起來語意不通、前後接不上，或人名像被聽成地名、常見詞（可能是轉錄錯），就用一句中文寫原因，例如「『香港你先講』像是在叫人，可能是人名聽錯」；這種句子不要硬翻，有把握的話 ms 寫最保守的意思，沒把握就留空字串。沒問題就留空字串。
+
+馬來文的寫法：
+${rules}
+${reg.prompt}
+${setup.style ? `風格：${setup.style}\n` : ""}- 不超過 max 個字元；寫不下就先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法，寫意思就好。
+- 中文是問句（結尾是「？」），馬來文結尾也用 ?。
+
+只輸出 JSON，格式：
+{"items":[{"id":"編號","ms":"馬來文"},{"id":"編號","ms":"馬來文","cont":true},{"id":"編號","ms":"","zh":"中文意思"}]}
+每一句都要回傳，id 要和輸入一樣。為了省字數：zh 只有外語句才寫，cont 只有 true 才寫，unclear 只有可疑的句子才寫，沒寫就當作空字串或 false。`;
+}
+
+export function buildZhMsUser(batch: ZhMsCue[], context: ZhMsCue[] | null, pairs: [string, string][], people: string[] = []): string {
+  const parts: string[] = [];
+  if (people.length) parts.push(`這集出現的人（中文 → 馬來文）：${people.join("、")}`);
+  if (pairs.length) parts.push(`對照表（中文行有左邊的詞，馬來文一律寫右邊）：\n${pairs.map(([a, b]) => `${a} → ${b}`).join("\n")}`);
+  if (context?.length) parts.push(`【前情提要，只供參考，不用翻】\n${context.map((c) => `[${c.id}] ${c.text}`).join("\n")}`);
+  const data = batch.map((c) => ({ id: c.id, text: c.text, lang: c.lang, sec: c.sec, max: c.max, ...(c.group !== undefined ? { g: c.group } : {}) }));
+  parts.push(`翻譯以下字幕 (JSON):\n${JSON.stringify(data)}`);
+  return parts.join("\n\n");
+}
+
+export function zhmsSchema() {
+  return {
+    type: "json_schema" as const,
+    json_schema: {
+      name: "zhms_response",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: {
+          items: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: { id: { type: "string" }, ms: { type: "string" }, zh: { type: "string" }, cont: { type: "boolean" }, unclear: { type: "string" } },
+              required: ["id", "ms", "zh", "cont", "unclear"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["items"],
+        additionalProperties: false,
+      },
+    },
+  };
+}
+
+/** 讀模型的回覆；回傳的中文只收下，之後只有外語句才會用 */
+export function parseZhMs(json: string): Map<string, ZhMsRaw> {
+  const parsed = JSON.parse(json) as { items?: Record<string, unknown>[] };
+  const out = new Map<string, ZhMsRaw>();
+  for (const it of parsed.items ?? []) {
+    out.set(String(it.id), {
+      ms: typeof it.ms === "string" ? it.ms : "",
+      zh: typeof it.zh === "string" ? it.zh : "",
+      // 沒寫 cont 就是 false（提示要模型只在 true 時才寫）
+      cont: typeof it.cont === "boolean" ? it.cont : false,
+      unclear: typeof it.unclear === "string" ? it.unclear.trim() : "",
+    });
+  }
+  return out;
+}
+
+// ---------------- 修正請求（太長、沒照對照表） ----------------
+
+export type FixItem = { id: string; zh: string; ms: string; max: number; fix: string[] };
+
+export function fixSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register">): string {
+  const reg = MALAY_REGISTERS.find((r) => r.value === setup.register) ?? MALAY_REGISTERS[0];
+  return `你是馬來西亞節目的字幕翻譯。下面每句馬來文字幕有問題，照 fix 改好，意思要和中文一樣。
+- 太長的句子要寫在 max 個字元（含空格）以內：先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法。
+- 指定的寫法一定要照寫。
+- 開頭大小寫和問號照原本的馬來文。
+馬來文的寫法：
+${setup.rules.map((r, i) => `${i + 1}. ${r}`).join("\n")}
+${reg.prompt}
+
+只輸出 JSON：{"items":[{"id":"編號","ms":"改好的馬來文"}]}`;
+}
+
+export function buildFixUser(items: FixItem[]): string {
+  return `修正以下字幕 (JSON):\n${JSON.stringify(items)}`;
+}
+
+export function fixSchema() {
+  return {
+    type: "json_schema" as const,
+    json_schema: {
+      name: "zhms_fix",
+      strict: true,
+      schema: {
+        type: "object",
+        properties: {
+          items: {
+            type: "array",
+            items: { type: "object", properties: { id: { type: "string" }, ms: { type: "string" } }, required: ["id", "ms"], additionalProperties: false },
+          },
+        },
+        required: ["items"],
+        additionalProperties: false,
+      },
+    },
+  };
+}
+
+export function parseFix(json: string): Map<string, string> {
+  const parsed = JSON.parse(json) as { items?: Record<string, unknown>[] };
+  const out = new Map<string, string>();
+  for (const it of parsed.items ?? []) if (typeof it.ms === "string" && it.ms.trim()) out.set(String(it.id), it.ms);
+  return out;
+}
+
+// ---------------- 後處理 ----------------
+
+/** 一律大寫開頭的字：民族、地名、宗教、節日 */
+const ALWAYS_CAPITAL = new Set(
+  "Melayu Cina India Malaysia Singapura Indonesia Jawa Iban Kadazan Dusun Bajau Bidayuh Sabah Sarawak Kuala Lumpur Selangor Johor Penang Pulau Pinang Melaka Perak Kedah Kelantan Terengganu Pahang Perlis Negeri Sembilan Putrajaya Allah Islam Kristian Hindu Buddha Raya Ramadan Deepavali Krismas Tahun Baru Cina Merdeka Encik Puan Cik Datuk Dato Tan Sri I".split(" "),
+);
+
+/** 字串開頭的字是不是專有名詞（要保留大寫） */
+function protectedWord(word: string, keep: Set<string>): boolean {
+  const bare = word.replace(/[^\p{L}\p{N}'-]/gu, "");
+  if (!bare) return true;
+  if (ALWAYS_CAPITAL.has(bare)) return true;
+  if (bare.length > 1 && bare === bare.toUpperCase()) return true; // LRT、OK、CCY
+  if (/[A-Z]/.test(bare.slice(1))) return true; // WhatsApp、iPhone 這類
+  return keep.has(bare.toLowerCase());
+}
+
+function lowerFirst(s: string, keep: Set<string>): string {
+  const m = /^(\s*[“"']?)(\S+)/.exec(s);
+  if (!m || protectedWord(m[2], keep)) return s;
+  return m[1] + m[2].charAt(0).toLowerCase() + m[2].slice(1) + s.slice(m[0].length);
+}
+
+function upperFirst(s: string): string {
+  return s.replace(/^(\s*[“"']?)([a-z])/, (_, a: string, b: string) => a + b.toUpperCase());
+}
+
+/**
+ * 整理一行馬來文的標點：句中的逗號、分號、冒號、驚嘆號換成空格，句中的句號換成空格（後面的字不是專有名詞就改小寫），
+ * 句尾不留句號；問號用半形。小數點（14.99）不動。
+ */
+export function cleanMalayPunct(text: string, keep: Set<string> = new Set()): string {
+  let t = text.replace(/\s+/g, " ").trim();
+  t = t.replace(/？/g, "?").replace(/，/g, ",").replace(/。/g, ".").replace(/！/g, "!").replace(/；/g, ";").replace(/：/g, ":");
+  t = t.replace(/\.{2,}|…/g, " ");
+  // 數字裡的逗號、冒號（1,000、4:30）不動
+  t = t.replace(/[;!]+|[,:](?!\d)|(?<!\d)[,:]/g, " ");
+  // 句中的句號：後面接空格和字；小數點後面沒有空格，不會被換掉
+  t = t.replace(/\.\s+(\S+)/g, (_, w: string) => ` ${protectedWord(w, keep) ? w : w.charAt(0).toLowerCase() + w.slice(1)}`);
+  t = t.replace(/\.+\s*$/, "");
+  t = t.replace(/\s+\?/g, "?").replace(/\s+/g, " ").trim();
+  return t;
+}
+
+const escapeRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** 馬來文裡有沒有這個寫法：英文字要整個字對上（Lim Li 不算出現在 Lim Lia 裡），不分大小寫 */
+export function hasTerm(text: string, term: string): boolean {
+  if (!/[A-Za-z]/.test(term)) return text.includes(term);
+  return new RegExp(`(?<![A-Za-z0-9])${escapeRe(term)}(?![A-Za-z0-9])`, "i").test(text);
+}
+
+/** 對照表：中文行有這個詞，馬來文就要有指定寫法；能直接換的就換（例如馬來文裡留了中文） */
+export function enforceGlossary(zh: string, ms: string, pairs: [string, string][], misheard: [string, string][] = []): { ms: string; missing: [string, string][] } {
+  let out = ms;
+  const missing: [string, string][] = [];
+  for (const [z, m] of pairs) {
+    if (!z || !m || z === m || !zh.includes(z)) continue;
+    if (hasTerm(out, m)) continue;
+    if (out.includes(z)) {
+      out = out.split(z).join(m);
+      continue;
+    }
+    // 名單上「聽錯 → 正確」的錯寫法出現在馬來文裡，就換成正確寫法
+    const wrong = misheard.find(([w, right]) => (right === z || right === m) && /[A-Za-z]/.test(w) && hasTerm(out, w));
+    if (wrong) {
+      out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRe(wrong[0])}(?![A-Za-z0-9])`, "gi"), m);
+      continue;
+    }
+    missing.push([z, m]);
+  }
+  return { ms: out, missing };
+}
+
+/** 中文意思行：套中文字幕的標點規則和用字表，英文照原話的大小寫 */
+export function finishZhMeaning(zh: string, original: string, variants: [string, string][] = []): string {
+  let t = cleanText(zh, "ccy");
+  t = applyVariants(t, variants);
+  // 原話裡的英文字照原本的大小寫，例如原話寫 bubble tea，不改成 Bubble Tea
+  const words = new Map<string, string>();
+  for (const w of original.match(/[A-Za-z][A-Za-z'-]*/g) ?? []) if (!words.has(w.toLowerCase())) words.set(w.toLowerCase(), w);
+  t = t.replace(/[A-Za-z][A-Za-z'-]*/g, (w) => words.get(w.toLowerCase()) ?? w);
+  return t;
+}
+
+export type ZhMsLine = { zh: string; ms: string; cont: boolean; flags: TranslateFlag[] };
+
+/**
+ * 把模型回傳的結果整理成最後的雙語：
+ * - 講華文的句子中文行用原文；外語句的中文行用模型寫的中文意思（套中文規則）
+ * - 講馬來文的句子馬來文行用原話（只整理標點和大小寫）
+ * - 組內：後半句開頭小寫（可以關掉）、非最後一行不留句尾標點；全部去掉句尾句號、句中逗號
+ * - 對照表、長度檢查，回傳要修正的句子
+ */
+export function finishLines(cues: ZhMsCue[], raw: (ZhMsRaw | null)[], setup: ZhMsSetup, timeGap: (i: number) => number): ZhMsLine[] {
+  const keepBase = new Set<string>();
+  for (const [, m] of setup.pairs) for (const w of m.split(/\s+/)) if (w) keepBase.add(w.toLowerCase());
+  const lines: ZhMsLine[] = cues.map((c, i) => {
+    const r = raw[i];
+    const flags: TranslateFlag[] = [];
+    let zh = c.text;
+    if (c.lang !== "zh") {
+      if (r?.zh.trim()) zh = finishZhMeaning(r.zh, c.text, setup.variants);
+      else flags.push({ i, kind: "zhMissing", msg: "外語句沒有中文意思，中文行先放原話" });
+    }
+    let ms = c.lang === "ms" ? c.text : (r?.ms ?? "");
+    // 模型說接著上一句，而且時間連著、上一句不是問句，才算同一句話；模型沒回就用程式的分組
+    const prev = cues[i - 1];
+    const modelCont = r?.cont;
+    const sameGroup = c.group !== undefined && prev?.group === c.group;
+    const cont = i > 0 && timeGap(i) <= 1 && !SENTENCE_END.test(prev.text) && (modelCont == null ? sameGroup : modelCont);
+    if (r?.unclear) flags.push({ i, kind: "unclear", msg: `可能是轉錄錯：${r.unclear}` });
+    return { zh, ms, cont, flags };
+  });
+  return lines.map((l, i) => {
+    const c = cues[i];
+    const keep = new Set(keepBase);
+    for (const w of c.text.match(/[A-Za-z][A-Za-z'-]*/g) ?? []) if (/^[A-Z]/.test(w)) keep.add(w.toLowerCase());
+    let ms = l.ms.trim();
+    if (ms.startsWith("[")) return l; // 翻譯失敗、要確認的標記不動
+    if (!ms) {
+      if (l.flags.some((f) => f.kind === "unclear")) return { ...l, ms: UNCLEAR_MARKER };
+      return l;
+    }
+    ms = cleanMalayPunct(ms, keep);
+    const nextCont = lines[i + 1]?.cont ?? false;
+    const zhQ = /？\s*$/.test(l.zh);
+    if (nextCont && !zhQ) ms = ms.replace(/[.?!,]+$/, "");
+    if (zhQ && !/\?$/.test(ms)) ms = `${ms}?`;
+    ms = l.cont && setup.contLower ? lowerFirst(ms, keep) : upperFirst(ms);
+    // 講馬來文的句子是原話：只整理標點和大小寫，不換字
+    if (c.lang === "ms") return { ...l, ms };
+    const g = enforceGlossary(l.zh, ms, setup.pairs, setup.misheard);
+    const flags = [...l.flags];
+    for (const [z, m] of g.missing) flags.push({ i, kind: "glossary", msg: `「${z}」的馬來文要寫「${m}」` });
+    for (const [w, right] of setup.misheard ?? []) {
+      if (w && w !== right && l.zh.includes(w)) flags.push({ i, kind: "name", msg: `中文行的「${w}」可能是「${right}」聽錯，請確認` });
+    }
+    return { ...l, ms: g.ms, flags };
+  });
+}
+
+/** 要送修正的句子：超過上限、沒照對照表寫 */
+export function fixItems(cues: ZhMsCue[], lines: ZhMsLine[]): FixItem[] {
+  const out: FixItem[] = [];
+  lines.forEach((l, i) => {
+    const c = cues[i];
+    if (c.lang === "ms" || !l.ms || l.ms === UNCLEAR_MARKER) return;
+    const fix: string[] = [];
+    const n = [...l.ms].length;
+    if (n > c.max) fix.push(`太長：現在 ${n} 個字元，要在 ${c.max} 個以內`);
+    for (const f of l.flags) if (f.kind === "glossary") fix.push(f.msg);
+    if (fix.length) out.push({ id: c.id, zh: l.zh, ms: l.ms, max: c.max, fix });
+  });
+  return out;
+}
+
+/** 修正回來之後重新整理那一行，再檢查一次；還是不行就標成要確認 */
+export function applyFixes(cues: ZhMsCue[], lines: ZhMsLine[], fixed: Map<string, string>, setup: ZhMsSetup, timeGap: (i: number) => number): ZhMsLine[] {
+  const raw: (ZhMsRaw | null)[] = lines.map((l, i) => {
+    const f = fixed.get(cues[i].id);
+    return { ms: f ?? l.ms, zh: cues[i].lang === "zh" ? "" : l.zh, cont: l.cont, unclear: "" };
+  });
+  // 中文意思已經整理過，重新整理時不用再套一次（finishZhMeaning 重跑結果一樣）
+  const again = finishLines(cues, raw, setup, timeGap);
+  return again.map((l, i) => {
+    const keptFlags = lines[i].flags.filter((f) => f.kind !== "glossary");
+    const glossary = l.flags.filter((f) => f.kind === "glossary");
+    const n = [...l.ms].length;
+    const long: TranslateFlag[] =
+      cues[i].lang !== "ms" && l.ms && l.ms !== UNCLEAR_MARKER && n > cues[i].max
+        ? [{ i, kind: "long", msg: `縮短後還是 ${n} 個字元，這句 ${cues[i].sec} 秒最多 ${cues[i].max} 個` }]
+        : [];
+    return { ...l, cont: lines[i].cont, flags: [...keptFlags, ...glossary, ...long].filter(dedupe()) };
+  });
+}
+
+function dedupe() {
+  const seen = new Set<string>();
+  return (f: TranslateFlag) => {
+    const k = `${f.i}|${f.kind}|${f.msg}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  };
+}

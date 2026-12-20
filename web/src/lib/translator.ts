@@ -13,6 +13,27 @@ import {
   openaiClient,
   supportsSamplingParams,
 } from "./llm";
+import { parseSrtTime } from "./presets";
+import {
+  type TranslateFlag,
+  type ZhMsLine,
+  type ZhMsRaw,
+  type ZhMsSetup,
+  applyFixes,
+  batchRanges,
+  buildFixUser,
+  buildZhMsUser,
+  finishLines,
+  fixItems,
+  fixSchema,
+  fixSystemPrompt,
+  pairsFor,
+  parseFix,
+  parseZhMs,
+  prepareCues,
+  zhmsSchema,
+  zhmsSystemPrompt,
+} from "./zhms";
 
 export const MAX_TOKENS = 4000;
 export const TEMPERATURE = 0.1;
@@ -55,6 +76,26 @@ export type TranslateOptions = {
   glossary?: { lang: string; pairs: [string, string][] };
   /** 每句這個語言最多幾個字元（照停留時間算），id → 字元數 */
   budgets?: { lang: string; max: Record<string, number> };
+  /**
+   * 套用 CCY 長影片標準的中文 → 馬來文翻譯：中文行由程式保留，模型只回傳馬來文（外語句另外回傳中文意思）。
+   * 有給的時候 lang1、lang2 不用，結果固定放在「繁體中文」和「馬來語」。
+   */
+  zhms?: ZhMsSetup;
+};
+
+export const ZH = "繁體中文";
+export const MS = "馬來語";
+/** 修正請求每次最多送幾句 */
+const FIX_CHUNK = 40;
+
+export type TranslateResult = {
+  results: Translation[];
+  statuses: BatchStatus[];
+  fatalError: string | null;
+  /** 要人確認的句子（只有 zhms 會有） */
+  flags?: TranslateFlag[];
+  /** 每句的馬來文是不是接著上一句（只有 zhms 會有） */
+  cont?: boolean[];
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -188,7 +229,7 @@ export function parseTranslationResponse(content: string, batch: Subtitle[], lan
   });
 }
 
-async function callOpenAI(opts: TranslateOptions, messages: { role: "system" | "user" | "assistant"; content: string }[]): Promise<string> {
+async function callOpenAI(opts: TranslateOptions, messages: { role: "system" | "user" | "assistant"; content: string }[], schema: object = translationSchema(opts.lang1, opts.lang2)): Promise<string> {
   const client = openaiClient(opts.apiKey);
   const reasoning = isReasoningModel(opts.model);
   const make = (format: object) => {
@@ -204,7 +245,7 @@ async function callOpenAI(opts: TranslateOptions, messages: { role: "system" | "
   };
   let res;
   try {
-    res = await make(translationSchema(opts.lang1, opts.lang2));
+    res = await make(schema);
   } catch (e) {
     const s = String((e as Error)?.message ?? e).toLowerCase();
     if (/response_format|json_schema|not supported|unsupported parameter/.test(s)) {
@@ -261,8 +302,143 @@ export class SubtitleTranslator {
     throw lastError;
   }
 
-  async translateAll(subtitles: Subtitle[]): Promise<{ results: Translation[]; statuses: BatchStatus[]; fatalError: string | null }> {
+  /** 送一次請求，暫時錯誤會重試；key 無效、額度用完直接丟出 */
+  private async ask(system: string, messages: Message[], schema: object): Promise<string> {
     const o = this.opts;
+    const sleep = o.sleep ?? defaultSleep;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
+      if (o.signal?.aborted) throw new Error("已取消");
+      try {
+        let content: string;
+        if (o.provider === "Claude") content = await callClaude(o, system, messages);
+        else if (o.provider === "Gemini") content = await geminiText(o.apiKey, { model: o.model, system, messages, json: true }, o.signal);
+        else content = await callOpenAI(o, [{ role: "system", content: system }, ...messages], schema);
+        // 先試著讀一次，讀不了就當這次失敗、重試
+        JSON.parse(extractJson(content));
+        return extractJson(content);
+      } catch (e) {
+        if (isAuthError(e)) throw new AuthenticationError("API key 無效，請檢查 key 是否正確。");
+        if (isQuotaError(e)) throw new QuotaExceededError("API 額度已用完！");
+        lastError = e instanceof SyntaxError ? new Error("模型沒有回傳有效的 JSON") : e;
+        if (attempt < RETRY_ATTEMPTS) await sleep(Math.min(60000, Math.max(4000, 2 ** attempt * 1000)));
+      }
+    }
+    throw lastError;
+  }
+
+  /** CCY 長影片標準的中文 → 馬來文：只翻馬來文，中文行原樣保留 */
+  private async translateZhMs(subtitles: Subtitle[]): Promise<TranslateResult> {
+    const o = this.opts;
+    const setup = o.zhms!;
+    const sleep = o.sleep ?? defaultSleep;
+    const times = subtitles.map((s) => {
+      const [a, b] = s.timestamp.split("-->");
+      return { start: parseSrtTime(a ?? ""), end: parseSrtTime(b ?? "") };
+    });
+    const cues = prepareCues(subtitles, setup, (_, i) => times[i]);
+    const gap = (i: number) => (i > 0 ? times[i].start - times[i - 1].end : Infinity);
+    const ranges = batchRanges(cues, BATCH_SIZE);
+    const raw: (ZhMsRaw | null)[] = new Array(cues.length).fill(null);
+    const failedIdx = new Set<number>();
+    const statuses: BatchStatus[] = ranges.map((r, i) => ({ batchNum: i + 1, start: r.start + 1, end: r.end, status: "pending", error: null }));
+    const update = (i: number, status: BatchStatus["status"], error: string | null = null) => {
+      statuses[i] = { ...statuses[i], status, error };
+      o.onStatus?.([...statuses]);
+    };
+    // 修正那一步算進度的一成
+    const total = cues.length;
+    let done = 0;
+    const progress = () => o.onProgress?.(Math.min(0.9 * (done / total), 0.9));
+    const system = zhmsSystemPrompt(setup);
+    let history: Message[] = [];
+    let fatal: unknown = null;
+
+    const runOne = async (i: number, useHistory: boolean) => {
+      const r = ranges[i];
+      const batch = cues.slice(r.start, r.end);
+      const markFailed = () => batch.forEach((_, j) => failedIdx.add(r.start + j));
+      if (fatal) {
+        update(i, "failed", "已停止");
+        markFailed();
+        return;
+      }
+      update(i, "running");
+      const context = !useHistory && r.start > 0 ? cues.slice(Math.max(0, r.start - CONTEXT_SIZE), r.start) : null;
+      const text = [...(context ?? []), ...batch].map((c) => c.text).join("\n");
+      const user = buildZhMsUser(batch, context, pairsFor(text, setup.pairs), setup.people);
+      try {
+        if (useHistory && history.length > 2) history = history.slice(-2);
+        const content = await this.ask(system, [...(useHistory ? history : []), { role: "user", content: user + INSTRUCTION_SUFFIX }], zhmsSchema());
+        if (useHistory) history.push({ role: "user", content: user }, { role: "assistant", content });
+        const map = parseZhMs(content);
+        batch.forEach((c, j) => {
+          const item = map.get(String(c.id));
+          if (item) raw[r.start + j] = item;
+          else failedIdx.add(r.start + j);
+        });
+        update(i, "success");
+      } catch (e) {
+        if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
+        update(i, "failed", String((e as Error)?.message ?? e).slice(0, 100));
+        markFailed();
+      }
+      done += batch.length;
+      progress();
+    };
+
+    if (!o.continuous) {
+      let next = 0;
+      const worker = async () => {
+        while (next < ranges.length) await runOne(next++, false);
+      };
+      await Promise.all(Array.from({ length: Math.min(PARALLEL_WORKERS, ranges.length) }, worker));
+    } else {
+      for (let i = 0; i < ranges.length; i++) {
+        await runOne(i, true);
+        if (i < ranges.length - 1) await sleep(500);
+      }
+    }
+
+    let lines: ZhMsLine[] = finishLines(cues, raw, setup, gap);
+    // 太長、沒照對照表的句子整批送一次修正（只送有問題的句子）
+    const fixed = new Map<string, string>();
+    const indexOf = new Map(cues.map((c, i) => [c.id, i]));
+    const todo = fixItems(cues, lines).filter((f) => !failedIdx.has(indexOf.get(f.id) ?? -1));
+    if (todo.length && !fatal) {
+      const chunks: (typeof todo)[] = [];
+      for (let i = 0; i < todo.length; i += FIX_CHUNK) chunks.push(todo.slice(i, i + FIX_CHUNK));
+      const fixSystem = fixSystemPrompt(setup);
+      let next = 0;
+      const worker = async () => {
+        while (next < chunks.length && !fatal) {
+          const chunk = chunks[next++];
+          try {
+            const content = await this.ask(fixSystem, [{ role: "user", content: buildFixUser(chunk) + INSTRUCTION_SUFFIX }], fixSchema());
+            for (const [id, ms] of parseFix(content)) fixed.set(id, ms);
+          } catch (e) {
+            // 修正失敗不影響已經翻好的結果，句子會標成要確認
+            if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(PARALLEL_WORKERS, chunks.length) }, worker));
+    }
+    lines = applyFixes(cues, lines, fixed, setup, gap);
+    o.onProgress?.(1);
+
+    const results: Translation[] = cues.map((c, i) => {
+      const l = lines[i];
+      if (failedIdx.has(i)) return { original: c.text, [ZH]: c.text, [MS]: c.lang === "ms" ? c.text : FAIL_MARKER_ZH } as Translation;
+      return { original: c.text, [ZH]: l.zh, [MS]: l.ms } as Translation;
+    });
+    const flags = lines.flatMap((l, i) => (failedIdx.has(i) ? [] : l.flags));
+    return { results, statuses, fatalError: fatal ? String((fatal as Error).message) : null, flags, cont: lines.map((l) => l.cont) };
+  }
+
+  async translateAll(subtitles: Subtitle[]): Promise<TranslateResult> {
+    const o = this.opts;
+    if (o.zhms) return this.translateZhMs(subtitles);
     const sleep = o.sleep ?? defaultSleep;
     this.history = [];
     const total = subtitles.length;
@@ -340,12 +516,13 @@ export type DownloadFormat = { label: string; type: "bilingual" | "dual_lang" | 
 
 /** CCY 定稿字幕：上面中文、下面馬來文，兩行都是深藍色字 */
 export const CCY_COLOR = "#32347CFF";
-export const CCY_MALAY_STYLE = "馬來西亞口語馬來文，自然好懂；每句開頭大寫，問句保留問號，不加句號；人名和 LRT、OK 這類英文照原文";
+export const CCY_MALAY_STYLE = "自然好懂的馬來西亞馬來文，寫意思不逐字翻；人名和 LRT、OK 這類英文照原文";
 
-export function downloadFormats(lang1: string, lang2: string, mixed = false): DownloadFormat[] {
-  if (mixed && [lang1, lang2].includes("馬來語") && [lang1, lang2].includes("繁體中文")) {
+/** zhMs：套用 CCY 長影片標準翻的中文 → 馬來文，中文行放在「繁體中文」 */
+export function downloadFormats(lang1: string, lang2: string, mixed = false, zhMs = false): DownloadFormat[] {
+  if ((mixed || zhMs) && [lang1, lang2].includes("馬來語") && [lang1, lang2].includes("繁體中文")) {
     return [
-      { label: "CCY 雙語（華馬混講）：上中文、下馬來文（深藍字）", type: "dual_lang", l1: "繁體中文", l2: "馬來語", color: CCY_COLOR },
+      { label: `CCY 雙語${mixed ? "（華馬混講）" : ""}：上中文、下馬來文（深藍字）`, type: "dual_lang", l1: "繁體中文", l2: "馬來語", color: CCY_COLOR },
       { label: "上中文、下馬來文", type: "dual_lang", l1: "繁體中文", l2: "馬來語" },
       { label: "只有中文", type: "single", l1: "繁體中文" },
       { label: "只有馬來文", type: "single", l1: "馬來語" },

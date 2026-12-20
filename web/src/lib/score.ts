@@ -683,3 +683,225 @@ export function clock(sec: number): string {
   const s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
 }
+
+// ---------------- 雙語：馬來文行和中文行有沒有被改 ----------------
+
+/** 雙語字幕的一句：中文行、馬來文行 */
+export type BiCue = { index: number; start: number; end: number; zh: string; ms: string };
+
+/** 讀雙語 SRT：有中文的那行當中文行，另一行當馬來文行；只有一行時馬來文是空的 */
+export function parseBilingual(raw: string): BiCue[] {
+  const content = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const out: BiCue[] = [];
+  for (const block of content.split(/\n\s*\n/)) {
+    const rows = block.split("\n").filter((r) => r.trim() !== "");
+    const timeRow = rows.findIndex((r) => r.includes("-->"));
+    if (timeRow < 0) continue;
+    const [a, b] = rows[timeRow].split("-->");
+    const start = parseTime(a);
+    const end = parseTime(b);
+    if (Number.isNaN(start) || Number.isNaN(end)) continue;
+    const idx = timeRow > 0 ? Number(rows[timeRow - 1].trim()) : out.length + 1;
+    const lines = rows
+      .slice(timeRow + 1)
+      .map((l) => l.replace(/<[^>]+>/g, "").replace(/\{\\an\d\}/g, "").trim())
+      .filter((l) => l !== "");
+    let zi = lines.findIndex((l) => CJK.test(l));
+    if (zi < 0) zi = 0;
+    const msLine = lines.length > 1 ? (lines.find((l, k) => k !== zi && !CJK.test(l)) ?? lines.find((_, k) => k !== zi) ?? "") : "";
+    out.push({ index: Number.isFinite(idx) ? idx : out.length + 1, start, end, zh: lines[zi] ?? "", ms: msLine });
+  }
+  return out;
+}
+
+/** 很口語的馬來文人稱和用詞（長影片字幕標準建議用 saya、awak、kamu semua） */
+export const COLLOQUIAL_MS = ["aku", "kau", "korang", "kitorang", "diorang", "dorang", "gila"] as const;
+/** 馬來文最多幾個字元、每秒最多幾個字元（長影片字幕標準） */
+export const MS_MAX_CHARS = 42;
+export const MS_CPS_MAX = 20;
+
+/** 照停留時間算的上限：每秒 20 個字元，最少 10 個、最多 42 個 */
+export function msBudget(sec: number, maxChars = MS_MAX_CHARS, cpsMax = MS_CPS_MAX): number {
+  return Math.min(maxChars, Math.max(10, Math.floor(sec * cpsMax)));
+}
+
+/** 句子中間有逗號、分號、冒號，或句號後面還有字（小數點、千分位不算） */
+export function hasMidPunct(ms: string): boolean {
+  const t = ms.trim().replace(/[.?!]+$/, "");
+  return /[,，;；]|(?<!\d)[,:]|:(?!\d)|\.\s+\S/.test(t.replace(/(\d)[,.:](\d)/g, "$1$2"));
+}
+
+export type MalayLineStats = {
+  lines: number;
+  avgChars: number;
+  overMax: number;
+  overBudget: number;
+  midPunct: number;
+  endPeriod: number;
+  colloquialLines: number;
+  colloquial: Record<string, number>;
+};
+
+export function malayLineStats(cues: BiCue[], maxChars = MS_MAX_CHARS, cpsMax = MS_CPS_MAX): MalayLineStats {
+  const r: MalayLineStats = { lines: 0, avgChars: 0, overMax: 0, overBudget: 0, midPunct: 0, endPeriod: 0, colloquialLines: 0, colloquial: {} };
+  let chars = 0;
+  for (const c of cues) {
+    const ms = c.ms.trim();
+    if (!ms) continue;
+    r.lines++;
+    const n = Array.from(ms).length;
+    chars += n;
+    if (n > maxChars) r.overMax++;
+    if (n > msBudget(c.end - c.start, maxChars, cpsMax)) r.overBudget++;
+    if (hasMidPunct(ms)) r.midPunct++;
+    if (/[^.]\.$/.test(ms)) r.endPeriod++;
+    let hit = false;
+    for (const w of COLLOQUIAL_MS) {
+      const k = (ms.match(new RegExp(`(?<![A-Za-z])${w}(?![A-Za-z])`, "gi")) ?? []).length;
+      if (k) {
+        r.colloquial[w] = (r.colloquial[w] ?? 0) + k;
+        hit = true;
+      }
+    }
+    if (hit) r.colloquialLines++;
+  }
+  r.avgChars = r.lines ? chars / r.lines : 0;
+  return r;
+}
+
+/** 中馬對照表：每列「中文=馬來文」用逗號分開，或 CSV 的「中文」和「馬來文…」兩欄（兩邊一樣的不算） */
+export function parsePairList(input: string): [string, string][] {
+  const text = input.replace(/^\uFEFF/, "");
+  const out: [string, string][] = [];
+  const push = (zh: string, ms: string) => {
+    const a = zh.trim();
+    const b = ms.trim();
+    if (a && b && a !== b && !out.some(([x]) => x === a)) out.push([a, b]);
+  };
+  if (!text.includes("\n")) {
+    for (const part of text.split(/[,，]/)) {
+      const [a, b] = part.split(/=|→|\|/);
+      if (b !== undefined) push(a, b);
+    }
+    return out;
+  }
+  const rows = parseCsv(text);
+  if (!rows.length) return out;
+  const header = rows[0].map((h) => h.trim());
+  const zh = header.indexOf("中文");
+  const ms = header.findIndex((h) => h.startsWith("馬來文"));
+  if (zh < 0 || ms < 0) return out;
+  for (const r of rows.slice(1)) push(r[zh] ?? "", r[ms] ?? "");
+  return out;
+}
+
+export type GlossaryHit = { checked: number; hit: number; rate: number | null; misses: { index: number; term: string; want: string; ms: string }[] };
+
+/** 中文行有對照表的詞時，馬來文行有沒有用指定寫法（英文字要整個字對上，不分大小寫） */
+export function glossaryHits(cues: BiCue[], pairs: [string, string][]): GlossaryHit {
+  const r: GlossaryHit = { checked: 0, hit: 0, rate: null, misses: [] };
+  for (const c of cues) {
+    if (!c.ms.trim()) continue;
+    for (const [zh, ms] of pairs) {
+      if (!c.zh.includes(zh)) continue;
+      r.checked++;
+      if (hasName(c.ms, ms)) r.hit++;
+      else r.misses.push({ index: c.index, term: zh, want: ms, ms: c.ms });
+    }
+  }
+  r.rate = r.checked ? r.hit / r.checked : null;
+  return r;
+}
+
+export type MalayReport = {
+  hyp: MalayLineStats;
+  ref: MalayLineStats;
+  /** 整份馬來文接起來比的詞差異率 */
+  wer: number;
+  /** 依時間分段後逐段比的詞差異率、字元差異率（空格不算，不分大小寫） */
+  groupedWer: number;
+  groupedCer: number;
+  glossary: { hyp: GlossaryHit; ref: GlossaryHit };
+};
+
+const msWords = (t: string) => t.toLowerCase().match(/[a-z0-9]+(?:['’-][a-z0-9]+)*/g) ?? [];
+const msChars = (t: string) => Array.from(t.toLowerCase().replace(/[^a-z0-9]/g, ""));
+
+/** 馬來文行和定稿比：差異率、長度、標點、口語人稱、對照表 */
+export function scoreMalay(hyp: BiCue[], ref: BiCue[], opts: { pairs?: [string, string][]; maxChars?: number; cpsMax?: number } = {}): MalayReport {
+  const toScore = (cs: BiCue[]): ScoreCue[] => cs.map((c) => ({ index: c.index, start: c.start, end: c.end, text: c.ms, lines: 1 }));
+  const refWords = ref.flatMap((c) => msWords(c.ms));
+  const hypWords = hyp.flatMap((c) => msWords(c.ms));
+  const groups = alignByTime(toScore(ref), toScore(hyp));
+  let wd = 0;
+  let cd = 0;
+  let refChars = 0;
+  for (const g of groups) {
+    const rt = g.ref.map((i) => ref[i].ms).join(" ");
+    const ht = g.hyp.map((j) => hyp[j].ms).join(" ");
+    wd += editDistance(msWords(rt), msWords(ht));
+    const rc = msChars(rt);
+    refChars += rc.length;
+    cd += editDistance(rc, msChars(ht));
+  }
+  const pairs = opts.pairs ?? [];
+  return {
+    hyp: malayLineStats(hyp, opts.maxChars, opts.cpsMax),
+    ref: malayLineStats(ref, opts.maxChars, opts.cpsMax),
+    wer: refWords.length ? editDistance(refWords, hypWords) / refWords.length : 0,
+    groupedWer: refWords.length ? wd / refWords.length : 0,
+    groupedCer: refChars ? cd / refChars : 0,
+    glossary: { hyp: glossaryHits(hyp, pairs), ref: glossaryHits(ref, pairs) },
+  };
+}
+
+export type ZhChangeReport = {
+  compared: number;
+  changed: number;
+  /** 加了逗號、句號、冒號、驚嘆號、頓號 */
+  punctAdded: number;
+  /** 開頭的英文從小寫改成大寫 */
+  caseChanged: number;
+  /** 拿掉標點、空格、大小寫之後還是不一樣（改了用字） */
+  wording: number;
+  /** 只差空格 */
+  spaceOnly: number;
+  examples: { index: number; input: string; output: string }[];
+};
+
+const ADDED_PUNCT = /[，。：、；！,.:;!]/;
+const bareZh = (t: string) => t.replace(/[，。：、；！？,.:;!?\s]/g, "").toLowerCase();
+
+/**
+ * 翻譯的輸入（校對好的中文）和雙語產出的中文行比：有幾句被改了、改了什麼。
+ * 兩份句數一樣、時間也一樣時一句對一句；不然用開始時間找最接近的那句（差 0.3 秒以內）。
+ */
+export function compareZhLines(input: ScoreCue[], output: BiCue[], examples = 20): ZhChangeReport {
+  const r: ZhChangeReport = { compared: 0, changed: 0, punctAdded: 0, caseChanged: 0, wording: 0, spaceOnly: 0, examples: [] };
+  const same = input.length === output.length && input.every((c, i) => Math.abs(c.start - output[i].start) < 0.05);
+  const sorted = [...output].sort((a, b) => a.start - b.start);
+  const find = (c: ScoreCue, i: number): BiCue | undefined => {
+    if (same) return output[i];
+    let best: BiCue | undefined;
+    for (const o of sorted) {
+      if (Math.abs(o.start - c.start) <= 0.3 && (!best || Math.abs(o.start - c.start) < Math.abs(best.start - c.start))) best = o;
+      if (o.start > c.start + 0.3) break;
+    }
+    return best;
+  };
+  input.forEach((c, i) => {
+    const o = find(c, i);
+    if (!o) return;
+    r.compared++;
+    const a = c.text.trim();
+    const b = o.zh.trim();
+    if (a === b) return;
+    r.changed++;
+    if (ADDED_PUNCT.test(b) && !ADDED_PUNCT.test(a)) r.punctAdded++;
+    if (/^[a-z]/.test(a) && /^[A-Z]/.test(b)) r.caseChanged++;
+    if (bareZh(a) !== bareZh(b)) r.wording++;
+    else if (a.replace(/\s/g, "") === b.replace(/\s/g, "")) r.spaceOnly++;
+    if (r.examples.length < examples) r.examples.push({ index: c.index, input: a, output: b });
+  });
+  return r;
+}

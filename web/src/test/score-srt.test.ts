@@ -144,3 +144,75 @@ describe("片頭預告", () => {
     expect(t.details.find((d) => !d.same)?.bodyIndex).toBe(4);
   });
 });
+
+describe("雙語：馬來文評估和中文行有沒有被改", async () => {
+  const { compareZhLines, glossaryHits, hasMidPunct, malayLineStats, msBudget, parseBilingual, parsePairList, scoreMalay } = await import("../lib/score");
+  const bi = (rows: [number, number, string, string][]) =>
+    rows.map(([s, e, zh, ms], i) => `${i + 1}\n00:00:${String(s).padStart(2, "0")},000 --> 00:00:${String(e).padStart(2, "0")},000\n<font color=#32347CFF>${zh}</font>\n<font color=#32347CFF>${ms}</font>`).join("\n\n");
+
+  it("讀雙語 SRT：有中文的是中文行，另一行是馬來文；上下顛倒也找得到", () => {
+    const cues = parseBilingual(bi([[1, 2, "我們走吧", "Jom pergi"]]) + "\n\n2\n00:00:03,000 --> 00:00:04,000\nKita pergi\n我們去\n");
+    expect(cues.map((c) => [c.zh, c.ms])).toEqual([
+      ["我們走吧", "Jom pergi"],
+      ["我們去", "Kita pergi"],
+    ]);
+  });
+
+  it("上限照停留時間算：每秒 20 個字元，最少 10、最多 42", () => {
+    expect(msBudget(1)).toBe(20);
+    expect(msBudget(0.3)).toBe(10);
+    expect(msBudget(5)).toBe(42);
+  });
+
+  it("句中標點：逗號、句號後還有字算；小數點和千分位不算", () => {
+    expect(hasMidPunct("Ya, panas")).toBe(true);
+    expect(hasMidPunct("Tak apa. Jom")).toBe(true);
+    expect(hasMidPunct("Harga RM14.99")).toBe(false);
+    expect(hasMidPunct("Ada 1,000 orang")).toBe(false);
+    expect(hasMidPunct("Awak nak pergi?")).toBe(false);
+  });
+
+  it("數出超過上限、句中標點、口語人稱", () => {
+    const cues = parseBilingual(
+      bi([
+        [0, 1, "我覺得今天很熱", "Aku rasa hari ini panas gila, betul tak kau"],
+        [1, 3, "對 我們去海邊", "Ya kita pergi pantai."],
+        [3, 6, "你們要來嗎？", "Kamu semua nak datang?"],
+      ]),
+    );
+    const s = malayLineStats(cues);
+    expect(s).toMatchObject({ lines: 3, overMax: 1, overBudget: 1, midPunct: 1, endPeriod: 1, colloquialLines: 1 });
+    expect(s.colloquial).toEqual({ aku: 1, kau: 1, gila: 1 });
+  });
+
+  it("對照表命中率：中文有「阿明」時馬來文要有 Amin（整個字對上）", () => {
+    const pairs = parsePairList("阿明=Amin,小美=Mei,Zaza=Zaza");
+    expect(pairs).toEqual([
+      ["阿明", "Amin"],
+      ["小美", "Mei"],
+    ]);
+    const cues = parseBilingual(bi([[0, 2, "阿明來了", "Amin sudah sampai"], [2, 4, "小美來了", "Meimei sudah sampai"]]));
+    const g = glossaryHits(cues, pairs);
+    expect([g.checked, g.hit]).toEqual([2, 1]);
+    expect(g.misses[0]).toMatchObject({ term: "小美", want: "Mei" });
+    expect(parsePairList("組別,中文,馬來文或英文\n人,阿明,Amin\n人,,Zaza\n")).toEqual([["阿明", "Amin"]]);
+  });
+
+  it("馬來文差異率：和定稿依時間對齊後比詞和字元", () => {
+    const ref = parseBilingual(bi([[0, 2, "我們走吧", "Jom kita pergi"], [2, 4, "好", "Baik"]]));
+    const hyp = parseBilingual(bi([[0, 2, "我們走吧", "Jom pergi"], [2, 4, "好", "Baik"]]));
+    const r = scoreMalay(hyp, ref);
+    expect(r.wer).toBeCloseTo(1 / 4, 5);
+    expect(r.groupedWer).toBeCloseTo(1 / 4, 5);
+    expect(r.groupedCer).toBeCloseTo(4 / 16, 5);
+    expect(scoreMalay(ref, ref).wer).toBe(0);
+  });
+
+  it("中文行被改動：分出加標點、英文改大寫、改用字", () => {
+    const input = [cue(1, 0, 1, "對 而且很熱"), cue(2, 1, 2, "weekend 去哪？"), cue(3, 2, 3, "我們去吃飯"), cue(4, 3, 4, "好")];
+    const out = parseBilingual(bi([[0, 1, "對，而且很熱", "Ya panas"], [1, 2, "Weekend 去哪？", "Hujung minggu ke mana?"], [2, 3, "我們一起去吃飯", "Jom makan"], [3, 4, "好", "Baik"]]));
+    const r = compareZhLines(input, out);
+    expect(r).toMatchObject({ compared: 4, changed: 3, punctAdded: 1, caseChanged: 1, wording: 1 });
+    expect(r.examples[0]).toEqual({ index: 1, input: "對 而且很熱", output: "對，而且很熱" });
+  });
+});

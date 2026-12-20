@@ -88,14 +88,36 @@ export type MalayRules = {
   cpsMax: number;
   /** 給翻譯模型的馬來文規則，一行一條 */
   rules: string[];
+  /** 馬來文的人稱和語體，沒設定就用正式（saya／awak／kamu semua） */
+  register?: MalayRegister;
+  /** 一句話被切成好幾句字幕時，後半句的馬來文開頭用小寫（專有名詞除外） */
+  contLower?: boolean;
 };
+
+/** 馬來文人稱和語體：正式用 saya／awak／kamu semua，口語用 aku／kau／korang */
+export type MalayRegister = "formal" | "casual";
+export const MALAY_REGISTERS: { value: MalayRegister; label: string; prompt: string }[] = [
+  {
+    value: "formal",
+    label: "正式：saya／awak／kamu semua",
+    prompt:
+      "人稱和語體用正式說法：「我」寫 saya，「我們」寫 kami（包含聽的人時寫 kita），對一個人說「你」寫 awak，對一群人說「你們」寫 kamu semua，「他／她」寫 dia，「他們」寫 mereka。不要用 aku、kau、korang、kitorang、diorang、dorang 這些很口語的人稱，也不要用 gila 當「很」。句子還是要自然好懂，不用寫得像公文。",
+  },
+  {
+    value: "casual",
+    label: "口語：aku／kau／korang",
+    prompt:
+      "人稱和語體用馬來西亞年輕人平常講話的口語：「我」寫 aku，「你」寫 kau，「你們」寫 korang，「我們」寫 kitorang，「他們」寫 diorang。不要罵人的字眼。",
+  },
+];
+export const registerOf = (m?: Pick<MalayRules, "register">): MalayRegister => (m?.register === "casual" ? "casual" : "formal");
 
 export const CCY_MALAY_RULES: string[] = [
   "寫意思，不逐字翻譯；用馬來西亞人平常講話的自然說法。",
-  "每句開頭大寫，句尾不加句號，也不留空格。",
+  "每句開頭大寫（一句話被切成好幾句字幕時，後半句照句子中間的寫法），句尾不加句號，也不留空格。",
+  "句子中間不用逗號、句號，停頓用一個空格。",
   "中文是問句，馬來文也用半形問號 ?，兩行要一致。",
   "引用別人的話用 “ ”，例如 “Tak apa”。",
-  "對一個人說用 awak，對一群人說用 kamu semua。",
   "統一用 saja，不用 sahaja 或 saje。",
   "金額寫 RM8（RM 和數字之間不加空格），範圍寫 RM5 hingga RM8；時間「四點」寫 pukul empat。",
   "太長時依序縮短：先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法。",
@@ -132,7 +154,7 @@ export const PRESETS: Preset[] = [
       output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
     },
     rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 42 字元、每秒 17（上限 20）"],
-    malay: { maxChars: 42, cpsTarget: 17, cpsMax: 20, rules: CCY_MALAY_RULES },
+    malay: { maxChars: 42, cpsTarget: 17, cpsMax: 20, rules: CCY_MALAY_RULES, register: "formal", contLower: true },
     variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼"].join("\n"),
     fillers: ["嗯", "哦", "對", "喔", "噢"],
   },

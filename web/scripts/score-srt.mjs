@@ -1,24 +1,28 @@
 #!/usr/bin/env node
-// 字幕品質評分：node web/scripts/score-srt.mjs 產出.srt 定稿.srt [--names 名單.csv 或 名字1,名字2] [--json] [--worst 數量]
+// 字幕品質評分：node web/scripts/score-srt.mjs 產出.srt 定稿.srt [--names 名單.csv 或 名字1,名字2] [--pairs 對照表.csv 或 小胖=Lim Li] [--input 翻譯前.srt] [--json] [--worst 數量]
 // 計算邏輯在 web/src/lib/score.ts（Node 22.18 以上可以直接讀 .ts），說明見 web/scripts/README.md。
 import { existsSync, readFileSync } from "node:fs";
-import { SCORE_WEIGHTS, clock, parseCues, parseNameList, scoreSubtitles } from "../src/lib/score.ts";
+import { SCORE_WEIGHTS, clock, compareZhLines, parseBilingual, parseCues, parseNameList, parsePairList, scoreMalay, scoreSubtitles } from "../src/lib/score.ts";
 
 function usage(msg) {
   if (msg) console.error(`錯誤：${msg}\n`);
-  console.error("用法：node web/scripts/score-srt.mjs 產出.srt 定稿.srt [--names 名單.csv 或 名字1,名字2] [--json] [--worst 數量]");
+  console.error("用法：node web/scripts/score-srt.mjs 產出.srt 定稿.srt [--names 名單.csv 或 名字1,名字2] [--pairs 對照表.csv 或 小胖=Lim Li] [--input 翻譯前.srt] [--json] [--worst 數量]");
   process.exit(msg ? 1 : 0);
 }
 
 const args = process.argv.slice(2);
 const files = [];
 let namesArg = null;
+let pairsArg = null;
+let inputArg = null;
 let json = false;
 let worst = 30;
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "--json") json = true;
   else if (a === "--names") namesArg = args[++i] ?? usage("--names 後面要接名單檔或名字");
+  else if (a === "--pairs") pairsArg = args[++i] ?? usage("--pairs 後面要接對照表檔或「中文=馬來文」");
+  else if (a === "--input") inputArg = args[++i] ?? usage("--input 後面要接翻譯前的 SRT");
   else if (a === "--worst") worst = Number(args[++i] ?? usage("--worst 後面要接數字"));
   else if (a === "-h" || a === "--help") usage();
   else if (a.startsWith("--")) usage(`不認得的選項 ${a}`);
@@ -26,6 +30,7 @@ for (let i = 0; i < args.length; i++) {
 }
 if (files.length !== 2) usage("要給兩個檔案：先產出，再定稿");
 for (const f of files) if (!existsSync(f)) usage(`找不到檔案 ${f}`);
+if (inputArg && !existsSync(inputArg)) usage(`找不到檔案 ${inputArg}`);
 
 const read = (f) => new TextDecoder("utf-8").decode(readFileSync(f));
 const hyp = parseCues(read(files[0]));
@@ -35,8 +40,17 @@ if (namesArg) names = parseNameList(existsSync(namesArg) ? read(namesArg) : name
 
 const report = scoreSubtitles(hyp, ref, { names, worst });
 
+// 雙語：兩份都有馬來文行時另外評馬來文；給了翻譯前的中文就比對中文行有沒有被改
+const hypBi = parseBilingual(read(files[0]));
+const refBi = parseBilingual(read(files[1]));
+const hasMs = (cs) => cs.filter((c) => c.ms).length > cs.length / 2;
+let pairs = [];
+if (pairsArg) pairs = parsePairList(existsSync(pairsArg) ? read(pairsArg) : pairsArg);
+const malay = hasMs(hypBi) && hasMs(refBi) ? scoreMalay(hypBi, refBi, { pairs }) : null;
+const zhChange = inputArg ? compareZhLines(parseCues(read(inputArg)), hypBi) : null;
+
 if (json) {
-  console.log(JSON.stringify({ hypFile: files[0], refFile: files[1], weights: SCORE_WEIGHTS, ...report }, null, 2));
+  console.log(JSON.stringify({ hypFile: files[0], refFile: files[1], weights: SCORE_WEIGHTS, ...report, malay, zhChange }, null, 2));
   process.exit(0);
 }
 
@@ -94,5 +108,29 @@ for (const g of report.worstGroups.slice(0, 10)) {
   lines.push(`  ${clock(g.start)} 差 ${g.distance} 字`);
   lines.push(`    定稿：${g.refText || "（無）"}`);
   lines.push(`    產出：${g.hypText || "（無）"}`);
+}
+if (malay) {
+  const h = malay.hyp;
+  const r = malay.ref;
+  const coll = (x) => Object.entries(x.colloquial).map(([w, k]) => `${w}×${k}`).join("、") || "無";
+  lines.push("");
+  lines.push("馬來文（產出／定稿）：");
+  lines.push(`  詞差異率：整份比對 ${pct(malay.wer)}；逐段比較 ${pct(malay.groupedWer)}；逐段字元差異率 ${pct(malay.groupedCer)}`);
+  lines.push(`  有馬來文的句數：${h.lines}／${r.lines}；平均每句 ${h.avgChars.toFixed(1)}／${r.avgChars.toFixed(1)} 個字元`);
+  lines.push(`  超過 42 個字元：${h.overMax}／${r.overMax}；超過停留時間的上限（每秒 20 個字元）：${h.overBudget}／${r.overBudget}`);
+  lines.push(`  句子中間有逗號、句號：${h.midPunct}／${r.midPunct}；句尾有句號：${h.endPeriod}／${r.endPeriod}`);
+  lines.push(`  用了很口語的人稱和用詞的句數：${h.colloquialLines}／${r.colloquialLines}（產出：${coll(h)}；定稿：${coll(r)}）`);
+  const g = malay.glossary;
+  if (g.hyp.checked || g.ref.checked) {
+    lines.push(`  對照表：產出 ${g.hyp.hit}/${g.hyp.checked}（${pct(g.hyp.rate)}）；定稿 ${g.ref.hit}/${g.ref.checked}（${pct(g.ref.rate)}）`);
+    for (const m of g.hyp.misses.slice(0, 10)) lines.push(`    #${m.index}「${m.term}」要寫 ${m.want}：${m.ms}`);
+  } else lines.push(pairs.length ? "  對照表：表上的詞在中文行都沒有出現" : "  對照表：沒有給（--pairs），這項不算");
+}
+if (zhChange) {
+  const z = zhChange;
+  lines.push("");
+  lines.push(`中文行被改動（和 --input 比）：比對 ${z.compared} 句，改了 ${z.changed} 句`);
+  lines.push(`  加了逗號、句號這類標點 ${z.punctAdded}；開頭英文改成大寫 ${z.caseChanged}；改了用字 ${z.wording}；只差空格 ${z.spaceOnly}`);
+  for (const e of z.examples.slice(0, 10)) lines.push(`  #${e.index}「${e.input}」→「${e.output}」`);
 }
 console.log(lines.join("\n"));
