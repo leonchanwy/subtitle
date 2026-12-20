@@ -32,8 +32,42 @@ export function anthropicClient(apiKey: string) {
 }
 
 // claude-sonnet-4-5 已於 2026-11-30 停用，改用目前的模型
-export const CLAUDE_MODELS = ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"];
+export const CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
 export const DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5";
+/** 雙語字幕翻譯預設用 Claude Opus 5.5 */
+export const DEFAULT_TRANSLATE_MODEL = "claude-opus-5-5";
+/** 錯字修正預設用 Claude Sonnet 5.5 */
+export const DEFAULT_CORRECT_MODEL = "claude-sonnet-5-5";
+/** 有伺服器端備援（拒絕時改用其他模型重答）的模型 */
+const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
+
+export class ClaudeRefusalError extends Error {}
+
+type ClaudeMessage = { role: "user" | "assistant"; content: string };
+
+/** 呼叫 Claude，回傳文字。Opus 5.5 和 Sonnet 5.5 會開伺服器端備援；被拒絕時丟出看得懂的錯誤 */
+export async function claudeText(
+  apiKey: string,
+  p: { model: string; system: string; messages: ClaudeMessage[]; maxTokens?: number; effort?: "low" | "medium" | "high" },
+  signal?: AbortSignal,
+): Promise<string> {
+  const client = anthropicClient(apiKey);
+  const body = {
+    model: p.model,
+    max_tokens: p.maxTokens ?? CLAUDE_MAX_TOKENS,
+    system: p.system,
+    messages: p.messages,
+    ...(p.effort ? { output_config: { effort: p.effort } } : {}),
+  };
+  const res = FALLBACK_MODELS.has(p.model)
+    ? await client.beta.messages.create({ ...body, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }, { signal })
+    : await client.messages.create(body, { signal });
+  if (res.stop_reason === "refusal") throw new ClaudeRefusalError("Claude 拒絕處理這段內容，請換一段或改用其他模型。");
+  return (res.content as { type: string; text?: string }[])
+    .filter((b) => b.type === "text")
+    .map((b) => b.text ?? "")
+    .join("");
+}
 export const DEFAULT_OPENAI_MODEL = "gpt-5.2";
 // Claude 目前的模型會先思考，思考也算在 max_tokens 裡
 export const CLAUDE_MAX_TOKENS = 16000;

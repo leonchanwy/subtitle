@@ -1,8 +1,7 @@
 // Claude Opus 一次做完斷句和校對；有第二家轉錄時當參考，標出改過和不確定的句子。
-import { alignTranscript } from "./exactsub";
 import { anthropicClient } from "./llm";
 import type { Cue, Word } from "./transcribe";
-import { type Preset, cleanText, joinWords, parseSrtTime, toAlignRaw, wordsFromSegments } from "./presets";
+import { type Preset, type PunctMode, cleanText, joinWords, mergeCues, splitCue, wordsFromSegments } from "./presets";
 
 export const REVIEW_MODEL = "claude-opus-5-5";
 
@@ -46,68 +45,63 @@ export function altTextForCues(cues: Cue[], alt: { words: Word[]; segments: { te
 
 type Transcript = { words: Word[]; segments: { text: string; start: number; end: number }[]; text: string };
 
-/** 一段送給 Claude 的文字：主字幕 a 和這段時間第二家聽到的 b */
-export type OpusChunk = { a: string; b: string; start: number; end: number };
+/** 一段送給 Claude 的字幕：先依停頓斷好的句子，加上這段時間第二家聽到的內容 */
+export type ReviewChunk = { first: number; lines: string[]; b: string };
 
-const CHUNK_CHARS = 450;
-const CHUNK_MAX = 650;
+const CHUNK_CHARS = 1100;
 
-/** 把逐字結果切成幾段，盡量在停頓或句尾切開 */
-export function chunkTranscript(main: Transcript, alt: Transcript | null): OpusChunk[] {
-  const words = main.words.length ? main.words : wordsFromSegments(main.segments);
-  const altWords = alt ? (alt.words.length ? alt.words : wordsFromSegments(alt.segments)) : [];
-  const out: OpusChunk[] = [];
-  let cur: Word[] = [];
+/** 把依停頓斷好的字幕分成幾段，每段大約 1,100 字；第二家的字依時間分到各段 */
+export function chunkCues(cues: Cue[], alt: Transcript | null): ReviewChunk[] {
+  const out: (ReviewChunk & { start: number })[] = [];
+  let cur: ReviewChunk & { start: number } = { first: 0, lines: [], b: "", start: 0 };
   let len = 0;
-  const flush = () => {
-    if (!cur.length) return;
-    const start = cur[0].start;
-    const end = cur[cur.length - 1].end;
-    out.push({ a: cur.reduce((t, w) => joinWords(t, w.text.trim()), "").trim(), b: "", start, end });
-    cur = [];
-    len = 0;
-  };
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    cur.push(w);
-    len += [...w.text.trim()].length;
-    const next = words[i + 1];
-    const gap = next ? next.start - w.end : 0;
-    const sentenceEnd = /[。！？!?.]$/.test(w.text.trim());
-    if (len >= CHUNK_MAX || (len >= CHUNK_CHARS && (gap >= 0.5 || sentenceEnd))) flush();
-  }
-  flush();
+  cues.forEach((c, i) => {
+    if (!cur.lines.length) cur = { first: i, lines: [], b: "", start: c.start };
+    cur.lines.push(c.text);
+    len += [...c.text].length;
+    if (len >= CHUNK_CHARS) {
+      out.push(cur);
+      cur = { first: i + 1, lines: [], b: "", start: 0 };
+      len = 0;
+    }
+  });
+  if (cur.lines.length) out.push(cur);
+  const altWords = alt ? (alt.words.length ? alt.words : wordsFromSegments(alt.segments)) : [];
   if (altWords.length) {
-    // 每個字依中間時間分到某一段；段和段之間的字給前一段
     let j = 0;
-    for (let i = 0; i < out.length; i++) {
-      const until = i + 1 < out.length ? out[i + 1].start : Infinity;
+    for (let k = 0; k < out.length; k++) {
+      const until = k + 1 < out.length ? out[k + 1].start : Infinity;
       let text = "";
       while (j < altWords.length && (altWords[j].start + altWords[j].end) / 2 < until) {
         text = joinWords(text, altWords[j].text.trim());
         j++;
       }
-      out[i].b = text.trim();
+      out[k].b = text.trim();
     }
   }
-  return out;
+  return out.map(({ first, lines, b }) => ({ first, lines, b }));
 }
 
-export function opusSystemPrompt(p: Preset, maxChars: number, hasAlt: boolean, extra = ""): string {
+export function opusSystemPrompt(p: Preset, maxChars: number, hasAlt: boolean, extra = "", terms: string[] = []): string {
   const style = p.aiRules.map((r) => r.replace(/最多 \d+ 個字|不超過 \d+ 個(中文)?字/, (m) => m.replace(/\d+/, String(maxChars))));
   const lines = [
-    "你是影片字幕的編輯和校對員。輸入是一段語音辨識的逐字稿 a" + (hasAlt ? "，以及另一家語音辨識服務在同一段時間聽到的內容 b（只當參考，時間不一定完全對齊）" : "") + "。",
-    "請一次做完兩件事：把 a 斷成一行一行的字幕，並校對每一行。",
-    "斷句風格：",
+    "你是影片字幕的校對員。輸入是語音辨識後、已經依說話停頓斷好的字幕，每行是「編號|字幕」" + (hasAlt ? "，最後的 b 是另一家語音辨識服務在同一段時間聽到的內容（只當參考，沒有斷行）" : "") + "。",
+    "請找出需要修改的地方，只回傳要改的行；沒問題的行不要回傳，也不要重寫整份字幕。",
+    "可以做三種修改：",
+    "1. edit：改這一行的字。text 填改好的整行。用來改正聽錯的字、錯的人名或專有名詞、漏字或多字，以及照下面的字幕風格補問號、調整空格。輸出繁體中文。",
+    "2. join：這一行和下一行合成一行。text 留空字串。只用在斷得不自然、或其中一行太短又和另一行是同一個意思的時候。",
+    "3. split：這一行從中間切成兩行。text 填切開後的前半段（一字不差照抄這一行的開頭，如果同一行也有 edit，照抄改好後的文字）。只用在太長或一行裡有兩個意思的時候。",
+    "字幕風格：",
     ...style.map((r, i) => `${i + 1}. ${r}`),
-    "校對規則：",
-    "1. 改正聽錯的字、錯的人名或專有名詞、漏字或多字；輸出繁體中文。" + (hasAlt ? "a 和 b 說法不同時，依上下文判斷哪個對。" : ""),
-    "2. 不要改寫語氣、不要把口語改成書面語，也不要加減語氣詞。",
-    "3. 每一行輸出 orig 和 text：orig 是這一行在 a 裡的原文，一字不差照抄（包括繁簡體和錯字），所有行的 orig 依序接起來要等於 a（空格和標點可以不同）；text 是校對後、照斷句風格整理好的字幕。",
-    "4. status：text 和 orig 只差標點或空格就填 ok；有把握的改字填 fixed；" + (hasAlt ? "兩份說法不同、你也無法判斷，或者" : "") + "聽起來怪但你不確定，填 unsure，text 填你覺得最可能的寫法。",
-    "5. reason 用繁體中文，十五個字以內，說明為什麼改或為什麼不確定；ok 的行留空字串。",
-    "6. 不要漏掉 a 的任何部分，也不要加入 a 沒有的句子。",
+    "規則：",
+    "1. 不要改寫語氣、不要把口語改成書面語，也不要加減語氣詞。",
+    "2. status：有把握的改法填 fixed；" + (hasAlt ? "和 b 說法不同、你也無法判斷，或者" : "") + "聽起來怪但你不確定，填 unsure（只用在 edit），text 填你覺得最可能的寫法。",
+    "3. reason 用繁體中文，十五個字以內。",
+    "4. 不確定要不要改的斷點，就保持原樣。",
   ];
+  if (terms.length) {
+    lines.push(`專有名詞表（人名、品牌、地名等，字幕裡聽起來像這些詞時，改成這裡的寫法；不確定是不是同一個詞時填 unsure）：${terms.join("、")}`);
+  }
   if (extra.trim()) lines.push(`額外指令：${extra.trim()}`);
   return lines.join("\n");
 }
@@ -115,66 +109,132 @@ export function opusSystemPrompt(p: Preset, maxChars: number, hasAlt: boolean, e
 const SCHEMA = {
   type: "object",
   properties: {
-    lines: {
+    changes: {
       type: "array",
       items: {
         type: "object",
         properties: {
-          orig: { type: "string" },
+          id: { type: "integer" },
+          op: { type: "string", enum: ["edit", "join", "split"] },
           text: { type: "string" },
-          status: { type: "string", enum: ["ok", "fixed", "unsure"] },
+          status: { type: "string", enum: ["fixed", "unsure"] },
           reason: { type: "string" },
         },
-        required: ["orig", "text", "status", "reason"],
+        required: ["id", "op", "text", "status", "reason"],
         additionalProperties: false,
       },
     },
   },
-  required: ["lines"],
+  required: ["changes"],
   additionalProperties: false,
 } as const;
 
-export type OpusLine = { orig: string; text: string; status: "ok" | "fixed" | "unsure"; reason: string };
+export type Change = { id: number; op: "edit" | "join" | "split"; text: string; status: "fixed" | "unsure"; reason: string };
 
-export function parseOpusLines(raw: string): OpusLine[] {
+export function parseChanges(raw: string): Change[] {
   try {
-    const j = JSON.parse(raw) as { lines?: unknown };
-    if (!Array.isArray(j.lines)) return [];
-    return j.lines.filter(
-      (x): x is OpusLine =>
-        !!x && typeof x === "object" && typeof (x as OpusLine).orig === "string" && typeof (x as OpusLine).text === "string" && ["ok", "fixed", "unsure"].includes((x as OpusLine).status),
+    const j = JSON.parse(raw) as { changes?: unknown };
+    if (!Array.isArray(j.changes)) return [];
+    return j.changes.filter(
+      (x): x is Change =>
+        !!x &&
+        typeof x === "object" &&
+        Number.isInteger((x as Change).id) &&
+        ["edit", "join", "split"].includes((x as Change).op) &&
+        typeof (x as Change).text === "string" &&
+        ((x as Change).status === "fixed" || (x as Change).status === "unsure"),
     );
   } catch {
     return [];
   }
 }
 
+const noSpace = (s: string) => s.replace(/\s+/g, "");
+
+/** 在 text 裡找到前半段 head 結束的位置（以字計，不管空格） */
+function splitPoint(text: string, head: string): number | null {
+  const want = [...noSpace(head)];
+  if (!want.length) return null;
+  const chars = [...text];
+  let k = 0;
+  for (let i = 0; i < chars.length; i++) {
+    if (/\s/.test(chars[i])) continue;
+    if (chars[i] !== want[k]) return null;
+    k++;
+    if (k === want.length) return i + 1 < chars.length ? i + 1 : null;
+  }
+  return null;
+}
+
+/** 把 Claude 回傳的修改套用到依停頓斷好的字幕上。編號從 1 開始。 */
+export function applyChanges(cues: Cue[], changes: Change[], punct: PunctMode): ReviewedCue[] {
+  const out: (ReviewedCue | null)[] = cues.map((c) => ({ ...c }));
+  // 先改字
+  for (const ch of changes) {
+    if (ch.op !== "edit") continue;
+    const i = ch.id - 1;
+    const c = out[i];
+    if (!c) continue;
+    const suggestion = cleanText(ch.text, punct);
+    const original = c.text;
+    if (!suggestion || suggestion === original) continue;
+    // 只差空格或問號這類風格調整，直接套用，不打擾使用者
+    if (noSpace(suggestion).replace(/[？?]/g, "") === noSpace(original).replace(/[？?]/g, "")) {
+      out[i] = { ...c, text: suggestion };
+      continue;
+    }
+    const review: ReviewFlag = { status: ch.status, suggestion, original, alt: "", reason: ch.reason.trim().slice(0, 40) };
+    out[i] = { ...c, text: ch.status === "fixed" ? suggestion : original, review };
+  }
+  // 再調整斷點：從後面往前做，前面的編號才不會跑掉
+  const structural = changes.filter((ch) => ch.op !== "edit" && ch.status === "fixed").sort((a, b) => b.id - a.id);
+  const result: ReviewedCue[][] = out.map((c) => (c ? [c] : []));
+  for (const ch of structural) {
+    const i = ch.id - 1;
+    if (!result[i]?.length) continue;
+    if (ch.op === "split") {
+      const c = result[i][0];
+      const at = splitPoint(c.text, ch.text);
+      if (at === null) continue;
+      const r = splitCue(c, at);
+      if (!r) continue;
+      result[i] = [{ ...c, ...r[0] }, { start: r[1].start, end: r[1].end, text: r[1].text }, ...result[i].slice(1)];
+    } else {
+      if (i + 1 >= result.length || !result[i + 1].length) continue;
+      const a = result[i][result[i].length - 1];
+      const b = result[i + 1][0];
+      const m = mergeCues(a, b);
+      result[i] = [...result[i].slice(0, -1), { ...m, review: a.review ?? b.review }, ...result[i + 1].slice(1)];
+      result[i + 1] = [];
+    }
+  }
+  return result.flat();
+}
+
 export class OpusError extends Error {}
 
-export type OpusResult = { cues: ReviewedCue[]; matchRate: number };
-
-const hasText = (s: string) => /[\p{L}\p{N}]/u.test(s);
+export type OpusResult = { cues: ReviewedCue[]; edits: number; breaks: number };
 
 /**
- * 請 Claude Opus 斷句加校對，再用 orig 對回每個字的時間。
+ * 請 Claude Opus 校對依停頓斷好的字幕：只回傳要改的行（改字、合併、切開），前端再套用。
  * fixed 直接套用（原文留著可以還原）；unsure 保留原文，等使用者決定。
  */
-export async function opusSegment(
-  main: Transcript,
+export async function opusReview(
+  base: Cue[],
   alt: Transcript | null,
-  opts: { apiKey: string; preset: Preset; maxChars: number; extraPrompt?: string; signal?: AbortSignal; onProgress?: (done: number, total: number) => void; concurrency?: number },
+  opts: { apiKey: string; preset: Preset; maxChars: number; punct: PunctMode; terms?: string[]; extraPrompt?: string; signal?: AbortSignal; onProgress?: (done: number, total: number) => void; concurrency?: number },
 ): Promise<OpusResult> {
   const client = anthropicClient(opts.apiKey);
-  const chunks = chunkTranscript(main, alt);
-  const system = opusSystemPrompt(opts.preset, opts.maxChars, !!alt, opts.extraPrompt);
-  const results: OpusLine[][] = new Array(chunks.length);
+  const chunks = chunkCues(base, alt);
+  const system = opusSystemPrompt(opts.preset, opts.maxChars, !!alt, opts.extraPrompt, opts.terms ?? []);
+  const all: Change[] = [];
   let done = 0;
-  opts.onProgress?.(0, chunks.length);
   let next = 0;
+  opts.onProgress?.(0, chunks.length);
   async function worker() {
     while (next < chunks.length) {
-      const i = next++;
-      const c = chunks[i];
+      const c = chunks[next++];
+      const body = c.lines.map((t, k) => `${c.first + k + 1}|${t}`).join("\n") + (alt ? `\n\nb：${c.b}` : "");
       const res = await client.beta.messages.create(
         {
           model: REVIEW_MODEL,
@@ -183,36 +243,23 @@ export async function opusSegment(
           fallbacks: "default",
           output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA as unknown as Record<string, unknown> } },
           system,
-          messages: [{ role: "user", content: JSON.stringify(alt ? { a: c.a, b: c.b } : { a: c.a }) }],
+          messages: [{ role: "user", content: body }],
         },
         { signal: opts.signal },
       );
       if (res.stop_reason === "refusal") throw new OpusError("Claude 拒絕處理其中一段字幕，沒有完成。");
       const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
-      const lines = parseOpusLines(text).filter((l) => hasText(l.orig) || hasText(l.text));
-      if (!lines.length) throw new OpusError("Claude 回傳的格式看不懂，請再試一次。");
-      results[i] = lines;
+      const lo = c.first + 1;
+      const hi = c.first + c.lines.length;
+      all.push(...parseChanges(text).filter((ch) => ch.id >= lo && ch.id <= hi && !(ch.op === "join" && ch.id === hi && hi === base.length)));
       opts.onProgress?.(++done, chunks.length);
     }
   }
   await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? 4, chunks.length) }, worker));
-
-  const all = results.flat().map((l) => ({ ...l, orig: hasText(l.orig) ? l.orig : l.text }));
-  const aligned = alignTranscript(toAlignRaw(main), all.map((l) => l.orig.replace(/\n/g, " ")).join("\n"));
-  const punct = opts.preset.punct;
-  const cues: ReviewedCue[] = aligned.srt.map((item, i) => {
-    const l = all[i];
-    const base = { start: parseSrtTime(item.start), end: parseSrtTime(item.end) };
-    if (!l) return { ...base, text: cleanText(item.text, punct) };
-    const original = cleanText(l.orig, punct);
-    const suggestion = cleanText(l.text, punct) || original;
-    if (l.status === "ok" || suggestion === original) return { ...base, text: l.status === "ok" ? suggestion : original };
-    const review: ReviewFlag = { status: l.status, suggestion, original, alt: "", reason: l.reason.trim().slice(0, 40) };
-    return { ...base, text: l.status === "fixed" ? suggestion : original, review };
-  });
+  const cues = applyChanges(base, all, opts.punct);
   if (alt) {
     const alts = altTextForCues(cues, alt);
     cues.forEach((c, i) => c.review && (c.review.alt = alts[i]));
   }
-  return { cues, matchRate: aligned.total ? (aligned.matched / aligned.total) * 100 : 0 };
+  return { cues, edits: all.filter((c) => c.op === "edit").length, breaks: all.filter((c) => c.op !== "edit").length };
 }

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { setClientOverridesForTests } from "../lib/llm";
 import { getPreset } from "../lib/presets";
-import { REVIEW_MODEL, altTextForCues, chunkTranscript, opusSegment, opusSystemPrompt, parseOpusLines } from "../lib/review";
+import { REVIEW_MODEL, altTextForCues, applyChanges, chunkCues, opusReview, opusSystemPrompt, parseChanges } from "../lib/review";
 
 afterEach(() => setClientOverridesForTests({}));
 
@@ -26,39 +26,81 @@ describe("altTextForCues", () => {
   });
 });
 
-describe("chunkTranscript", () => {
-  it("長逐字稿在停頓處切段，第二家的字跟著時間分", () => {
-    const long = "我".repeat(460) + "你".repeat(300);
-    const main = tr(long, [459]);
-    const alt = tr(long.replace(/我/g, "俄"), [459]);
-    const chunks = chunkTranscript(main, alt);
+describe("chunkCues", () => {
+  it("每段大約 1,100 字，第二家的字跟著時間分", () => {
+    const cues = Array.from({ length: 300 }, (_, i) => ({ start: i, end: i + 1, text: "一二三四五" }));
+    const alt = { words: cues.map((c) => ({ text: "乙", start: c.start, end: c.end })), segments: [], text: "" };
+    const chunks = chunkCues(cues, alt);
     expect(chunks).toHaveLength(2);
-    expect(chunks[0].a).toBe("我".repeat(460));
-    expect(chunks[0].b).toBe("俄".repeat(460));
-    expect(chunks[1].a).toBe("你".repeat(300));
-  });
-  it("沒有第二家時 b 是空的", () => {
-    expect(chunkTranscript(tr("你好"), null)).toEqual([{ a: "你好", b: "", start: 0, end: 0.5 }]);
+    expect(chunks[0].first).toBe(0);
+    expect(chunks[0].lines).toHaveLength(220);
+    expect(chunks[1].first).toBe(220);
+    expect(chunks[0].b).toBe("乙".repeat(220));
   });
 });
 
-describe("parseOpusLines", () => {
-  it("只留格式正確的行", () => {
-    const raw = JSON.stringify({ lines: [{ orig: "a", text: "A", status: "ok", reason: "" }, { orig: 1, text: "b", status: "ok", reason: "" }, { orig: "c", text: "c", status: "maybe", reason: "" }] });
-    expect(parseOpusLines(raw)).toHaveLength(1);
-    expect(parseOpusLines("not json")).toEqual([]);
+describe("applyChanges", () => {
+  const base = [
+    { start: 0, end: 2, text: "今天我們去吉隆波" },
+    { start: 2, end: 3.5, text: "吃飯然後回家好不好" },
+    { start: 4, end: 4.3, text: "對" },
+    { start: 4.3, end: 5, text: "我也是" },
+  ];
+  it("改字、切開、合併，沒提到的句子不動", () => {
+    const out = applyChanges(
+      base,
+      [
+        { id: 1, op: "edit", text: "今天我們去吉隆坡", status: "fixed", reason: "地名" },
+        { id: 2, op: "split", text: "吃飯然後回家", status: "fixed", reason: "太長" },
+        { id: 2, op: "edit", text: "吃飯然後回家好不好？", status: "fixed", reason: "問句" },
+        { id: 3, op: "join", text: "", status: "fixed", reason: "太短" },
+      ],
+      "ccy",
+    );
+    expect(out.map((c) => c.text)).toEqual(["今天我們去吉隆坡", "吃飯然後回家", "好不好？", "對我也是"]);
+    expect(out[0].review).toMatchObject({ status: "fixed", original: "今天我們去吉隆波" });
+    expect(out[1].review).toBeUndefined(); // 只補問號不算要確認的修改
+    expect(out[3]).toMatchObject({ start: 4, end: 5 });
   });
-  it("提示詞帶入風格和字數，有第二家才提到 b", () => {
-    const p = opusSystemPrompt(getPreset("ccy-long"), 10, true, "保留語氣詞");
+  it("不確定的改字保留原文；對不上的切點不切", () => {
+    const out = applyChanges(
+      base,
+      [
+        { id: 2, op: "edit", text: "吃飯然後回去好不好", status: "unsure", reason: "兩家不同" },
+        { id: 1, op: "split", text: "明天", status: "fixed", reason: "" },
+        { id: 9, op: "edit", text: "不存在", status: "fixed", reason: "" },
+      ],
+      "ccy",
+    );
+    expect(out.map((c) => c.text)).toEqual(base.map((c) => c.text));
+    expect(out[1].review).toMatchObject({ status: "unsure", suggestion: "吃飯然後回去好不好" });
+  });
+});
+
+describe("parseChanges", () => {
+  it("只留格式正確的修改", () => {
+    const raw = JSON.stringify({ changes: [{ id: 1, op: "edit", text: "A", status: "fixed", reason: "" }, { id: "x", op: "edit", text: "b", status: "fixed", reason: "" }, { id: 2, op: "rewrite", text: "c", status: "fixed", reason: "" }] });
+    expect(parseChanges(raw)).toHaveLength(1);
+    expect(parseChanges("not json")).toEqual([]);
+  });
+  it("提示詞帶入風格、字數和專有名詞，有第二家才提到 b", () => {
+    const p = opusSystemPrompt(getPreset("ccy-long"), 10, true, "保留語氣詞", ["Zara", "ZUS"]);
     expect(p).toContain("最多 10 個字");
     expect(p).toContain("另一家語音辨識");
-    expect(p).toContain("保留語氣詞");
+    expect(p).toContain("只回傳要改的行");
+    expect(p).toContain("Zara、ZUS");
     expect(opusSystemPrompt(getPreset("ccy-long"), 13, false)).not.toContain("另一家語音辨識");
   });
 });
 
-describe("opusSegment", () => {
-  it("斷句加校對：用原文對時間，fixed 直接改、unsure 等你決定，用 Opus 和備援", async () => {
+const reply = (changes: unknown[]) =>
+  new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: REVIEW_MODEL, content: [{ type: "text", text: JSON.stringify({ changes }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+
+describe("opusReview", () => {
+  it("送編號加字幕、只收修改；用 Opus 和備援", async () => {
     let body: Record<string, unknown> = {};
     let beta = "";
     setClientOverridesForTests({
@@ -66,32 +108,30 @@ describe("opusSegment", () => {
       fetch: async (_input, init) => {
         body = JSON.parse(String(init?.body));
         beta = new Headers(init?.headers).get("anthropic-beta") ?? "";
-        const lines = [
-          { orig: "今天我們去吉隆波", text: "今天我們去吉隆坡", status: "fixed", reason: "地名" },
-          { orig: "吃飯然後回家", text: "吃飯然後回去", status: "unsure", reason: "兩家不同" },
-          { orig: "好不好", text: "好不好？", status: "ok", reason: "" },
-        ];
-        return new Response(
-          JSON.stringify({ id: "m", type: "message", role: "assistant", model: REVIEW_MODEL, content: [{ type: "text", text: JSON.stringify({ lines }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
+        return reply([
+          { id: 1, op: "edit", text: "今天我們去吉隆坡", status: "fixed", reason: "地名" },
+          { id: 2, op: "edit", text: "吃飯然後回去", status: "unsure", reason: "兩家不同" },
+        ]);
       },
     });
-    const main = tr("今天我們去吉隆波吃飯然後回家好不好", [7, 13]);
-    const alt = tr("今天我们去吉隆坡吃饭然后回去好不好", [7, 13]);
-    const out = await opusSegment(main, alt, { apiKey: "sk-ant-test", preset: getPreset("ccy-long"), maxChars: 13 });
+    const base = [
+      { start: 0, end: 2, text: "今天我們去吉隆波" },
+      { start: 2.8, end: 4.3, text: "吃飯然後回家" },
+    ];
+    const alt = tr("今天我们去吉隆坡吃饭然后回去", [7]);
+    const out = await opusReview(base, alt, { apiKey: "sk-ant-test", preset: getPreset("ccy-long"), maxChars: 13, punct: "ccy", terms: ["吉隆坡"] });
     expect(body.model).toBe("claude-opus-5-5");
     expect(body.fallbacks).toBe("default");
     expect(beta).toContain("server-side-fallback-2026-07-01");
     expect(JSON.stringify(body.output_config)).toContain("json_schema");
-    expect(JSON.parse((body.messages as { content: string }[])[0].content).b).toContain("吉隆坡");
-    expect(out.matchRate).toBe(100);
-    expect(out.cues.map((c) => c.text)).toEqual(["今天我們去吉隆坡", "吃飯然後回家", "好不好？"]);
-    expect(out.cues[0]).toMatchObject({ start: 0, end: 2 });
-    expect(out.cues[1].start).toBeCloseTo(2.8);
-    expect(out.cues[0].review).toMatchObject({ status: "fixed", original: "今天我們去吉隆波", alt: "今天我们去吉隆坡" });
+    const content = (body.messages as { content: string }[])[0].content;
+    expect(content).toContain("1|今天我們去吉隆波\n2|吃飯然後回家");
+    expect(content).toContain("b：今天我们去吉隆坡");
+    expect(String(body.system)).toContain("吉隆坡");
+    expect(out.edits).toBe(2);
+    expect(out.cues.map((c) => c.text)).toEqual(["今天我們去吉隆坡", "吃飯然後回家"]);
+    expect(out.cues[0].review).toMatchObject({ status: "fixed", alt: "今天我们去吉隆坡" });
     expect(out.cues[1].review).toMatchObject({ status: "unsure", suggestion: "吃飯然後回去" });
-    expect(out.cues[2].review).toBeUndefined();
   });
 
   it("Claude 拒絕時丟出看得懂的錯誤", async () => {
@@ -103,6 +143,6 @@ describe("opusSegment", () => {
           headers: { "content-type": "application/json" },
         }),
     });
-    await expect(opusSegment(tr("你好"), null, { apiKey: "k", preset: getPreset("ccy-long"), maxChars: 13 })).rejects.toThrow("拒絕");
+    await expect(opusReview([{ start: 0, end: 1, text: "你好" }], null, { apiKey: "k", preset: getPreset("ccy-long"), maxChars: 13, punct: "ccy" })).rejects.toThrow("拒絕");
   });
 });

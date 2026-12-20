@@ -71,7 +71,8 @@ describe("每一頁都能打開", () => {
 });
 
 describe("雙語字幕翻譯介面", () => {
-  it("上傳、翻譯、切換格式到下載", async () => {
+  it("上傳、翻譯（預設 Claude Opus 5.5）、切換格式到下載", async () => {
+    const claudeModels: string[] = [];
     const raw = readFileSync(resolve(process.cwd(), "src/test/fixtures/sample.srt"));
     setClientOverridesForTests({
       baseURL: "https://fake.test",
@@ -83,10 +84,14 @@ describe("雙語字幕翻譯介面", () => {
         const body = JSON.parse(String(init!.body));
         const data = JSON.parse(body.messages.at(-1).content.split("(JSON):\n")[1].split("\n\n請直接")[0]);
         const out = { translations: data.map((d: { id: string; text: string }) => ({ id: d.id, original: d.text, 廣東話口語: "粵:" + d.text, 英文: "EN:" + d.text })) };
+        if (url.endsWith("/v1/messages")) {
+          claudeModels.push(body.model);
+          return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+        }
         return new Response(JSON.stringify({ id: "c", object: "chat.completion", created: 0, model: body.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify(out) } }] }), { status: 200, headers: { "content-type": "application/json" } });
       },
     });
-    setKey("openai", "sk-test");
+    setKey("anthropic", "sk-ant-test");
     await go("#/translate");
     await wait(() => !!container.querySelector("input[type=file]"));
     const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
@@ -99,6 +104,8 @@ describe("雙語字幕翻譯介面", () => {
     await wait(() => !start().disabled);
     await act(async () => start().click());
     await wait(() => container.textContent!.includes("完成，共 45 條"), 15000);
+    expect(claudeModels.length).toBeGreaterThan(0);
+    expect(new Set(claudeModels)).toEqual(new Set(["claude-opus-5-5"]));
     const preview = container.querySelector<HTMLTextAreaElement>("textarea.preview")!;
     expect(preview.value.split("\n").slice(0, 4)).toEqual(["1", preview.value.split("\n")[1], expect.stringContaining("第1句"), expect.stringContaining("粵:第1句")]);
     const select = Array.from(container.querySelectorAll("select")).at(-1)!;
@@ -261,7 +268,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     }
   }, 20000);
 
-  it("舊的 #/exactsub 網址：直接用 Claude Opus 斷句加校對，再對齊時間", async () => {
+  it("舊的 #/exactsub 網址：直接用 Claude Opus 校對，只收要改的句子，再加上這集人名", async () => {
     const text = "今天我们去吉隆坡吃饭然后回家";
     const words = elevenWords(text);
     const realFetch = globalThis.fetch;
@@ -276,12 +283,9 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       fetch: async (input, init) => {
         seen.push(String(input instanceof Request ? input.url : input));
         sent = String(init?.body ?? "");
-        const lines = [
-          { orig: "今天我們去吉隆坡", text: "今天我們去吉隆坡", status: "ok", reason: "" },
-          { orig: "吃飯然後回家", text: "吃飯然後回家", status: "ok", reason: "" },
-        ];
+        const changes = [{ id: 1, op: "edit", text: "今天我們去吉隆坡？", status: "fixed", reason: "問句" }];
         return new Response(
-          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ lines }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ changes }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
@@ -293,11 +297,12 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       await uploadAndRun("#/exactsub");
       expect(seen.some((u) => u.endsWith("/v1/messages"))).toBe(true);
       expect(sent).toContain("問句在句尾加全形問號");
+      expect(sent).toContain("只回傳要改的行");
       expect(sent).not.toContain("另一家語音辨識");
-      expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回家"]);
-      expect(container.textContent).toContain("Claude 校對過 · 對齊 100%");
-      await toDownload();
-      expect(srtText().split("\n").slice(0, 7)).toEqual(["1", "00:00:00,000 --> 00:00:02,000", "今天我們去吉隆坡", "", "2", "00:00:02,000 --> 00:00:03,500", "吃飯然後回家"]);
+      expect(sent).toContain("1|");
+      expect(sent).toContain("種族奇事"); // CCY 預設的專有名詞表
+      expect(cueTexts()[0].endsWith("？")).toBe(true);
+      expect(container.textContent).toContain("Claude 校對過");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -320,12 +325,12 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       baseURL: "https://fake.test",
       fetch: async (_input, init) => {
         sent = String(init?.body ?? "");
-        const lines = [
-          { orig: "今天我們去吉隆波", text: "今天我們去吉隆坡", status: "fixed", reason: "地名" },
-          { orig: "吃飯然後回家", text: "吃飯然後回去", status: "unsure", reason: "兩家聽到的不同" },
+        const changes = [
+          { id: 1, op: "edit", text: "今天我們去吉隆坡", status: "fixed", reason: "地名" },
+          { id: 2, op: "edit", text: "吃飯然後回去", status: "unsure", reason: "兩家聽到的不同" },
         ];
         return new Response(
-          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ lines }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ changes }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
