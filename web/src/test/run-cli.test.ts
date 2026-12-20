@@ -154,7 +154,7 @@ describe("命令列跑一次", () => {
     ];
     const ff = fakeFetch({ main: said, second: said, read: (p) => [{ id: /\[(l\d+)\] 我們公/.exec(p)![1], from: "公事", to: "攻勢", reason: "和前面同一個詞" }] });
     const t = fakeIo({ env: KEYS, fetch: ff.fetch });
-    expect(await main(["片.mp4", "--out", "結果.json"], t.io)).toBe(0);
+    expect(await main(["片.mp4", "--plan", "steps", "--out", "結果.json"], t.io)).toBe(0);
     const lines = JSON.parse(t.written["結果.json"]).episode.lines as { source: string; decision: { reason?: string } }[];
     expect(lines.map((l) => l.source)).toEqual(["對方的攻勢很強", "我們攻勢也不弱"]);
     expect(lines[1].decision.reason).toContain("通讀");
@@ -163,7 +163,7 @@ describe("命令列跑一次", () => {
   it("四把 key：輸出結果檔，結果檔、印出的訊息都不含 key", async () => {
     const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼", judge: () => ({ pick: "A" }) });
     const t = fakeIo({ env: KEYS, fetch: ff.fetch });
-    const code = await main(["片.mp4", "--names", "阿明", "--out", "結果.json"], t.io);
+    const code = await main(["片.mp4", "--plan", "steps", "--names", "阿明", "--out", "結果.json"], t.io);
     expect(t.errLines.join("\n")).not.toContain("錯誤");
     expect(code).toBe(0);
     const run = JSON.parse(t.written["結果.json"]);
@@ -223,7 +223,7 @@ describe("命令列跑一次", () => {
       return ff.fetch(input, init);
     };
     const t = fakeIo({ env: KEYS, fetch: pricey });
-    const code = await main(["片.mp4", "--names", "阿明", "--budget", "1", "--out", "r.json"], t.io);
+    const code = await main(["片.mp4", "--plan", "steps", "--names", "阿明", "--budget", "1", "--out", "r.json"], t.io);
     expect(code).toBe(2);
     expect(ff.calls.some((c) => c.url.includes("openai"))).toBe(true);
     expect(ff.calls.some((c) => c.url.includes("anthropic"))).toBe(false);
@@ -283,7 +283,7 @@ describe("命令列跑一次", () => {
     it("整理後的名詞、人名、摘要送進流程；用量和費用記進結果檔；評分人名不受影響", async () => {
       const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼", judge: () => ({ pick: "A" }), scriptAi: AI });
       const t = fakeIo({ env: KEYS, fetch: ff.fetch, files: { "腳本.md": SCRIPT } });
-      const code = await main(["片.mp4", "--script", "腳本.md", "--organize-script", "--names", "阿明", "--out", "r.json"], t.io);
+      const code = await main(["片.mp4", "--plan", "steps", "--script", "腳本.md", "--organize-script", "--names", "阿明", "--out", "r.json"], t.io);
       expect(t.errLines.join("\n")).not.toContain("錯誤");
       expect(code).toBe(0);
       const scriptCalls = ff.calls.filter((c) => c.url.includes("anthropic") && (c.body as { model?: string }).model === "claude-haiku-5-5");
@@ -361,7 +361,7 @@ describe("命令列跑一次", () => {
     const services = () => fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼", judge: () => ({ pick: "A" }), listen: () => ({ text: "你要吃什麼" }) });
     const run1 = async () => {
       const t = fakeIo({ env: KEYS, fetch: services().fetch });
-      expect(await main(["片.mp4", "--names", "阿明", "--out", "r.json"], t.io)).toBe(0);
+      expect(await main(["片.mp4", "--plan", "steps", "--names", "阿明", "--out", "r.json"], t.io)).toBe(0);
       return t.written["r.json"];
     };
 
@@ -369,11 +369,11 @@ describe("命令列跑一次", () => {
       const saved = await run1();
       const hosts = (ff: ReturnType<typeof services>) => new Set(ff.calls.map((c) => new URL(c.url).host));
       const a = services();
-      expect(await main(["片.mp4", "--names", "阿明", "--reuse", "r.json", "--out", "a.json"], fakeIo({ env: KEYS, fetch: a.fetch, files: { "r.json": saved } }).io)).toBe(0);
+      expect(await main(["片.mp4", "--plan", "steps", "--names", "阿明", "--reuse", "r.json", "--out", "a.json"], fakeIo({ env: KEYS, fetch: a.fetch, files: { "r.json": saved } }).io)).toBe(0);
       expect(hosts(a)).toEqual(new Set(["api.openai.com", "api.anthropic.com"]));
       const b = services();
       const t = fakeIo({ env: KEYS, fetch: b.fetch, files: { "r.json": saved } });
-      expect(await main(["片.mp4", "--names", "阿明", "--reuse", "r.json", "--rejudge", "--out", "b.json"], t.io)).toBe(0);
+      expect(await main(["片.mp4", "--plan", "steps", "--names", "阿明", "--reuse", "r.json", "--rejudge", "--out", "b.json"], t.io)).toBe(0);
       expect(hosts(b)).toEqual(new Set(["api.anthropic.com"]));
       const lines = JSON.parse(t.written["b.json"]).episode.lines as { candidates: { source: string }[] }[];
       expect(lines.some((l) => l.candidates.some((c) => c.source === "fourth"))).toBe(true);
@@ -382,7 +382,7 @@ describe("命令列跑一次", () => {
     it("--reread：不重新轉錄、不重新判斷，只叫 Claude 通讀一次，補上的人名會送過去", async () => {
       const first = fakeFetch({ main: MAIN, second: SECOND });
       const one = fakeIo({ env: KEYS, fetch: first.fetch });
-      expect(await main(["片.mp4", "--out", "a.json"], one.io)).toBe(0);
+      expect(await main(["片.mp4", "--plan", "steps", "--out", "a.json"], one.io)).toBe(0);
       const b = fakeFetch({ main: [], read: (p) => [{ id: /\[(l\d+)\] [^\n]*阿明/.exec(p)![1], from: "阿明", to: "阿銘", reason: "人名" }] });
       const t = fakeIo({ env: KEYS, fetch: b.fetch, files: { "a.json": one.written["a.json"] } });
       expect(await main(["片.mp4", "--names", "阿銘", "--reuse", "a.json", "--reread", "--out", "b.json"], t.io)).toBe(0);
@@ -395,12 +395,66 @@ describe("命令列跑一次", () => {
 
     it("--translate 的費用算進預估；--keep 要和 --reuse、--translate 一起用", async () => {
       const t = fakeIo({ env: KEYS });
-      expect(await main(["片.mp4", "--translate", "zh", "--dry-run"], t.io)).toBe(0);
+      expect(await main(["片.mp4", "--plan", "steps", "--translate", "zh", "--dry-run"], t.io)).toBe(0);
       expect(t.all()).toContain("全中文版 claude-opus-5-5");
       expect(parseArgs(["片.mp4", "--keep", "--translate", "zh"])).toMatchObject({ ok: false });
       expect(parseArgs(["片.mp4", "--translate", "en"])).toMatchObject({ ok: false });
       expect(parseArgs(["片.mp4", "--listener", "x"])).toMatchObject({ ok: false });
       expect(parseArgs(["片.mp4", "--reuse", "r.json", "--keep", "--translate", "zh", "--third-diverge", "--no-listen"]).ok).toBe(true);
+    });
+  });
+
+  describe("--plan（怎麼定案）", () => {
+    const only = (fetch: typeof globalThis.fetch, files: Record<string, string> = {}) => fakeIo({ env: KEYS, fetch, files });
+
+    it("不給就用最準：全中文版一次寫好，不呼叫 Claude；加 --translate zh 說明不用另外翻", async () => {
+      const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼" });
+      const t = only(ff.fetch);
+      expect(await main(["片.mp4", "--names", "阿明", "--translate", "zh", "--out", "r.json"], t.io)).toBe(0);
+      const run = JSON.parse(t.written["r.json"]);
+      expect(validateRunResult(run).ok).toBe(true);
+      expect(run.settings.services.composer).toEqual({ provider: "openai", model: "gpt-6.3-astra" });
+      expect(run.episode.lines.map((l: { zh: { text: string } }) => l.zh.text)).toEqual(["大家好我是阿明", "今天我們去夜市", "你要吃什麼"]);
+      expect(ff.calls.some((c) => c.url.includes("anthropic"))).toBe(false);
+      expect(t.all()).toContain("本來就會寫全中文版");
+      for (const k of Object.values(KEYS)) expect(t.written["r.json"] + t.all()).not.toContain(k);
+    });
+
+    it("--plan saver 只呼叫主稿和 Gemini；沒有 OpenAI 的 key 時自動換成最省並說明", async () => {
+      const a = fakeFetch({ main: MAIN });
+      expect(await main(["片.mp4", "--plan", "saver", "--out", "r.json"], only(a.fetch).io)).toBe(0);
+      expect(a.calls.map((c) => new URL(c.url).host)).toEqual(["api.elevenlabs.io", "generativelanguage.googleapis.com"]);
+      const b = fakeFetch({ main: MAIN });
+      const t = fakeIo({ env: { ...KEYS, OPENAI_API_KEY: "" }, fetch: b.fetch });
+      expect(await main(["片.mp4", "--out", "r.json"], t.io)).toBe(0);
+      expect(t.all()).toContain("這次改用「最省」");
+      expect(JSON.parse(t.written["r.json"]).settings.services.composer.model).toBe("gemini-helium");
+    });
+
+    it("--reuse --rejudge 重寫一次不用再付轉錄費；--reread 用在一次寫好的結果檔會說明", async () => {
+      const first = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼" });
+      const one = only(first.fetch);
+      expect(await main(["片.mp4", "--out", "a.json"], one.io)).toBe(0);
+      const again = fakeFetch({ main: MAIN });
+      const t = only(again.fetch, { "a.json": one.written["a.json"] });
+      expect(await main(["片.mp4", "--names", "阿銘", "--reuse", "a.json", "--rejudge", "--out", "b.json"], t.io)).toBe(0);
+      expect(again.calls.map((c) => c.url)).toEqual(["https://api.openai.com/v1/responses"]);
+      expect(JSON.stringify(again.calls[0].body)).toContain("阿銘");
+      const r = only(again.fetch, { "a.json": one.written["a.json"] });
+      expect(await main(["片.mp4", "--reuse", "a.json", "--reread", "--out", "c.json"], r.io)).toBe(1);
+      expect(r.all()).toContain("--rejudge");
+      expect(again.calls).toHaveLength(1);
+    });
+
+    it("只有分步才有的選項：沒指定方案就用分步，和別的方案一起給就說清楚", () => {
+      const plan = (...x: string[]) => {
+        const p = parseArgs(["片.mp4", ...x]);
+        return p.ok ? p.args.plan : p.error;
+      };
+      expect(plan()).toBeNull();
+      expect(plan("--no-judge")).toBe("steps");
+      expect(plan("--plan", "best", "--no-judge")).toContain("--no-judge 只能和 --plan steps 一起用");
+      expect(plan("--plan", "cheap")).toContain("--plan 只能是");
     });
   });
 

@@ -213,6 +213,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
   it("三家分工：預設主稿 ElevenLabs、對照 Gemini、第三家 GPT Transcribe；缺 OpenAI key 退回兩家並說明；時間範圍格式不對不能開始", async () => {
     localStorage.removeItem("atsub.transcribeProvider");
     localStorage.removeItem("atsub.thirdListen");
+    localStorage.setItem("atsub.plan", "steps");
     setKey("elevenlabs", "el-test");
     setKey("google", "g-test");
     setKey("anthropic", "sk-ant-test");

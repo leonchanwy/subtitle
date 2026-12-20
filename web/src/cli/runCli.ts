@@ -6,7 +6,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TARGET_SAMPLE_RATE } from "../lib/audio";
 import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, formatEntryLine, glossaryRules, parseGlossaryFile } from "../lib/glossary";
-import { type KeySet, MissingKeyError, type RunDeps, createDeps, estimateRun } from "../lib/pipeline/deps";
+import { type KeySet, MissingKeyError, type RunDeps, createDeps, estimateRun, type FlowPlan, PLAN_LABEL, pickPlan } from "../lib/pipeline/deps";
 import { type PipelineInput, type PipelineRun, expandTranscript, finishLines, runPipeline } from "../lib/pipeline/run";
 import { readThrough } from "../lib/pipeline/readthrough";
 import { judgeUsageRow } from "../lib/pipeline/judge";
@@ -48,6 +48,10 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
   --ranges "9:00-11:00,23:20-26:20"   只跑這幾段（不給就整集）
   --glossary 名詞檔.json 或 .csv        字幕台匯出的專有名詞檔
   --script 腳本.txt／.md／.docx        這集的腳本（只抽名詞和摘要，不會照腳本改字幕）
+  --plan best                           怎麼定案（CCY 長影片預設 best；缺 key 時自動換）：
+                                        best  最準：三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
+                                        saver 最省：只用主稿，Gemini 聽著聲音直接寫出全中文版
+                                        steps 分步的流程：重聽、Claude 判斷、通讀，先出原話版；全中文版另外用 --translate 翻
   --organize-script                     腳本再用便宜模型整理名詞和摘要（和網站的「AI 整理」一樣；要和 --script 一起用）
   --names "阿明,Aisyah"                  這集人名（也可以給一個檔案，一行或逗號分開）
   --budget 3                            花費上限（美元，預設 3）。預估就超過不跑，執行中超過就停
@@ -61,9 +65,10 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
   --rejudge                             和 --reuse 一起用：連第三家和重聽的結果也沿用，只重新判斷
   --third-diverge                       第三家（GPT Transcribe）只聽有分歧的片段（預設整段都聽，比較準）
   --no-second / --no-third / --no-listen / --no-judge
-                                        關掉對照、第三家、重聽、Opus 判斷
-  --listener openai                     重聽用哪一家：openai（GPT-6.3 Astra，預設）或 gemini（Gemini 3.8 Flash）
+                                        關掉對照、第三家、重聽、Opus 判斷（後兩個只有 steps 有）
+  --listener openai                     （steps）重聽用哪一家：openai（GPT-6.3 Astra，預設）或 gemini（Gemini 3.8 Flash）
   --translate zh                        判斷完接著做全中文版（zh）或雙語（bilingual，中文加馬來文），再一起評分
+                                        （best、saver 本來就寫全中文版，只有要馬來文時才需要 bilingual）
   --keep                                和 --reuse、--translate 一起用：句子照結果檔，不重跑，只翻譯
   --reread                              和 --reuse 一起用：不重新轉錄、不重新判斷，只把整集通讀一遍改同音字和名詞
                                         （跑完才補人名時用，很便宜；加 --translate 只重翻改過的句子）
@@ -101,6 +106,8 @@ export type CliArgs = {
   keep: boolean;
   /** 和 --reuse 一起用：句子照結果檔，只重做整集通讀 */
   reread: boolean;
+  /** 用哪個方案定案；null 是照有哪些 key 自動選 */
+  plan: FlowPlan | null;
 };
 
 type Effort = "low" | "medium" | "high";
@@ -109,7 +116,7 @@ export const DEFAULT_BUDGET = 3;
 const LANGS = ["zh+ms", "zh", "ms", "en", ""];
 
 export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: false; error: string; help?: boolean } {
-  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false };
+  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null };
   const files: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
@@ -220,6 +227,12 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
         case "--keep":
           a.keep = true;
           break;
+        case "--plan": {
+          const v = val("best、saver 或 steps");
+          if (v !== "best" && v !== "saver" && v !== "steps") return { ok: false, error: `--plan 只能是 best、saver 或 steps，收到「${v}」` };
+          a.plan = v;
+          break;
+        }
         case "--env-file":
           a.envFile = val("key 檔路徑");
           break;
@@ -235,6 +248,10 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
   if (a.organizeScript && !a.script) return { ok: false, error: "--organize-script 要和 --script 一起用（整理的是腳本）" };
   if (a.reread && !a.reuse) return { ok: false, error: "--reread 要和 --reuse 一起用（通讀結果檔裡的句子）" };
   if (a.keep && !(a.reuse && a.translate)) return { ok: false, error: "--keep 要和 --reuse、--translate 一起用（只翻譯結果檔裡的句子）" };
+  // 這幾個選項只有分步的流程有：沒指定方案就用分步，指定了別的方案就說清楚
+  const stepsOnly = [a.noJudge && "--no-judge", a.noListen && "--no-listen", a.listener && "--listener", a.judgeEffort && !a.reread && "--judge-effort", a.thirdDiverge && "--third-diverge"].filter(Boolean);
+  if (stepsOnly.length && a.plan && a.plan !== "steps") return { ok: false, error: `${stepsOnly.join("、")} 只能和 --plan steps 一起用` };
+  if (stepsOnly.length) a.plan = "steps";
   if (a.ranges) {
     const r = parseRanges(a.ranges);
     if (r.errors.length) return { ok: false, error: r.errors.join(" ") };
@@ -687,7 +704,10 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     for (const n of scriptNotes) say(n);
 
     // 各家服務（缺 key 照網站退回）
-    const choice = { main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
+    const picked = pickPlan(keys, { ccyLong: basePreset(a.preset).id === "ccy-long", want: a.plan });
+    if (picked.note) say(picked.note);
+    const composing = picked.plan !== "steps";
+    const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
     let deps: RunDeps;
     try {
       deps = createDeps(keys, { ...choice, fetch: io.fetch, sleep: io.sleep });
@@ -714,7 +734,10 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       say(`重用 ${basename(a.reuse)} 的主稿${reused.second ? "和對照" : ""}，不再付轉錄費。`);
     }
 
-    if (a.translate && !keys.anthropic) throw new Error("--translate 要有 Claude 的 key。");
+    // 一次寫定稿本來就寫全中文版，只有雙語還要翻馬來文
+    const translate = composing && a.translate === "zh" && !a.keep && !a.reread ? null : a.translate;
+    if (a.translate && !translate) say(`「${PLAN_LABEL[picked.plan]}」的方案本來就會寫全中文版，不用另外翻。`);
+    if (translate && !keys.anthropic) throw new Error("--translate 要有 Claude 的 key。");
     const translateOpts = (spent: number) => ({ target: a.translate!, apiKey: keys.anthropic!, glossary: inputs.glossary, names: ctx.scoreNames, preset: a.preset, spent, say, fetch: io.fetch });
     const score = async (out: string) => {
       if (!a.score) return;
@@ -733,6 +756,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     if (a.reread) {
       if (!keys.anthropic) throw new Error("--reread 要有 Claude 的 key。");
       const kept = JSON.parse(decodeText(io.readBytes(a.reuse!))) as RunResult;
+      if ((kept.settings.services as { composer?: unknown } | undefined)?.composer) throw new Error("這個結果檔的全中文版是一次寫好的，--reread 只通讀分步流程的原話版。要補人名的話，改用 --reuse 加 --rejudge 重寫一次（不用再付轉錄費）。");
       const pairs = variantPairs(basePreset(a.preset).variants);
       const est = readCostFor(kept.episode.lines.length);
       say(`通讀 ${kept.episode.lines.length} 句，預估約 ${usdText(est)}${a.translate ? "，加上改過的句子重新翻譯" : ""}；花費上限：${budgetText(a.budget)}`);
@@ -792,7 +816,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     // --rejudge 沿用結果檔裡的第三家和重聽；結果檔裡沒有的那一家還是要跑、要算錢
     const hasHeard = (s: "third" | "fourth") => !!reused && a.rejudge && reused.lines.some((l) => l.candidates.some((c) => c.source === s));
     const est = estimateRun({ duration, ranges, reuse: { main: !!reused, second: !!reused?.second, third: hasHeard("third"), heard: hasHeard("fourth") } }, deps);
-    if (a.translate) est.parts.push({ stage: a.translate === "zh" ? "translate-zh" : "translate-ms", label: `${a.translate === "zh" ? "全中文版" : "中文行和馬來文行"} ${DEFAULT_TRANSLATE_MODEL}`, usd: lockedTranslateCost(est.minutes, a.translate, DEFAULT_TRANSLATE_MODEL) });
+    if (translate) est.parts.push({ stage: translate === "zh" ? "translate-zh" : "translate-ms", label: `${translate === "zh" ? "全中文版" : "中文行和馬來文行"} ${DEFAULT_TRANSLATE_MODEL}`, usd: lockedTranslateCost(est.minutes, translate, DEFAULT_TRANSLATE_MODEL) });
     est.total = est.parts.reduce((s, p) => s + (p.usd ?? 0), 0);
     const estTotal = est.total + (scriptEst ?? 0);
     for (const l of estimateLines(est, before)) say(l);
@@ -893,10 +917,10 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       },
     });
     let result = io.createdAt ? { ...run.result, createdAt: io.createdAt } : run.result;
-    if (a.translate && run.main && !run.stopped) {
+    if (translate && run.main && !run.stopped) {
       const spent = (result.settings as { costUsd?: number }).costUsd ?? 0;
-      const usd = keepCost(result.episode.lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset) ?? 0;
-      if (spent + usd > a.budget) say(`全中文版估計要 ${usdText(usd)}，加上已經花的會超過上限，先不做。可以之後用 --reuse ${a.out ?? "結果檔"} --keep --translate ${a.translate} 補。`);
+      const usd = keepCost(result.episode.lines, translate, inputs.glossary, ctx.scoreNames, a.preset, composing) ?? 0;
+      if (spent + usd > a.budget) say(`全中文版估計要 ${usdText(usd)}，加上已經花的會超過上限，先不做。可以之後用 --reuse ${a.out ?? "結果檔"} --keep --translate ${translate} 補。`);
       else result = await translateRun(result, translateOpts(spent));
     }
     const out = a.out ?? `${basename(a.input).replace(/\.[^.]+$/, "")}.run.json`;

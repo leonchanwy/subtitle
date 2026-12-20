@@ -60,6 +60,26 @@ export function editSource(l: LineRecord, text: string, o: { lang?: LineRecord["
   return syncSpokenRow(out, true);
 }
 
+/**
+ * 改中文行（一次寫定稿的流程，校對頁改的是全中文版）。中文行變成人改的；馬來文行標成要更新。
+ * 原話本來就和中文行一樣（整句華語）時跟著改，不一樣（外語句、夾雜外語）時留著聽到的原話。
+ */
+export function editZh(l: LineRecord, text: string, o: { lang?: LineRecord["lang"] } = {}): LineRecord {
+  const now = l.zh?.text ?? l.source;
+  const lang = o.lang ?? l.lang;
+  if (text === now && lang === l.lang) return l;
+  return {
+    ...l,
+    ...(l.source === now ? { source: text } : {}),
+    lang,
+    before: l.before ?? now,
+    zh: { text },
+    ...(l.ms ? { ms: { ...l.ms, stale: true } } : {}),
+    decision: { by: "human", confidence: "high" },
+    status: "reviewed",
+  };
+}
+
 /** 一批句子裡有哪些翻譯要更新（id 和哪一行） */
 export function staleRows(lines: LineRecord[]): { id: string; row: "zh" | "ms" }[] {
   return lines.flatMap((l) => [...(l.zh?.stale ? [{ id: l.id, row: "zh" as const }] : []), ...(l.ms?.stale ? [{ id: l.id, row: "ms" as const }] : [])]);

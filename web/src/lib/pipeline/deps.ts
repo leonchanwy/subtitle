@@ -2,11 +2,12 @@
 // 命令列版（src/cli/runCli.ts）用這個檔案；流程本身一律走網站的 runPipeline（run.ts），這裡只負責「接線」：
 // 用 run.ts 的 providerTranscriber、gptThird、claudeJudge 包好各家，缺 key 時照網站的規則退回並寫一行說明。
 // 這個檔案不碰瀏覽器也不碰 Node 專屬的東西，網站和命令列都能載入。key 只交給各家服務，不會寫進結果檔。
-import { THIRD_SHARE, judgeCost, judgeCostFor, listenCost, sttCost } from "../cost";
+import { LINES_PER_MINUTE, THIRD_SHARE, judgeCost, judgeCostFor, listenCost, sttCost } from "../cost";
 import { setClientOverridesForTests } from "../llm";
 import { type TimeRange, rangesSeconds } from "../ranges";
 import { type ProviderId, getProvider } from "../transcribe";
 import type { RelistenProvider } from "../relisten";
+import { COMPOSE_PLANS, type ComposePlan, type PipelineComposer, createComposer } from "./compose";
 import { JUDGE_MODEL } from "./judge";
 import { type PipelineListener, audioListener, listenerFor } from "./listen";
 import { type PipelineDeps, type PipelineJudge, type PipelineThird, type PipelineTranscriber, claudeJudge, gptThird, providerTranscriber } from "./run";
@@ -18,7 +19,34 @@ export type KeySet = Partial<Record<"elevenlabs" | "google" | "openai" | "anthro
 /** 主稿可以選的服務（命令列只開放這兩家） */
 export type MainChoice = "elevenlabs" | "gemini";
 
+/**
+ * 怎麼定案：best 最準、saver 最省（都是一次寫定稿，見 compose.ts）；
+ * steps 是分步的舊流程（重聽 → Claude 判斷 → 通讀），只寫原話版，全中文版要另外翻。
+ */
+export type FlowPlan = ComposePlan | "steps";
+
+const PLAN_KEY: Record<ComposePlan, "openai" | "google"> = { best: "openai", saver: "google" };
+
+/**
+ * 這次用哪個方案。一次寫定稿的規則是照 CCY 長影片的定稿寫的，其他斷句風格維持分步的流程。
+ * want 沒有對應的 key 時換有 key 的那個方案，兩把都沒有就退回分步；note 是換掉時的說明。
+ */
+export function pickPlan(keys: { openai?: string; google?: string }, o: { ccyLong: boolean; want?: FlowPlan | null }): { plan: FlowPlan; note?: string } {
+  if (o.want === "steps") return { plan: "steps" };
+  if (!o.ccyLong) return { plan: "steps", ...(o.want ? { note: "一次寫定稿只有 CCY 長影片可以用，這次用分步的流程。" } : {}) };
+  const want = o.want ?? "best";
+  if (keys[PLAN_KEY[want]]) return { plan: want };
+  const other: ComposePlan = want === "best" ? "saver" : "best";
+  const lack = `還沒有 ${KEY_LABEL[PLAN_KEY[want]]} 的 key`;
+  if (keys[PLAN_KEY[other]]) return { plan: other, note: `${lack}，這次改用「${PLAN_LABEL[other]}」（${COMPOSE_PLANS[other].label}）。` };
+  return { plan: "steps", note: `${lack}，也沒有 ${KEY_LABEL[PLAN_KEY[other]]} 的，這次用分步的流程。` };
+}
+
+export const PLAN_LABEL: Record<FlowPlan, string> = { best: "最準", saver: "最省", steps: "分步" };
+
 export type DepsChoice = {
+  /** 定案的方案；沒給就是 steps。saver 只用主稿，不請對照和第三家 */
+  plan?: FlowPlan;
   /** 主稿：預設 elevenlabs */
   main?: MainChoice;
   /** 關掉對照、第三家、判斷 */
@@ -53,6 +81,7 @@ export type RunDeps = PipelineDeps & {
   third: PipelineThird | null;
   listener: PipelineListener | null;
   judge: PipelineJudge | null;
+  composer: PipelineComposer | null;
   notes: string[];
 };
 
@@ -93,9 +122,12 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
   const mainKey = keys[KEY_OF[mainId]];
   if (!mainKey) throw new MissingKeyError(`沒有 ${KEY_LABEL[KEY_OF[mainId]]} 的 key，主稿沒辦法跑。`);
   const notes: string[] = [];
+  const plan = c.plan ?? "steps";
+  const composing = plan !== "steps";
+  const single = plan === "saver";
 
   let second: PipelineTranscriber | null = null;
-  if (!c.noSecond) {
+  if (!c.noSecond && !single) {
     const order = (["gemini", "elevenlabs"] as const).filter((id) => id !== mainId);
     const pick = order.find((id) => !!keys[KEY_OF[id]]);
     if (pick) second = transcriber(pick, keys[KEY_OF[pick]]!, c);
@@ -103,7 +135,7 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
   }
 
   let third: PipelineThird | null = null;
-  if (!c.noThird) {
+  if (!c.noThird && !single) {
     if (keys.openai) third = gptThird(keys.openai, { fetchImpl: c.fetch, sleep: c.sleep, coverage: c.thirdDiverge ? "diverge" : "all" });
     else
       notes.push(
@@ -115,7 +147,7 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
 
   let listener: PipelineListener | null = null;
   const listenBy = listenerFor(keys, c.listener);
-  if (!c.noListen && listenBy) {
+  if (!c.noListen && !composing && listenBy) {
     const inner = audioListener(listenBy, keys[listenBy === "openai" ? "openai" : "google"]!, { thinkingLevel: c.listenThinking, sleep: c.sleep });
     listener = {
       ...inner,
@@ -132,7 +164,7 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
   }
 
   let judge: PipelineJudge | null = null;
-  if (!c.noJudge) {
+  if (!c.noJudge && !composing) {
     const k = keys.anthropic;
     if (k) {
       const inner = claudeJudge(k, { effort: c.judgeEffort });
@@ -151,7 +183,27 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
     } else notes.push("還沒有 Claude 的 key，這次不判斷：用主稿定案，各家不一致的句子標成要確認。");
   }
 
-  return { main: transcriber(mainId, mainKey, c), second, third, listener, judge, notes };
+  let composer: PipelineComposer | null = null;
+  if (composing) {
+    const id = PLAN_KEY[plan];
+    const k = keys[id];
+    if (!k) throw new MissingKeyError(`沒有 ${KEY_LABEL[id]} 的 key，「${PLAN_LABEL[plan]}」的方案沒辦法跑。`);
+    const inner = createComposer(plan, k, { effort: c.listenThinking, sleep: c.sleep });
+    composer = {
+      ...inner,
+      run: async (lines, o) => {
+        // 和重聽、判斷一樣：給了自己的 fetch（測試）時暫時換掉，跑完換回來
+        if (c.fetch) setClientOverridesForTests({ fetch: c.fetch });
+        try {
+          return await inner.run(lines, o);
+        } finally {
+          if (c.fetch) setClientOverridesForTests({});
+        }
+      },
+    };
+  }
+
+  return { main: transcriber(mainId, mainKey, c), second, third, listener, judge, composer, notes };
 }
 
 // ---------- 費用估算 ----------
@@ -172,7 +224,7 @@ export type RunEstimate = {
  */
 export function estimateRun(
   input: { duration: number; ranges: TimeRange[] | null; /** 重用已經有的結果：那一步不算錢；third 是第三家，heard 是重聽 */ reuse?: { main?: boolean; second?: boolean; third?: boolean; heard?: boolean } },
-  deps: Pick<RunDeps, "main" | "second" | "third" | "judge"> & { listener?: PipelineListener | null },
+  deps: Pick<RunDeps, "main" | "second" | "third" | "judge"> & { listener?: PipelineListener | null; composer?: PipelineComposer | null },
 ): RunEstimate {
   const seconds = input.ranges?.length ? Math.min(input.duration, rangesSeconds(input.ranges)) : input.duration;
   const minutes = seconds / 60;
@@ -188,6 +240,7 @@ export function estimateRun(
     });
   if (deps.listener) parts.push({ stage: "relisten", label: `重聽 ${t(deps.listener)}`, usd: input.reuse?.heard ? 0 : listenCost(minutes, deps.listener.model) });
   if (deps.judge) parts.push({ stage: "judge", label: `判斷 ${deps.judge.model}`, usd: judgeCost(minutes, { second: !!deps.second, third: !!deps.third, thirdAll: all, listener: !!deps.listener }) });
+  if (deps.composer) parts.push({ stage: "judge", label: `邊聽邊寫 ${t(deps.composer)}`, usd: deps.composer.estimate(Math.round(minutes * LINES_PER_MINUTE), minutes) });
   return { minutes, parts, total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), unknown: parts.filter((p) => p.usd == null).map((p) => p.label) };
 
   function t(x: { provider: string; model: string; label?: string }) {

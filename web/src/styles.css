@@ -1483,6 +1483,7 @@ table.cues th:nth-child(3) {
   background: var(--panel);
   overflow: hidden;
   min-width: 0;
+  container: cue-panel / inline-size;
 }
 .cue-panel-head {
   display: flex;
@@ -2183,6 +2184,26 @@ kbd {
   font-variant-numeric: tabular-nums;
   opacity: 0.8;
 }
+/* 清單太窄（影片和清單並排時）：時間和按鈕放上面一排，字幕自己一排，才看得到整句 */
+@container cue-panel (max-width: 480px) {
+  .cue-row {
+    grid-template-columns: 1fr auto;
+    grid-template-areas: "meta actions" "text text";
+    row-gap: 2px;
+  }
+  .cue-meta {
+    grid-area: meta;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .cue-actions {
+    grid-area: actions;
+  }
+  .cue-main {
+    grid-area: text;
+  }
+}
 .queue-done {
   margin: 0;
   padding: 22px 14px;
@@ -2401,6 +2422,10 @@ p.cost-line {
 .srt-output .actions {
   flex-wrap: wrap;
   margin: 0;
+}
+.srt-output .btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* 交片前檢查 */

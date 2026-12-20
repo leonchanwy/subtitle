@@ -9,7 +9,7 @@ import { setClientOverridesForTests } from "../lib/llm";
 import { clearWork, keepFile, loadWork, workSaved } from "../lib/work";
 import { validateRunResult } from "../lib/pipeline/runResult";
 import type { RunResult } from "../lib/pipeline/types";
-import { listenReply } from "./helpers/fakeServices";
+import { composeReply, listenReply } from "./helpers/fakeServices";
 
 // jsdom 沒有 Web Audio：解碼改成直接給 12 秒的靜音
 vi.mock("../lib/audio", async (importOriginal) => {
@@ -40,6 +40,7 @@ beforeEach(() => {
   localStorage.removeItem("atsub.preset");
   localStorage.removeItem("atsub.transcribeProvider");
   localStorage.removeItem("atsub.thirdListen");
+  localStorage.removeItem("atsub.plan");
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -94,11 +95,13 @@ function gemini(parts: [string, number, number][]) {
   });
 }
 
-type Calls = { eleven: FormData[]; gemini: number; openai: FormData[]; listen: unknown[]; judge: { system: string; user: string }[] };
+type Calls = { eleven: FormData[]; gemini: number; openai: FormData[]; listen: unknown[]; compose: string[]; judge: { system: string; user: string }[] };
 
 /** 攔截三家轉錄和 Claude：第二句主稿寫馬來文、對照寫諧音中文（分歧），第三家和重聽都聽到馬來文，Opus 選 C */
 function mockApis(): Calls {
-  const calls: Calls = { eleven: [], gemini: 0, openai: [], listen: [], judge: [] };
+  const calls: Calls = { eleven: [], gemini: 0, openai: [], listen: [], compose: [], judge: [] };
+  // 一次寫定稿：第二句講馬來文，寫成中文意思、沒把握；其他照主稿
+  const write = (n: number, heard: string) => (n === 2 ? "?你要吃什麼？" : heard.replace(/^.*?A(?:B|C)*\s?/, "").split(" ┃ ")[0]);
   const elWords = eleven([
     ["大家好我是Amira", 0, 1.5, "speaker_0"],
     ["kau nak makan apa", 2.5, 4, "speaker_1"],
@@ -117,11 +120,21 @@ function mockApis(): Calls {
       return json({ text: "", words: elWords });
     }
     if (url.includes("googleapis")) {
+      const written = typeof init?.body === "string" ? composeReply(JSON.parse(init.body), write) : null;
+      if (written) {
+        calls.compose.push(url);
+        return json(written);
+      }
       calls.gemini++;
       return json({ outputs: [{ type: "transcription", content: gWords }] });
     }
     if (url.endsWith("api.openai.com/v1/responses")) {
       const body = JSON.parse(String(init!.body));
+      const written = composeReply(body, write);
+      if (written) {
+        calls.compose.push(url);
+        return json(written);
+      }
       calls.listen.push(body);
       return json(listenReply(body, (n) => (n === 2 ? { text: "kau nak makan apa", lang: "ms" } : null)));
     }
@@ -134,8 +147,8 @@ function mockApis(): Calls {
   setClientOverridesForTests({
     baseURL: "https://fake.test",
     fetch: async (input, init) => {
-      // 重聽（OpenAI）也走這個注入的 fetch，轉給上面的假服務
-      if (String(input instanceof Request ? input.url : input).includes("api.openai.com")) return globalThis.fetch(input, init);
+      // 重聽、一次寫定稿（OpenAI、Gemini）也走這個注入的 fetch，轉給上面的假服務
+      if (/api\.openai\.com|googleapis/.test(String(input instanceof Request ? input.url : input))) return globalThis.fetch(input, init);
       const body = JSON.parse(String(init?.body ?? "{}"));
       calls.judge.push({ system: (body.system ?? []).map((b: { text: string }) => b.text).join("\n"), user: String(body.messages?.[0]?.content ?? "") });
       const ids: string[] = body.output_config.format.schema.properties.lines.items.properties.id.enum;
@@ -177,7 +190,9 @@ async function lastBlobText(): Promise<string> {
   return blobs[blobs.length - 1].text();
 }
 
-describe("影音轉字幕：新流程（Claude 模式）", () => {
+describe("影音轉字幕：分步的流程（Claude 模式）", () => {
+  beforeEach(() => localStorage.setItem("atsub.plan", "steps"));
+
   it("只跑一段：按一次就跑完主稿、對照、第三家和 Opus，到校對；下載的測試結果檔內容完整、不含任何 key", async () => {
     const calls = mockApis();
     await toStep3({ ranges: "0:01–0:08" });
@@ -313,5 +328,67 @@ describe("影音轉字幕：新流程（Claude 模式）", () => {
     expect(data.episode.lines[1].ms?.text).toBe("kau nak makan apa");
     expect(data.langs).toEqual(["zh", "ms", "zh"]);
     expect(data.content).toContain("kau nak makan apa");
+  }, 30000);
+});
+
+describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
+  const card = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"].mode-card')).find((b) => b.querySelector(".mode-label")!.textContent!.startsWith(label))!;
+  const roles = () => container.querySelector('[aria-label="這次的分工"]')!.textContent!;
+
+  it("最準：不呼叫 Claude 也不重聽；校對和下載都是全中文版，原話版另外下載；改字改的是中文行", async () => {
+    const calls = mockApis();
+    await toStep3();
+    expect(card("最準").getAttribute("aria-checked")).toBe("true");
+    expect(roles()).toContain("GPT-6.3 Astra（聽著聲音、看各家的寫法，直接寫出全中文版");
+    expect(roles()).not.toContain("重聽");
+    await clickText("開始轉字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect(calls.compose).toEqual(["https://api.openai.com/v1/responses"]);
+    expect([calls.eleven.length, calls.gemini, calls.openai.length, calls.listen.length, calls.judge.length]).toEqual([1, 1, 1, 0, 0]);
+    // 一打開只列沒把握的那一句，顯示的是中文意思；這句講馬來文，但檢查時當中文看
+    expect(container.textContent).toContain("AI 已經處理好 3 句，剩 1 句沒把握");
+    expect(container.textContent).not.toContain("馬來文標點");
+    expect(cueTexts()).toEqual(["你要吃什麼？"]);
+    const box = container.querySelector<HTMLInputElement>(".cue-text")!;
+    await act(async () => box.focus());
+    await setValue(box, "你想吃什麼？");
+    await wait(() => loadWork()?.episode?.lines[1].zh?.text === "你想吃什麼？", 3000);
+    expect(loadWork()!.episode!.lines[1].source).toBe("kau nak makan apa");
+
+    await clickText("下一步：下載");
+    await wait(() => container.textContent!.includes("下載字幕"));
+    await clickText("下載全中文 SRT");
+    const zh = await lastBlobText();
+    expect(zh).toContain("你想吃什麼？");
+    expect(zh).not.toMatch(/待翻譯|makan/);
+    await clickText("下載原話 SRT");
+    expect(await lastBlobText()).toContain("kau nak makan apa");
+  }, 30000);
+
+  it("最省：只用主稿和 Gemini，不問對照和第三家；選擇記在瀏覽器", async () => {
+    const calls = mockApis();
+    await toStep3();
+    await act(async () => card("最省").click());
+    expect(localStorage.getItem("atsub.plan")).toBe("saver");
+    expect(container.querySelector('[aria-label="第二家轉錄服務"]')).toBeNull();
+    expect(container.querySelector('input[aria-label="再請 GPT Transcribe 聽一次"]')).toBeNull();
+    expect(roles()).toContain("Gemini Helium（聽著聲音、看主稿的寫法");
+    await clickText("開始轉字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect(calls.compose).toHaveLength(1);
+    expect(calls.compose[0]).toContain("gemini-helium:generateContent");
+    expect([calls.eleven.length, calls.gemini, calls.openai.length, calls.judge.length]).toEqual([1, 0, 0, 0]);
+  }, 30000);
+
+  it("缺 OpenAI key：改用最省並說明；連 Gemini 也沒有就用分步；其他影片風格沒有這兩張卡", async () => {
+    mockApis();
+    await toStep3();
+    await act(async () => setKey("openai", ""));
+    expect(card("最省").getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("沒有 OpenAI 的 key");
+    await act(async () => setKey("google", ""));
+    expect(card("Claude Opus").getAttribute("aria-checked")).toBe("true");
+    await act(async () => card("依停頓").click());
+    expect(card("依停頓").getAttribute("aria-checked")).toBe("true");
   }, 30000);
 });

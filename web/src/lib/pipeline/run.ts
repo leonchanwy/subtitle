@@ -20,6 +20,7 @@ import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, t
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
 import { judgeCostFor, readCostFor, sttCost } from "../cost";
 import { readThrough } from "./readthrough";
+import type { PipelineComposer } from "./compose";
 import { TARGET_SAMPLE_RATE } from "../audio";
 
 // ---------- 注入的服務 ----------
@@ -67,6 +68,8 @@ export type PipelineDeps = {
   listener?: PipelineListener | null;
   /** Opus 判斷；沒有就全部用主稿，要判斷的句子標成要確認 */
   judge?: PipelineJudge | null;
+  /** 一次寫定稿（compose.ts）：邊聽聲音邊看各家轉錄，直接寫出全中文版。有給就取代重聽和 Opus 判斷 */
+  composer?: PipelineComposer | null;
   /** 簡體轉繁體（瀏覽器用 checks.ts 的 loadToTraditional，Node 可以用 normalize.ts 的 simpleToTraditional） */
   toTraditional?: (s: string) => string;
   /** 轉錄結果專用的簡轉繁（看整句上下文，zhConvert.ts 的 loadTranscriptTraditional）；沒給就用 toTraditional */
@@ -261,6 +264,7 @@ export function decideWithoutJudge(lines: LineRecord[], normalize: NormalizeOpti
  *    切出聲音送出，結果放回句子（attachClip），標出只出現在提示裡的詞（markHintOnly），再算一次旗標。沒有第三家就跳過。
  * 4. Opus 判斷（只送要判斷的句子）；失敗記一行警告，全部用主稿、要判斷的句子標成要確認。
  * 5. 收尾（finishLines）。
+ * 有給 composer 時，3 之後直接一次寫定稿（compose.ts），不重聽、不判斷：全中文版寫進每句的 zh，沒把握的句子標成要確認。
  * 每一步跑完記下階段雜湊（stages.ts）和用量；預算上限：下一步估計會超過就停，後面花錢的步驟都不跑，回傳已完成的部分。
  */
 export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts: PipelineOptions = {}): Promise<PipelineRun> {
@@ -303,7 +307,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
     ...(deps.listener ? { listener: { provider: deps.listener.provider, model: deps.listener.model } } : {}),
     terms: input.terms,
     scriptSummary: input.scriptSummary ?? "",
-    judge: deps.judge ? { model: deps.judge.model, background, ...(input.style?.length ? { style: input.style } : {}) } : null,
+    judge: deps.composer ? { composer: deps.composer.model, sources: deps.composer.sources, background } : deps.judge ? { model: deps.judge.model, background, ...(input.style?.length ? { style: input.style } : {}) } : null,
   });
   let hashes: Record<StageName, string> | null = null;
   let episode: Episode = { v: 1, ranges, lines: [], terms: input.terms, ...(input.scriptSummary?.trim() ? { scriptSummary: input.scriptSummary.trim() } : {}) };
@@ -442,7 +446,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   }
 
   // ---------- 重聽：看過各家寫法再聽一次 ----------
-  if (deps.listener && !stopped && !listened) {
+  if (deps.listener && !deps.composer && !stopped && !listened) {
     check();
     const listener = deps.listener;
     const ids = lines.filter((l) => needsJudge(l, { normalize: norm })).map((l) => l.id);
@@ -472,8 +476,40 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
     }
   }
 
+  // ---------- 一次寫定稿：取代重聽和判斷 ----------
+  if (deps.composer && !stopped) {
+    check();
+    const c = deps.composer;
+    const est = c.estimate(lines.length, minutes);
+    if (!fits(est)) stop("judge", `${c.label} 寫 ${lines.length} 句字幕`, est);
+    else {
+      const label = `${c.label} 聽著聲音寫字幕（${lines.length} 句）…`;
+      progress("judge", label, 0);
+      const out = await c.run(lines, {
+        pcm: input.pcm,
+        sampleRate: rate,
+        terms: input.terms,
+        scriptSummary: input.scriptSummary,
+        background,
+        // 中文行一律轉繁體，和全中文版翻譯一樣
+        toTraditional: deps.toTraditional,
+        variants: input.variants,
+        signal,
+        onProgress: (d, t) => progress("judge", label, t ? d / t : 1),
+      });
+      lines = out.lines;
+      usage.push({ provider: c.provider, model: c.model, stage: "judge", inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, costUsd: out.usage.costUsd });
+      const lost = out.failures.reduce((s, f) => s + f.ids.length, 0);
+      if (lost) warnings.push(`有 ${lost} 句沒有寫成，先用主稿的寫法並標成要確認：${out.failures.find((f) => f.ids.length)!.message}`);
+      for (const f of out.failures) if (!f.ids.length) warnings.push(f.message);
+      if (out.missing.length) warnings.push(`有 ${out.missing.length} 句 ${c.label} 漏寫，先用主稿的寫法並標成要確認。`);
+      // 一句都沒寫成就不算做過這一步
+      if (lost < lines.length) done("judge");
+    }
+  }
+
   // ---------- 4. Opus 判斷 ----------
-  if (deps.judge && !stopped) {
+  if (deps.judge && !deps.composer && !stopped) {
     check();
     const asked = lines.filter((l) => needsJudge(l, { normalize: norm })).length;
     const perLine = 1 + (secondRaw ? 1 : 0) + (thirdClips.length ? (deps.third?.coverage === "all" ? 1 : 0.4) : 0) + (listened ? 1 : 0);
@@ -527,8 +563,9 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
           main: { provider: deps.main.provider, model: deps.main.model },
           second: secondUsed ? { provider: secondUsed.provider, model: secondUsed.model } : null,
           third: deps.third ? { provider: deps.third.provider, model: deps.third.model } : null,
-          ...(deps.listener ? { listener: { provider: deps.listener.provider, model: deps.listener.model } } : {}),
-          judge: deps.judge ? { model: deps.judge.model } : null,
+          ...(deps.listener && !deps.composer ? { listener: { provider: deps.listener.provider, model: deps.listener.model } } : {}),
+          judge: deps.judge && !deps.composer ? { model: deps.judge.model } : null,
+          ...(deps.composer ? { composer: { provider: deps.composer.provider, model: deps.composer.model } } : {}),
         },
         segment,
         limits: limits(),

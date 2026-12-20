@@ -65,7 +65,7 @@ describe("每個選項的費用", () => {
     expect(five).toBeLessThan(zhms / 3);
   });
   it("查不到官方價的模型回傳 null", () => {
-    expect(translateCost("gemini-helium", { lines: 10, chars: 60 })).toBeNull();
+    expect(translateCost("gemini-4-argon", { lines: 10, chars: 60 })).toBeNull();
     expect(correctCost("some-new-model", { lines: 10, chars: 60 }, 500)).toBeNull();
   });
   it("錯字修正每條都送一次規則，條數越多越貴", () => {
