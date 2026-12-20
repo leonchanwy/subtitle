@@ -31,14 +31,17 @@ describe("CCY 標點規則", () => {
     expect(cleanText("我們一起搭MRT過去", "ccy")).toBe("我們一起搭 MRT 過去");
     expect(cleanText("Amy你最喜歡哪一家?", "ccy")).toBe("Amy 你最喜歡哪一家？");
     expect(cleanText("RM5到RM8", "ccy")).toBe("RM5 到 RM8");
-    expect(cleanText("4-5年級吧", "ccy")).toBe("4-5年級吧");
+    expect(cleanText("4-5年級吧", "ccy")).toBe("4-5 年級吧");
+    expect(cleanText("RM 5到RM 8", "ccy")).toBe("RM5 到 RM8");
   });
   it("一般長影片保留標點", () => {
     expect(cleanText("對，而且好貴。", "keep")).toBe("對，而且好貴。");
   });
-  it("字數：標點和空格不算，英文約 2.6 個字母算 1 個字", () => {
+  it("字數：標點和空格不算，中文字幕裡一個英文單字或一組數字算 1 個字", () => {
     expect(displayLength("對 而且好貴？")).toBe(5);
-    expect(displayLength("搭 MRT 過去")).toBe(5);
+    expect(displayLength("搭 MRT 過去")).toBe(4);
+    expect(displayLength("RM5 到 RM8")).toBe(3);
+    expect(displayLength("Saya suka makan")).toBe(5);
   });
 });
 
@@ -80,10 +83,11 @@ describe("時間規則", () => {
       ],
       { ...ccy },
     );
+    // CCY 每句最短 0.8 秒
     expect(out.map((c) => [c.start, c.end])).toEqual([
       [0, 1.4],
-      [1.4, 2],
-      [3, 3.5],
+      [1.4, 2.2],
+      [3, 3.8],
     ]);
   });
   it("合併和拆開", () => {
@@ -99,8 +103,8 @@ describe("AI 斷句提示詞", () => {
   it("CCY 用自己的規則和範例，字數跟著設定", () => {
     const p = presetAiPrompt(getPreset("ccy-long"), 11, "保留語氣詞。");
     expect(p).toContain("最多 11 個字");
-    expect(p).toContain("問句在句尾加全形問號");
-    expect(p).toContain("Amy 你最喜歡哪一家？");
+    expect(p).toContain("問句一律用全形？");
+    expect(p).toContain("你最喜歡哪一站？");
     expect(p).toMatch(/\d+\. 請以 JSON 格式輸出，將每行字幕放入 lines 陣列中。/);
     expect(p).toContain("額外指令: 保留語氣詞。");
   });

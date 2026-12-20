@@ -1,5 +1,5 @@
 // 字幕斷句風格（preset）和依停頓、語意切句的規則斷句。
-// CCY 長影片的數字是從 CCY 定稿字幕（18 分鐘訪談，743 句）歸納出來的。
+// CCY 長影片照 Leon 的「長影片字幕標準」（2026-12-20，整理自《種族奇事》國慶特輯 1,233 句）。
 import type { Cue, Word } from "./transcribe";
 import { isMostlyCjk } from "./transcribe";
 
@@ -28,42 +28,67 @@ export type Preset = {
   aiExample: { input: string; output: string[] };
   aiStyle: "youtube" | "tiktok";
   rules: string[];
+  /** 雙語字幕的馬來文規則（CCY 長影片） */
+  malay?: MalayRules;
+  /** 用字表：一行一組「錯的寫法=對的寫法」，例如 什麽=什麼 */
+  variants?: string;
+  /** 只有這些語助詞的短句會在交片前檢查裡列出來（沒有反應作用就刪掉） */
+  fillers?: string[];
 };
+
+export type MalayRules = {
+  /** 最多幾個字元（含空格） */
+  maxChars: number;
+  /** 每秒字元數：目標和上限 */
+  cpsTarget: number;
+  cpsMax: number;
+  /** 給翻譯模型的馬來文規則，一行一條 */
+  rules: string[];
+};
+
+export const CCY_MALAY_RULES: string[] = [
+  "寫意思，不逐字翻譯；用馬來西亞人平常講話的自然說法。",
+  "每句開頭大寫，句尾不加句號，也不留空格。",
+  "中文是問句，馬來文也用半形問號 ?，兩行要一致。",
+  "引用別人的話用 “ ”，例如 “Tak apa”。",
+  "對一個人說用 awak，對一群人說用 kamu semua。",
+  "統一用 saja，不用 sahaja 或 saje。",
+  "金額寫 RM8（RM 和數字之間不加空格），範圍寫 RM5 hingga RM8；時間「四點」寫 pukul empat。",
+  "太長時依序縮短：先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法。",
+];
 
 export const PRESETS: Preset[] = [
   {
     id: "ccy-long",
     kind: "long",
     label: "CCY 長影片",
-    desc: "訪談、節目正片：短句、逗號換空格、問句留「？」",
-    maxChars: 13,
-    idealChars: 6,
+    desc: "中文在上、馬來文在下；中文最多 14 字、停頓用空格、問句用全形？",
+    maxChars: 14,
+    idealChars: 7,
     maxDuration: 3.5,
-    minDuration: 0.3,
+    minDuration: 0.8,
     hardGap: 0.6,
     fillGap: 0.6,
     punct: "ccy",
     aiStyle: "youtube",
     aiRules: [
-      "每行只有一行字，通常 4 到 11 個中文字，最多 13 個字（英文詞算短一點）。",
-      "照說話的停頓和意思斷開，一個意思一行；長句拆成幾行，不要硬塞。",
-      "「對」「嗯」「哦」這類回應詞，後面接的話很短就放同一行，用空格隔開；後面的話很長就自己一行。",
-      "連接詞（然後、所以、因為、可是、但是、就是）通常放在新一行的開頭。",
-      "語氣詞（了、嗎、吧、啊、嘛、啦、哦）留在上一行的結尾。",
-      "句中的逗號換成空格，不要句號和驚嘆號；問句在句尾加全形問號「？」。",
-      "英文詞（人名、LRT、OK）前後和中文之間空一格。",
+      "每句一行，中文 5 到 10 字為主，最多 14 個字；一個英文單字或一組數字算一個字。",
+      "跟著說話的停頓切，一句只講一個意思；不要把一個詞、人名或金額拆開。",
+      "換人說話就換一句，不把兩個人的話放在同一句。",
+      "照說話的方式寫，保留口語和語助詞，例如「啦、耶、叻、咩、咯」。",
+      "停頓用一個半形空格，例如「對 而且很熱」；問句一律用全形？，陳述句不加標點。",
+      "中文和英文、數字之間加一個空格，例如「搭 LRT 可以嗎？」；金額寫 RM8，RM 和數字之間不加空格，範圍寫「RM5 到 RM8」。",
+      "用繁體字，寫「什麼」「那麼」「禮券」，不寫「什麽」「那麽」「禮劵」。",
+      "只有「嗯、哦、對」的句子，沒有反應作用時併到前後句；有反應作用的（例如「蛤？」）保留。",
     ],
     aiExample: {
-      input: "對而且好貴我們台灣人就不在意排隊又怎樣Amy你最喜歡哪一家我們一起搭MRT過去好不好",
-      output: ["對 而且好貴", "我們台灣人就不在意", "排隊又怎樣", "Amy 你最喜歡哪一家？", "我們一起搭 MRT 過去", "好不好？"],
+      input: "對而且好熱我們馬來人就不介意曬黑又怎樣你最喜歡哪一站我們一起搭LRT過去好不好",
+      output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
     },
-    rules: [
-      "每句大多 4–11 字，最多 13 字",
-      "每句通常 1–2 秒，最長 3.5 秒",
-      "逗號換空格，問句留全形？",
-      "英文詞前後空一格",
-      "停頓不到 0.6 秒就一句接一句",
-    ],
+    rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 42 字元、每秒 17（上限 20）"],
+    malay: { maxChars: 42, cpsTarget: 17, cpsMax: 20, rules: CCY_MALAY_RULES },
+    variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼"].join("\n"),
+    fillers: ["嗯", "哦", "對", "喔", "噢"],
   },
   {
     id: "long",
@@ -113,7 +138,9 @@ export function basePreset(id: PresetId): Preset {
 }
 
 /** 使用者可以在網頁上改的斷句規則 */
-export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules">>;
+export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules" | "variants" | "fillers">> & {
+  malay?: Partial<MalayRules>;
+};
 
 const editKey = (id: PresetId) => `atsub.presetEdits.${id}`;
 
@@ -142,17 +169,21 @@ export function getPreset(id: PresetId): Preset {
   const e = loadPresetEdits(id);
   if (!Object.keys(e).length) return base;
   const maxChars = e.maxChars ?? base.maxChars;
+  const malay = base.malay && { ...base.malay, ...e.malay };
+  if (malay) malay.rules = e.malay?.rules?.some((r) => r.trim()) ? e.malay.rules.map((r) => r.trim()).filter(Boolean) : base.malay!.rules;
   const p: Preset = {
     ...base,
     ...e,
+    malay,
     aiRules: e.aiRules?.some((r) => r.trim()) ? e.aiRules.map((r) => r.trim()).filter(Boolean) : base.aiRules,
     idealChars: e.maxChars ? Math.max(3, Math.round(maxChars * (base.idealChars / base.maxChars))) : base.idealChars,
   };
   p.rules = [
     `每句最多 ${p.maxChars} 字`,
-    `每句最長 ${p.maxDuration} 秒`,
-    p.punct === "keep" ? "保留標點" : "逗號換空格，問句留全形？",
+    `每句 ${p.minDuration}–${p.maxDuration} 秒`,
+    p.punct === "keep" ? "保留標點" : "停頓用空格，問句用全形？",
     p.fillGap > 0 ? `停頓不到 ${p.fillGap} 秒就一句接一句` : "句子之間保留停頓",
+    ...(p.malay ? [`馬來文最多 ${p.malay.maxChars} 字元、每秒 ${p.malay.cpsTarget}（上限 ${p.malay.cpsMax}）`] : []),
   ];
   return p;
 }
@@ -199,14 +230,42 @@ export function joinWords(a: string, b: string): string {
 
 /** 字幕長度：中文一字算 1，英文等拼音文字約 2.6 個字母算 1，在中文字幕裡比較接近看起來的寬度 */
 export function displayLength(s: string): number {
-  let n = 0;
-  let latin = 0;
-  for (const ch of s.trim()) {
-    if (/[\s\p{P}]/u.test(ch)) continue;
-    if (/[A-Za-z0-9'’.\-]/.test(ch)) latin++;
-    else n++;
+  const t = s.trim();
+  // 中文字幕：一個英文單字或一組數字算一個字（長影片字幕標準）
+  if (new RegExp(CJK_CLASS, "u").test(t)) {
+    let n = 0;
+    let inWord = false;
+    for (const ch of t) {
+      if (/[A-Za-z0-9'’.\-]/.test(ch)) {
+        if (!inWord) n++;
+        inWord = true;
+        continue;
+      }
+      inWord = false;
+      if (/[\s\p{P}\p{S}]/u.test(ch)) continue;
+      n++;
+    }
+    return n;
   }
-  return n + Math.ceil(latin / 2.6);
+  // 純拼音文字的字幕：約 2.6 個字母算一個中文字的寬度
+  let latin = 0;
+  for (const ch of t) if (!/[\s\p{P}]/u.test(ch)) latin++;
+  return Math.ceil(latin / 2.6);
+}
+
+/** 用字表：「錯=對」一行一組 */
+export function variantPairs(text = ""): [string, string][] {
+  return text
+    .split("\n")
+    .map((l) => l.split("="))
+    .filter((p) => p.length === 2 && p[0].trim() && p[1].trim())
+    .map((p) => [p[0].trim(), p[1].trim()] as [string, string]);
+}
+
+export function applyVariants(text: string, pairs: [string, string][]): string {
+  let t = text;
+  for (const [from, to] of pairs) t = t.split(from).join(to);
+  return t;
 }
 
 /** 依 preset 清理標點 */
@@ -229,7 +288,12 @@ export function cleanText(text: string, mode: PunctMode): string {
     .replace(/^[—–\-]+\s*/, "")
     .replace(/[（）()【】《》]/g, "")
     .replace(new RegExp(`(${CJK_CLASS})([A-Za-z])`, "gu"), "$1 $2")
-    .replace(new RegExp(`([A-Za-z][A-Za-z0-9.]*)(${CJK_CLASS})`, "gu"), "$1 $2");
+    .replace(new RegExp(`([A-Za-z][A-Za-z0-9.]*)(${CJK_CLASS})`, "gu"), "$1 $2")
+    // 金額：RM 和數字之間不加空格
+    .replace(/\bRM\s+(?=\d)/g, "RM")
+    // 數字和中文之間空一格
+    .replace(new RegExp(`(${CJK_CLASS})(\\d)`, "gu"), "$1 $2")
+    .replace(new RegExp(`(\\d)(${CJK_CLASS})`, "gu"), "$1 $2");
   return t.replace(/\s+/g, " ").trim();
 }
 

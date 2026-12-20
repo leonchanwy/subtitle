@@ -229,8 +229,8 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       await toDownload();
       const srt = srtText();
       expect(srt).not.toMatch(/[，。]/);
-      // 「對」後面停了 0.8 秒（超過 0.6 秒），中間留空檔
-      expect(srt.split("\n").slice(0, 3)).toEqual(["1", "00:00:00,000 --> 00:00:00,300", "對"]);
+      // 「對」每句最短 0.8 秒，延長後和下一句只差 0.25 秒（不到 0.6 秒），就接到下一句
+      expect(srt.split("\n").slice(0, 3)).toEqual(["1", "00:00:00,000 --> 00:00:01,050", "對"]);
       expect(srt).toContain("今天我們去吉隆坡吃飯然後回家");
       // 回到校對，改過的字幕還在
       await clickText("回到校對");
@@ -338,7 +338,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       localStorage.removeItem("atsub.preset");
       await uploadAndRun("#/exactsub");
       expect(seen.some((u) => u.endsWith("/v1/messages"))).toBe(true);
-      expect(sent).toContain("問句在句尾加全形問號");
+      expect(sent).toContain("問句一律用全形？");
       expect(sent).toContain("只回傳要改的行");
       expect(sent).not.toContain("另一家語音辨識");
       expect(sent).toContain("1|");

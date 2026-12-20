@@ -1,0 +1,113 @@
+// 交片前檢查：照長影片字幕標準把可以自動檢查的項目列出來；要人來做的列成提醒，不假裝檢查過。
+import { type Preset, displayLength, variantPairs } from "./presets";
+
+export type CheckCue = { start: number; end: number; text: string; lang?: "zh" | "ms"; /** 雙語時下面那行馬來文 */ ms?: string };
+
+export type Issue = { i: number; kind: IssueKind; msg: string };
+export type IssueKind =
+  | "zhLong"
+  | "short"
+  | "overlap"
+  | "simplified"
+  | "variant"
+  | "halfQ"
+  | "space"
+  | "filler"
+  | "money"
+  | "glossary"
+  | "lines"
+  | "msLong"
+  | "msFast"
+  | "msQ"
+  | "msPunct"
+  | "msCase"
+  | "msWord";
+
+export const KIND_LABEL: Record<IssueKind, string> = {
+  zhLong: "中文太長",
+  short: "停留太短",
+  overlap: "時間重疊",
+  simplified: "簡體字",
+  variant: "用字",
+  halfQ: "半形問號",
+  space: "多餘空格",
+  filler: "只有語助詞",
+  money: "金額寫法",
+  glossary: "對照表",
+  lines: "行數",
+  msLong: "馬來文太長",
+  msFast: "馬來文太快",
+  msQ: "問號不一致",
+  msPunct: "馬來文標點",
+  msCase: "句首大寫",
+  msWord: "馬來文用詞",
+};
+
+/** 要人來做的項目：列成提醒 */
+export const MANUAL_CHECKS = ["兩行意思相同，數字、地點和時間一致", "片頭預告和正片的字幕一樣", "馬來文由母語同事看過", "匯入影片後從頭看一遍，時間對得上聲音"];
+
+const isMsText = (c: CheckCue) => c.lang === "ms";
+
+/**
+ * toTraditional：把文字轉成繁體的函式（OpenCC），轉完不一樣就代表有簡體字；沒給就不檢查這項。
+ * pairs：中馬對照表，雙語時檢查馬來文有沒有照表寫。
+ */
+export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, string][]; toTraditional?: (s: string) => string } = {}): Issue[] {
+  const out: Issue[] = [];
+  const add = (i: number, kind: IssueKind, msg: string) => out.push({ i, kind, msg });
+  const variants = variantPairs(p.variants);
+  const fillers = new Set(p.fillers ?? []);
+  const m = p.malay;
+  cues.forEach((c, i) => {
+    const dur = c.end - c.start;
+    const zhLine = isMsText(c) ? null : c.text;
+    const msLine = isMsText(c) ? c.text : c.ms;
+    if (dur < p.minDuration - 0.001) add(i, "short", `只停 ${dur.toFixed(2)} 秒，最短要 ${p.minDuration} 秒`);
+    if (i > 0 && c.start < cues[i - 1].end - 0.001) add(i, "overlap", `和上一句重疊 ${(cues[i - 1].end - c.start).toFixed(2)} 秒`);
+    for (const t of [c.text, c.ms ?? ""]) {
+      if (/\s{2,}/.test(t) || t !== t.trim()) {
+        add(i, "space", "有多餘的空格");
+        break;
+      }
+    }
+    if (c.text.includes("\n") || (c.ms ?? "").includes("\n")) add(i, "lines", "多了一行");
+    if (zhLine != null) {
+      const len = displayLength(zhLine);
+      if (len > p.maxChars) add(i, "zhLong", `${len} 字，最多 ${p.maxChars} 字`);
+      if (/\?/.test(zhLine)) add(i, "halfQ", "中文要用全形？");
+      for (const [from, to] of variants) if (zhLine.includes(from)) add(i, "variant", `「${from}」要寫「${to}」`);
+      if (opts.toTraditional) {
+        const t = opts.toTraditional(zhLine);
+        if (t !== zhLine) add(i, "simplified", `有簡體字，繁體是「${t}」`);
+      }
+      const bare = zhLine.replace(/[\s\p{P}]/gu, "");
+      if (bare && [...bare].every((ch) => fillers.has(ch))) add(i, "filler", "只有語助詞，沒有反應作用就刪掉");
+      if (/RM\s+\d/.test(zhLine)) add(i, "money", "RM 和數字之間不加空格");
+    }
+    if (msLine != null && msLine !== "" && m) {
+      const n = [...msLine].length;
+      if (n > m.maxChars) add(i, "msLong", `馬來文 ${n} 個字元，最多 ${m.maxChars}`);
+      const cps = n / Math.max(0.1, dur);
+      if (cps > m.cpsMax && n > m.cpsMax) add(i, "msFast", `每秒 ${cps.toFixed(0)} 個字元，上限 ${m.cpsMax}（這句 ${dur.toFixed(1)} 秒最多 ${Math.min(m.maxChars, Math.floor(dur * m.cpsMax))} 個）`);
+      if (/[.。]\s*$/.test(msLine)) add(i, "msPunct", "句尾不加句號");
+      if (/？/.test(msLine)) add(i, "msPunct", "馬來文用半形 ?");
+      if (/^[a-z]/.test(msLine.trim())) add(i, "msCase", "句首要大寫");
+      if (/\b(sahaja|saje)\b/i.test(msLine)) add(i, "msWord", "統一用 saja");
+      if (/RM\s+\d/.test(msLine)) add(i, "money", "RM 和數字之間不加空格");
+      if (zhLine != null && c.ms != null) {
+        const zq = /？\s*$/.test(zhLine);
+        const mq = /\?\s*$/.test(msLine);
+        if (zq !== mq) add(i, "msQ", zq ? "中文是問句，馬來文也要加 ?" : "中文不是問句，馬來文不要加 ?");
+        for (const [zh, ms] of opts.pairs ?? []) {
+          if (zh !== ms && zhLine.includes(zh) && !msLine.toLowerCase().includes(ms.toLowerCase())) add(i, "glossary", `「${zh}」的馬來文要寫「${ms}」`);
+        }
+      }
+    }
+  });
+  return out;
+}
+
+/** 一句馬來文最多可以幾個字元：照停留時間的閱讀速度（每秒上限），不超過最多字元數 */
+export function malayBudget(dur: number, m: NonNullable<Preset["malay"]>): { target: number; max: number } {
+  return { target: Math.min(m.maxChars, Math.max(8, Math.round(dur * m.cpsTarget))), max: Math.min(m.maxChars, Math.max(10, Math.floor(dur * m.cpsMax))) };
+}

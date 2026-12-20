@@ -49,9 +49,24 @@ export type TranslateOptions = {
   onStatus?: (statuses: BatchStatus[]) => void;
   signal?: AbortSignal;
   sleep?: (ms: number) => Promise<void>;
+  /** 給這個語言的額外規則（例如 CCY 長影片的馬來文規則） */
+  langRules?: { lang: string; rules: string[] };
+  /** 中文 → 這個語言的對照表 */
+  glossary?: { lang: string; pairs: [string, string][] };
+  /** 每句這個語言最多幾個字元（照停留時間算），id → 字元數 */
+  budgets?: { lang: string; max: Record<string, number> };
 };
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** 額外規則、對照表、字數上限的說明，加在系統提示詞後面 */
+export function extraRules(o: Pick<TranslateOptions, "langRules" | "glossary" | "budgets">): string {
+  const out: string[] = [];
+  if (o.langRules?.rules.length) out.push(`\n${o.langRules.lang}的規則：\n${o.langRules.rules.map((r, i) => `${i + 1}. ${r}`).join("\n")}`);
+  if (o.glossary?.pairs.length) out.push(`\n對照表（原文裡出現左邊的詞，${o.glossary.lang}一律寫右邊）：\n${o.glossary.pairs.map(([a, b]) => `${a} → ${b}`).join("\n")}`);
+  if (o.budgets) out.push(`\n輸入裡有 max 的句子，${o.budgets.lang}不能超過 max 個字元（含空格），這是照字幕停留時間算的閱讀速度上限；寫不下就照上面的規則縮短，寫意思就好。`);
+  return out.join("\n");
+}
 
 export function systemPrompt(lang1: string, lang2: string, prompt1: string, prompt2: string): string {
   return `你是專業字幕翻譯者。將提供的字幕翻譯成${lang1}和${lang2}。
@@ -78,8 +93,8 @@ JSON 結構必須為：
 `;
 }
 
-export function buildUserContent(batch: Subtitle[], context: Subtitle[] | null): string {
-  const inputData = batch.map((s) => ({ id: s.id, text: s.text }));
+export function buildUserContent(batch: Subtitle[], context: Subtitle[] | null, budgets?: Record<string, number>): string {
+  const inputData = batch.map((s) => (budgets?.[s.id] ? { id: s.id, text: s.text, max: budgets[s.id] } : { id: s.id, text: s.text }));
   const parts: string[] = [];
   if (context && context.length) {
     parts.push(`【前情提要 - 僅供參考，不需翻譯】\n${context.map((s) => `[${s.id}] ${s.text}`).join("\n")}\n`);
@@ -215,8 +230,8 @@ export class SubtitleTranslator {
   async translateBatch(batch: Subtitle[], useHistory: boolean, context: Subtitle[] | null): Promise<Translation[]> {
     const o = this.opts;
     const sleep = o.sleep ?? defaultSleep;
-    const system = systemPrompt(o.lang1, o.lang2, o.prompt1, o.prompt2);
-    const raw = buildUserContent(batch, context);
+    const system = systemPrompt(o.lang1, o.lang2, o.prompt1, o.prompt2) + extraRules(o);
+    const raw = buildUserContent(batch, context, o.budgets?.max);
     const withInstruction = raw + INSTRUCTION_SUFFIX;
     let lastError: unknown;
     for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
