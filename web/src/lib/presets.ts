@@ -78,7 +78,12 @@ export type Preset = {
   look?: ShortLook;
   /** 說明數字從哪裡來（顯示在斷句規則面板） */
   source?: string;
+  /** 進到校對時自動把字幕貼齊鏡頭切換；沒設定時短片開、長片關（見 autoCutAlignOf） */
+  autoCutAlign?: boolean;
 };
+
+/** 這個風格要不要自動對齊鏡頭：短片預設開，長片預設關 */
+export const autoCutAlignOf = (p: Pick<Preset, "kind" | "autoCutAlign">): boolean => p.autoCutAlign ?? p.kind === "short";
 
 export type MalayRules = {
   /** 最多幾個字元（含空格） */
@@ -154,7 +159,7 @@ export const PRESETS: Preset[] = [
       output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
     },
     rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 42 字元、每秒 17（上限 20）"],
-    malay: { maxChars: 42, cpsTarget: 17, cpsMax: 20, rules: CCY_MALAY_RULES, register: "formal", contLower: true },
+    malay: { maxChars: 42, cpsTarget: 17, cpsMax: 20, rules: CCY_MALAY_RULES, register: "formal", contLower: false },
     variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼"].join("\n"),
     fillers: ["嗯", "哦", "對", "喔", "噢"],
   },
@@ -253,7 +258,7 @@ export function basePreset(id: PresetId): Preset {
 export const shortStyleOf = (p: Preset): ShortStyleId | null => p.look?.style ?? null;
 
 /** 使用者可以在網頁上改的斷句規則 */
-export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules" | "variants" | "fillers">> & {
+export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules" | "variants" | "fillers" | "autoCutAlign">> & {
   malay?: Partial<MalayRules>;
   /** 短影片的畫面數字（字級、位置、底框） */
   look?: Partial<Omit<ShortLook, "style">>;

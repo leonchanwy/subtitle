@@ -2334,6 +2334,7 @@ button.check-item:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
 .glossary-io {
   display: flex;
   flex-direction: column;
@@ -2526,4 +2527,39 @@ button.check-item:hover {
 }
 .nav-group a .pill {
   margin-left: auto;
+}
+/* 背景分析鏡頭：角落一行小進度 */
+.scan-chip {
+  border: 0;
+  background: none;
+  color: var(--muted, #888);
+  font-size: 12px;
+  padding: 4px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.scan-chip:hover {
+  color: var(--text);
+}
+.scan-status {
+  font-size: 12.5px;
+  margin: 6px 0;
+}
+.scan-status .link-btn {
+  margin: 0 0 0 8px;
+  padding: 0;
+  font-size: 12.5px;
+}
+.auto-cut-msg {
+  font-size: 12.5px;
+  margin: 6px 0 0;
+  color: var(--muted, #888);
+}
+.auto-cut-msg.applied {
+  color: var(--text);
+}
+.auto-cut-msg .link-btn {
+  margin: 0;
+  padding: 0;
+  font-size: 12.5px;
 }

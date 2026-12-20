@@ -163,11 +163,11 @@ describe("CCY 長影片的馬來文規則、用字表、語助詞", () => {
 
   it("馬來文人稱語體預設正式、後半句小寫；可以改成口語，存在規則裡", async () => {
     const { getPreset, basePreset, savePresetEdits, registerOf, MALAY_REGISTERS } = await import("../lib/presets");
-    expect(basePreset("ccy-long").malay).toMatchObject({ register: "formal", contLower: true });
+    expect(basePreset("ccy-long").malay).toMatchObject({ register: "formal", contLower: false });
     expect(MALAY_REGISTERS.map((r) => r.label)).toEqual(["正式：saya／awak／kamu semua", "口語：aku／kau／korang"]);
-    savePresetEdits("ccy-long", { malay: { register: "casual", contLower: false } });
+    savePresetEdits("ccy-long", { malay: { register: "casual", contLower: true } });
     expect(registerOf(getPreset("ccy-long").malay)).toBe("casual");
-    expect(getPreset("ccy-long").malay!.contLower).toBe(false);
+    expect(getPreset("ccy-long").malay!.contLower).toBe(true);
     expect(registerOf(undefined)).toBe("formal");
     savePresetEdits("ccy-long", null);
   });

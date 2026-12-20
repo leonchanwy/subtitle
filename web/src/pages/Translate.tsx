@@ -56,7 +56,7 @@ function standardOptions(subs: Subtitle[], langs: SpokenLang[] | undefined, styl
   const setup: ZhMsSetup = {
     rules: malay.rules,
     register: registerOf(malay),
-    contLower: malay.contLower !== false,
+    contLower: malay.contLower === true,
     pairs: glossaryPairs(glossary),
     misheard: entries.flatMap((e) => e.misheard.map((m) => [m, e.zh] as [string, string])),
     budgets,
@@ -101,7 +101,7 @@ export default function Translate() {
   const useStandard = standard && zhMsPair;
   // 馬來文的人稱語體、後半句小寫：存在 CCY 長影片的規則裡
   const [register, setRegister] = useState<MalayRegister>(() => registerOf(getPreset("ccy-long").malay));
-  const [contLower, setContLower] = useState(() => getPreset("ccy-long").malay?.contLower !== false);
+  const [contLower, setContLower] = useState(() => getPreset("ccy-long").malay?.contLower === true);
   const saveMalay = (patch: { register?: MalayRegister; contLower?: boolean }) => {
     const e = loadPresetEdits("ccy-long");
     savePresetEdits("ccy-long", { ...e, malay: { ...e.malay, ...patch } });
