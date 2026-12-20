@@ -183,7 +183,8 @@ export default function ExactSub() {
 
   return (
     <div>
-      <PageHeader icon="🎯" title="ExactSub 精準字幕" desc="ElevenLabs 抓出每個字的時間，AI 依語意斷句，再把兩者對齊。時間軸最準，適合直接進剪接。" />
+      <PageHeader beta icon="🎯" title="ExactSub 精準字幕" desc="ElevenLabs 抓出每個字的時間，AI 依語意斷句，再把兩者對齊，時間軸很準。" />
+      <Alert kind="info">這是實驗功能，還在測試中。結果可能不穩定，重要的影片建議先檢查字幕再用；正式流程可以用「影音轉字幕」。</Alert>
 
       <Section step={1} title="上傳影音檔">
         <FileDrop accept="audio/*,video/*,.mp3,.wav,.m4a,.flac,.ogg,.mp4,.mov" label="選擇影片或音檔" hint={`mp3、wav、m4a、mp4 都可以，最大 ${UPLOAD_MAX_SIZE_MB} MB`} file={file} onFile={setFile} />

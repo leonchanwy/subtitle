@@ -11,13 +11,16 @@ export default function Home() {
       {GROUPS.map((g) => (
         <section key={g.id}>
           <h2 className="group-title">{g.label}</h2>
+          {g.id === "lab" && <p className="group-note">還在測試中的工具，結果可能不穩定，介面也可能會改。</p>}
           <div className="tool-grid">
             {ROUTES.filter((r) => r.group === g.id).map((r) => (
               <a key={r.path} href={`#/${r.path}`} className="tool">
                 <span className="tool-icon" aria-hidden>
                   {r.icon}
                 </span>
-                <strong>{r.label}</strong>
+                <strong>
+                  {r.label} {r.group === "lab" && <span className="pill beta">Beta</span>}
+                </strong>
                 <span>{r.desc}</span>
                 <span className="arrow" aria-hidden>
                   →

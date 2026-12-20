@@ -156,3 +156,34 @@ describe("ExactSub 介面", () => {
     }
   }, 20000);
 });
+
+describe("API key 面板", () => {
+  it("輸入後自動檢查，顯示有效或無效", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      return new Response("{}", { status: url.includes("groq") ? 401 : 200 });
+    }) as typeof fetch;
+    try {
+      await go("#/translate");
+      const btn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("API Key"))!;
+      await act(async () => btn.click());
+      await wait(() => !!document.querySelector(".drawer"));
+      const inputs = Array.from(document.querySelectorAll<HTMLInputElement>(".drawer input[type=password]"));
+      const setVal = async (el: HTMLInputElement, v: string) => {
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+          setter.call(el, v);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      };
+      await setVal(inputs[0], "sk-good"); // OpenAI
+      await setVal(inputs[3], "gsk-bad"); // Groq
+      await wait(() => document.querySelectorAll(".key-status.valid").length === 1 && document.querySelectorAll(".key-status.invalid").length === 1, 4000);
+      expect(document.querySelector(".key-msg.invalid")?.textContent).toContain("Groq 說這把 key 無效");
+    } finally {
+      globalThis.fetch = realFetch;
+      document.querySelector<HTMLButtonElement>(".drawer .icon-btn")?.click();
+    }
+  }, 10000);
+});
