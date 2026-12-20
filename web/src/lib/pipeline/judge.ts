@@ -356,7 +356,7 @@ export type JudgeOptions = JudgeContext &
   };
 
 export type JudgeUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null };
-export type JudgeOutcome = { lines: LineRecord[]; asked: number; failures: { ids: string[]; message: string }[]; usage: JudgeUsage };
+export type JudgeOutcome = { lines: LineRecord[]; asked: number; failures: { ids: string[]; message: string }[]; usage: JudgeUsage; /** 整集通讀（readthrough.ts）：改了幾處；沒做成時的原因 */ read?: { fixed: number; failure?: string } };
 
 /** 把要判斷的句子分批（依時間順序） */
 export function judgeBatches(ids: string[], size = 40): string[][] {

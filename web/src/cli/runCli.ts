@@ -7,15 +7,17 @@ import { fileURLToPath } from "node:url";
 import { TARGET_SAMPLE_RATE } from "../lib/audio";
 import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, formatEntryLine, glossaryRules, parseGlossaryFile } from "../lib/glossary";
 import { type KeySet, MissingKeyError, type RunDeps, createDeps, estimateRun } from "../lib/pipeline/deps";
-import { type PipelineInput, type PipelineRun, expandTranscript, runPipeline } from "../lib/pipeline/run";
+import { type PipelineInput, type PipelineRun, expandTranscript, finishLines, runPipeline } from "../lib/pipeline/run";
+import { readThrough } from "../lib/pipeline/readthrough";
+import { judgeUsageRow } from "../lib/pipeline/judge";
 import type { ChunkResult } from "../lib/transcribe";
 import { loadTranscriptTraditional } from "../lib/zhConvert";
-import { lockLines } from "../lib/pipeline/lock";
+import { lockNew } from "../lib/pipeline/lock";
 import { type TranslateTarget, keepWords, planTranslation, translateLines } from "../lib/pipeline/translate";
 import { translationSetup } from "../lib/pipeline/translateSetup";
 import { malayBudget } from "../lib/checks";
 import { lockedSystemPrompt } from "../lib/zhms";
-import { type PresetId, PRESET_IDS, basePreset, getPreset, optionsFromPreset, variantPairs } from "../lib/presets";
+import { type PresetId, PRESET_IDS, basePreset, getPreset, optionsFromPreset, variantPairs, applyVariants } from "../lib/presets";
 import { type TimeRange, formatClock, parseRanges } from "../lib/ranges";
 import { runSummary } from "../lib/pipeline/runResult";
 import { runReportMarkdown } from "../lib/runScore";
@@ -36,7 +38,7 @@ import {
   readDocx,
   scriptAiCost,
 } from "../lib/script";
-import { llmCost, lockedTranslateCost, translateLinesCost } from "../lib/cost";
+import { llmCost, lockedTranslateCost, translateLinesCost, readCostFor } from "../lib/cost";
 import { DEFAULT_TRANSLATE_MODEL, setClientOverridesForTests } from "../lib/llm";
 import type { LineRecord, RunResult } from "../lib/pipeline/types";
 import { judgeFiles, loadOpenCc } from "./judgeCli";
@@ -63,6 +65,8 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
   --listener openai                     重聽用哪一家：openai（GPT-6.3 Astra，預設）或 gemini（Gemini 3.8 Flash）
   --translate zh                        判斷完接著做全中文版（zh）或雙語（bilingual，中文加馬來文），再一起評分
   --keep                                和 --reuse、--translate 一起用：句子照結果檔，不重跑，只翻譯
+  --reread                              和 --reuse 一起用：不重新轉錄、不重新判斷，只把整集通讀一遍改同音字和名詞
+                                        （跑完才補人名時用，很便宜；加 --translate 只重翻改過的句子）
   --env-file 路徑                       key 檔（預設 web/.env.local）
 
 key 從你自己電腦的環境變數讀：ELEVENLABS_API_KEY、GEMINI_API_KEY、OPENAI_API_KEY、ANTHROPIC_API_KEY，
@@ -95,6 +99,8 @@ export type CliArgs = {
   judgeEffort: Effort | null;
   translate: TranslateTarget | null;
   keep: boolean;
+  /** 和 --reuse 一起用：句子照結果檔，只重做整集通讀 */
+  reread: boolean;
 };
 
 type Effort = "low" | "medium" | "high";
@@ -103,7 +109,7 @@ export const DEFAULT_BUDGET = 3;
 const LANGS = ["zh+ms", "zh", "ms", "en", ""];
 
 export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: false; error: string; help?: boolean } {
-  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false };
+  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false };
   const files: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
@@ -208,6 +214,9 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
           a.translate = v;
           break;
         }
+        case "--reread":
+          a.reread = true;
+          break;
         case "--keep":
           a.keep = true;
           break;
@@ -224,6 +233,7 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
   }
   if (files.length !== 1) return { ok: false, error: files.length ? `只能給一個音訊或影片檔，收到 ${files.length} 個` : "要給一個音訊或影片檔" };
   if (a.organizeScript && !a.script) return { ok: false, error: "--organize-script 要和 --script 一起用（整理的是腳本）" };
+  if (a.reread && !a.reuse) return { ok: false, error: "--reread 要和 --reuse 一起用（通讀結果檔裡的句子）" };
   if (a.keep && !(a.reuse && a.translate)) return { ok: false, error: "--keep 要和 --reuse、--translate 一起用（只翻譯結果檔裡的句子）" };
   if (a.ranges) {
     const r = parseRanges(a.ranges);
@@ -546,7 +556,7 @@ async function translateRun(result: RunResult, o: { target: TranslateTarget; api
   o.say(o.target === "zh" ? "Claude Opus 寫全中文版…" : "Claude Opus 寫中文行和馬來文行…");
   if (o.fetch) setClientOverridesForTests({ fetch: o.fetch });
   try {
-    const r = await translateLines(lockLines(result.episode.lines), {
+    const r = await translateLines(lockNew(result.episode.lines), {
       apiKey: o.apiKey,
       provider: "Claude",
       model: DEFAULT_TRANSLATE_MODEL,
@@ -602,9 +612,9 @@ const usdText = (n: number | null) => (n == null ? "價格未知" : n < 0.01 ? "
 const budgetText = (n: number) => `US$${n >= 0.01 ? n.toFixed(2) : String(n)}`;
 
 /** 翻譯這些句子大約多少錢 */
-function keepCost(lines: LineRecord[], target: TranslateTarget, glossary: Glossary, names: string[], preset: PresetId): number | null {
+function keepCost(lines: LineRecord[], target: TranslateTarget, glossary: Glossary, names: string[], preset: PresetId, keepDone = false): number | null {
   const setup = translationSetup(glossary, { preset, extraPeople: names });
-  const fresh = lockLines(lines.map((l) => ({ ...l, zh: undefined, ms: undefined })));
+  const fresh = lockNew(keepDone ? lines : lines.map((l) => ({ ...l, zh: undefined, ms: undefined, locked: false })));
   return translateLinesCost(DEFAULT_TRANSLATE_MODEL, planTranslation(fresh, { target, zhRow: "zh", keep: keepWords(setup) }), lockedSystemPrompt(setup).length);
 }
 
@@ -718,6 +728,45 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       io.write(reportPath, clean(runReportMarkdown(report, { refName: basename(a.score) })) + "\n");
       say(`評分報告寫到 ${reportPath}`);
     };
+
+    // --reread：句子照結果檔，整集通讀一遍；沒改到的句子留著原本的翻譯
+    if (a.reread) {
+      if (!keys.anthropic) throw new Error("--reread 要有 Claude 的 key。");
+      const kept = JSON.parse(decodeText(io.readBytes(a.reuse!))) as RunResult;
+      const pairs = variantPairs(basePreset(a.preset).variants);
+      const est = readCostFor(kept.episode.lines.length);
+      say(`通讀 ${kept.episode.lines.length} 句，預估約 ${usdText(est)}${a.translate ? "，加上改過的句子重新翻譯" : ""}；花費上限：${budgetText(a.budget)}`);
+      if (a.dryRun) return 0;
+      if (est > a.budget) {
+        say("預估超過上限，這次沒有跑。");
+        return 2;
+      }
+      const conv = io.toTraditional === null ? undefined : (io.toTraditional ?? (await loadOpenCc(say)));
+      if (io.fetch) setClientOverridesForTests({ fetch: io.fetch });
+      const read = await readThrough(kept.episode.lines, { apiKey: keys.anthropic, terms: ctx.terms, scriptSummary: ctx.scriptSummary, toTraditional: conv, ...(a.judgeEffort ? { effort: a.judgeEffort } : {}) }).finally(() => {
+        if (io.fetch) setClientOverridesForTests({});
+      });
+      if (read.failure) throw new Error(`整集通讀沒有完成：${read.failure}`);
+      for (const f of read.applied) say(`  ${f.id}：「${f.from}」→「${f.to}」${f.reason ? `（${f.reason}）` : ""}`);
+      say(`通讀改了 ${read.applied.length} 處，${usdText(read.usage.costUsd)}。`);
+      const touched = new Set(read.applied.map((f) => f.id));
+      const lines = finishLines(read.lines, { punct: getPreset(a.preset).punct, variants: pairs }).map((l) =>
+        touched.has(l.id) || a.keep ? { ...l, zh: undefined, ms: undefined, locked: false } : l.zh?.text ? { ...l, zh: { ...l.zh, text: applyVariants(l.zh.text, pairs) } } : l,
+      );
+      const spent = read.usage.costUsd ?? 0;
+      let next: RunResult = { ...kept, episode: { ...kept.episode, lines }, usage: [judgeUsageRow(read.usage)], settings: { ...kept.settings, costUsd: spent, names: ctx.scoreNames } };
+      if (a.translate) {
+        const usd = keepCost(lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset, true) ?? 0;
+        if (spent + usd > a.budget) say(`翻譯估計要 ${usdText(usd)}，加上已經花的會超過上限，先不做。`);
+        else next = await translateRun(next, translateOpts(spent));
+      }
+      const out = a.out ?? `${basename(a.reuse!).replace(/(\.run)?\.json$/, "")}-reread.run.json`;
+      io.write(out, clean(JSON.stringify(next, null, 2)) + "\n");
+      say(`結果檔寫到 ${out}`);
+      await score(out);
+      io.out(out);
+      return 0;
+    }
 
     // --keep：句子照結果檔，只翻譯、評分
     if (a.keep && a.translate) {

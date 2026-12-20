@@ -83,10 +83,17 @@ export function judgeCostFor(asked: number, candidates = 2, model = "claude-opus
   return llmCost(model, input, output) ?? 0;
 }
 
-/** 新流程整集的 Opus 判斷估算：句數 × 要判斷的比例（JUDGE_SHARE） */
+/** 整集通讀（pipeline/readthrough.ts）：每句約送 22 token，思考加回覆每句約 8 token，每次呼叫另加固定提示和思考 */
+export function readCostFor(lines: number, model = "claude-opus-5-5"): number {
+  if (lines < 2) return 0;
+  const calls = Math.ceil(lines / 350);
+  return llmCost(model, lines * 22 + calls * 1200, lines * 8 + calls * 800) ?? 0;
+}
+
+/** 新流程整集的 Opus 判斷估算：句數 × 要判斷的比例（JUDGE_SHARE），加上整集通讀 */
 export function judgeCost(minutes: number, o: { second: boolean; third?: boolean; /** 第三家整段都聽 */ thirdAll?: boolean; listener?: boolean }): number {
   const asked = minutes * LINES_PER_MINUTE * (o.second ? JUDGE_SHARE.dual : JUDGE_SHARE.single);
-  return judgeCostFor(asked, 1 + (o.second ? 1 : 0) + (o.third ? (o.thirdAll ? 1 : 0.4) : 0) + (o.listener ? 1 : 0));
+  return judgeCostFor(asked, 1 + (o.second ? 1 : 0) + (o.third ? (o.thirdAll ? 1 : 0.4) : 0) + (o.listener ? 1 : 0)) + readCostFor(minutes * LINES_PER_MINUTE);
 }
 
 /**

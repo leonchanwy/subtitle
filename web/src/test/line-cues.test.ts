@@ -68,11 +68,11 @@ describe("新流程的費用估算", () => {
     expect(judgeCost(60, { second: true })).toBeGreaterThan(judgeCost(60, { second: false }));
     expect(judgeCost(60, { second: true, third: true })).toBeGreaterThan(judgeCost(60, { second: true }));
     expect(judgeCost(60, { second: true, third: true, thirdAll: true, listener: true })).toBeGreaterThan(judgeCost(60, { second: true, third: true }));
-    // 一小時大約 US$3（實測六成的句子要判斷）；四個候選時 5 分鐘實測 US$0.24–0.26
+    // 一小時大約 US$3（實測六成的句子要判斷）加整集通讀約 US$0.6；四個候選時 5 分鐘的判斷實測 US$0.24–0.26
     expect(judgeCost(60, { second: true })).toBeGreaterThan(2);
-    expect(judgeCost(60, { second: true })).toBeLessThan(3.5);
+    expect(judgeCost(60, { second: true })).toBeLessThan(4);
     expect(judgeCost(5, { second: true, third: true, thirdAll: true, listener: true })).toBeGreaterThan(0.2);
-    expect(judgeCost(5, { second: true, third: true, thirdAll: true, listener: true })).toBeLessThan(0.3);
+    expect(judgeCost(5, { second: true, third: true, thirdAll: true, listener: true })).toBeLessThan(0.36);
     const e = estimate({ minutes: 10, main: { id: "elevenlabs", model: "scribe_v3", label: "ElevenLabs" }, second: { id: "gemini", model: "gemini-transcribe-1", label: "Gemini" }, opus: false, judge: true });
     expect(e.parts.find((p) => p.label === "Claude Opus")!.usd).toBeCloseTo(judgeCost(10, { second: true }), 6);
   });

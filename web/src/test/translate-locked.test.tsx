@@ -73,6 +73,7 @@ describe("每句要做什麼", () => {
     expect(foreignWords("我們住 Kampung Baru")).toEqual(["Kampung", "Baru"]);
     expect(foreignWords("But 我覺得很 chill")).toEqual(["But", "chill"]);
     expect(foreignWords("我們去 mamak", new Set(["mamak"]))).toEqual([]);
+    expect(foreignWords("來 いただきます")).toEqual(["いただきます"]); // 日文也要寫成中文
   });
 
   it("講到價錢的句子要送模型（CCY 定稿寫 RM）；約數和一般數字不送", () => {

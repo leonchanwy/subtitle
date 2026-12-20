@@ -136,10 +136,11 @@ export function keepWords(setup: Pick<ZhMsSetup, "pairs" | "people">): Set<strin
  * 也可能是人名、品牌，送給模型決定要不要寫成中文。
  */
 export function foreignWords(text: string, keep: Set<string> = new Set()): string[] {
-  return (text.match(/[A-Za-z][A-Za-z'’-]*/g) ?? []).filter((w) => {
+  // 日文假名（例如聽到「いただきます」）也要寫成中文
+  return (text.match(/[A-Za-z][A-Za-z'’-]*|[\u3041-\u309f\u30a1-\u30fa\u30fc]+/g) ?? []).filter((w) => {
     const lw = w.toLowerCase();
     if (keep.has(lw) || ALWAYS_KEEP.has(lw)) return false;
-    return !(w.length > 1 && w === w.toUpperCase());
+    return !(w.length > 1 && /[A-Z]/.test(w) && w === w.toUpperCase());
   });
 }
 

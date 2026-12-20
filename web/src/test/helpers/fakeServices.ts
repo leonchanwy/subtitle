@@ -25,6 +25,8 @@ export type FakeOptions = {
   third?: (start: number, end: number) => string;
   /** 判斷：每句回哪一家（A／B／C）或 null 加自己寫的字 */
   judge?: (id: string) => { pick: "A" | "B" | "C" | null; text?: string; confidence?: "high" | "medium" | "low" };
+  /** 整集通讀：拿到送出的原文，回要改的字；沒給就不改 */
+  read?: (prompt: string) => { id: string; from: string; to: string; reason: string }[];
   /** AI 整理腳本（Claude Haiku）回什麼；沒給就回空的名詞和摘要 */
   scriptAi?: () => { terms: { text: string; group: string; sure: boolean; note: string }[]; summary: string };
   /** 重聽（OpenAI 的 /v1/responses）：第幾句（從 1 開始）聽到什麼；沒給或回 null 就當聽不清楚 */
@@ -84,6 +86,10 @@ export function fakeFetch(o: FakeOptions, offsets: { elevenlabs?: number; gemini
       // 整理腳本的請求（schema 有 terms）
       const out = o.scriptAi?.() ?? { terms: [], summary: "" };
       return json({ id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", usage: { input_tokens: 2000, output_tokens: 600 } });
+    }
+    if (which === "anthropic" && (body as { output_config?: { format?: { schema?: { properties?: Record<string, unknown> } } } })?.output_config?.format?.schema?.properties?.fixes) {
+      // 整集通讀（schema 有 fixes）
+      return json({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ fixes: o.read?.(String((body as { messages: { content: string }[] }).messages[0].content)) ?? [] }) }], stop_reason: "end_turn", usage: { input_tokens: 300, output_tokens: 50 } });
     }
     if (which === "anthropic") {
       const b = body as { output_config: { format: { schema: { properties: { lines: { items: { properties: { id: { enum: string[] } } } } } } } } };

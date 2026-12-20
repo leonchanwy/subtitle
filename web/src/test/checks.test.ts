@@ -37,7 +37,8 @@ describe("中文行的檢查", () => {
   });
 
   it("用字表：什麽、那麽、禮劵、无聊要改", () => {
-    const issues = runChecks([cue("你在說什麽"), cue("那麽我們走吧"), cue("送你一張禮劵"), cue("好无聊喔")], ccy);
+    // 「喔、它」這種習慣寫法只自動套用，人自己打的不列出來
+    const issues = runChecks([cue("你在說什麽"), cue("那麽我們走吧"), cue("送你一張禮劵"), cue("好无聊喔"), cue("它很好吃")], ccy);
     expect(issues.filter((x) => x.kind === "variant").map((x) => x.msg)).toEqual(["「什麽」要寫「什麼」", "「那麽」要寫「那麼」", "「禮劵」要寫「禮券」", "「无聊」要寫「無聊」"]);
   });
 

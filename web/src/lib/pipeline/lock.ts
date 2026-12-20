@@ -14,6 +14,9 @@ export function lockLines(lines: LineRecord[], ids?: string[]): LineRecord[] {
   });
 }
 
+/** 只鎖還沒鎖的句子；已經鎖好、翻好的原樣留著（lockLines 會把講的語言那一行重設成原文） */
+export const lockNew = (lines: LineRecord[]): LineRecord[] => lockLines(lines, lines.filter((l) => !l.locked).map((l) => l.id));
+
 /** 解除鎖定（翻譯結果保留，但之後改原文會標成要更新） */
 export function unlockLines(lines: LineRecord[], ids?: string[]): LineRecord[] {
   const want = ids ? new Set(ids) : null;

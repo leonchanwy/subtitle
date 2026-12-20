@@ -18,7 +18,8 @@ import { cleanForLang } from "../lang";
 import { type TimeRange, rangesSeconds } from "../ranges";
 import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyCjk, transcribeChunks } from "../transcribe";
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
-import { judgeCostFor, sttCost } from "../cost";
+import { judgeCostFor, readCostFor, sttCost } from "../cost";
+import { readThrough } from "./readthrough";
 import { TARGET_SAMPLE_RATE } from "../audio";
 
 // ---------- 注入的服務 ----------
@@ -476,7 +477,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
     check();
     const asked = lines.filter((l) => needsJudge(l, { normalize: norm })).length;
     const perLine = 1 + (secondRaw ? 1 : 0) + (thirdClips.length ? (deps.third?.coverage === "all" ? 1 : 0.4) : 0) + (listened ? 1 : 0);
-    const est = judgeCostFor(asked, perLine, deps.judge.model);
+    const est = judgeCostFor(asked, perLine, deps.judge.model) + readCostFor(lines.length, deps.judge.model);
     if (!fits(est)) stop("judge", `Claude Opus 判斷 ${asked} 句`, est);
     else {
       progress("judge", asked ? `Claude Opus 判斷 ${asked} 句有疑問的句子…` : "各家寫法一致，不用交給 Claude 判斷…", 0);
@@ -496,6 +497,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         lines = out.lines;
         usage.push(judgeUsageRow(out.usage, deps.judge.model));
         if (out.failures.length) warnings.push(`Claude 有 ${out.failures.reduce((s, f) => s + f.ids.length, 0)} 句沒有判斷完，先用主稿的寫法並標成要確認：${out.failures[0].message.slice(0, 160)}`);
+        if (out.read?.failure) warnings.push(`整集通讀沒有完成，其他步驟的結果照用：${out.read.failure}`);
         done("judge");
       } catch (e) {
         if ((e as Error)?.name === "AbortError" || signal?.aborted) throw e;
@@ -577,11 +579,23 @@ export function gptThird(apiKey: string, x: { model?: string; coverage?: "all" |
   };
 }
 
-/** Claude Opus 判斷（judge.ts 的 judgeLines） */
-export function claudeJudge(apiKey: string, x: { model?: string; effort?: "low" | "medium" | "high"; batchSize?: number } = {}): PipelineJudge {
+/** Claude Opus 判斷（judge.ts 的 judgeLines），接著把整集通讀一遍（readthrough.ts） */
+export function claudeJudge(apiKey: string, x: { model?: string; effort?: "low" | "medium" | "high"; batchSize?: number; readThrough?: boolean } = {}): PipelineJudge {
   const model = x.model ?? JUDGE_MODEL;
   return {
     model,
-    run: (lines, o) => judgeLines(lines, { ...o, apiKey, model, effort: x.effort, batchSize: x.batchSize }),
+    run: async (lines, o) => {
+      const out = await judgeLines(lines, { ...o, apiKey, model, effort: x.effort, batchSize: x.batchSize });
+      if (x.readThrough === false) return out;
+      const r = await readThrough(out.lines, { terms: o.terms, scriptSummary: o.scriptSummary, background: o.background, toTraditional: o.normalize.toTraditional, apiKey, model, effort: x.effort, signal: o.signal });
+      const u = out.usage;
+      const add = (a: number | null, b: number | null) => (a == null || b == null ? null : a + b);
+      return {
+        ...out,
+        lines: r.lines,
+        read: { fixed: r.applied.length, ...(r.failure ? { failure: r.failure } : {}) },
+        usage: { ...u, inputTokens: u.inputTokens + r.usage.inputTokens, outputTokens: u.outputTokens + r.usage.outputTokens, costUsd: add(u.costUsd, r.usage.costUsd) },
+      };
+    },
   };
 }

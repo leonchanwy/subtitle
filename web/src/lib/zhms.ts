@@ -121,7 +121,23 @@ export function pairsFor(text: string, pairs: [string, string][]): [string, stri
 }
 
 /** 寫中文意思時的規則（外語句的中文行、夾雜外語詞的華文句） */
-const ZH_MEANING_RULE = "寫中文意思時照中文字幕的規則：不加逗號、句號、冒號、驚嘆號，停頓用一個半形空格，問句用全形「？」；人名、品牌、LRT、OK 和 RM 金額照原文，其他英文和馬來文寫成中文。";
+const ZH_MEANING_RULE = "寫中文意思時照中文字幕的規則：不加逗號、句號、冒號、驚嘆號，停頓用一個半形空格，問句用全形「？」；人名、品牌、全大寫的縮寫（LRT、OK、NPC）和 RM 金額照原文，其他英文和馬來文寫成中文。";
+
+/** CCY 定稿字幕固定用的中文寫法（兩集定稿裡出現過的一般詞） */
+export const ZH_WORDS: [string, string][] = [
+  ["nasi lemak", "椰漿飯"],
+  ["sambal", "參巴"],
+  ["rendang", "仁當"],
+  ["ikan bilis", "江魚仔"],
+  ["kangkung", "蕹菜"],
+  ["timun", "黃瓜"],
+  ["kacang", "花生"],
+  ["sotong", "魷魚"],
+  ["pandan", "斑蘭"],
+  ["santan", "椰漿"],
+  ["asam pedas", "亞參辣魚"],
+  ["mamak", "嘛嘛檔"],
+];
 
 const CONT_RULE = "cont：這句的馬來文是不是接著上一句、同一句話的後半段（true／false）。";
 
@@ -184,7 +200,7 @@ export function lockedSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" |
 - ms（馬來文行）：從原話翻成馬來文。lang 是 zh 的句子照華文原話翻，lang 是 en 的句子照英文原話翻。
 - zh（中文行），lang 是 ms 或 en 的句子：寫這句的中文意思。
 - zh（中文行），lang 是 zh 的句子（只有夾了英文、馬來文詞或講到金額時才會要你寫）：只把夾雜的英文、馬來文詞換成中文意思，其他字一個都不要改，不要潤飾、不要重寫句子，例如「我們去 pasar 買菜」寫「我們去巴剎買菜」。
-- 中文行裡的地名、族群、食物用馬來西亞華語的慣用寫法，例如 Brickfields 寫十五碑、nasi lemak 寫椰漿飯；沒有慣用中文名的地名和所有人名、品牌照原文。
+- 中文行裡的地名、族群、食物用馬來西亞華語的慣用寫法，例如 Brickfields 寫十五碑、${ZH_WORDS.map(([a, b]) => `${a} 寫${b}`).join("、")}；同一個東西整集寫法要一樣；沒有慣用中文名的地名和所有人名、品牌照原文。
 - 中文行裡講到馬幣價錢，寫 RM 加阿拉伯數字、中間不空格，例如「八塊」寫 RM8、「三塊半」寫 RM3.50、「十到十五塊」寫 RM10 到 RM15，省略單位的「一千五」「兩千三」在講錢時寫 RM1500、RM2300；萬以上（十萬）和約數（幾百塊）照原話寫。「一塊肉」這種不是價錢的不要改。
 - ${ZH_MEANING_RULE}
 - ${CONT_RULE}

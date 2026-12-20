@@ -404,7 +404,10 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       baseURL: "https://fake.test",
       fetch: async (input, init) => {
         seen.push(String(input instanceof Request ? input.url : input));
-        sent = String(init?.body ?? "");
+        const raw = String(init?.body ?? "");
+        // 整集通讀：沒有要改的；sent 只記判斷的請求
+        if (JSON.parse(raw).output_config.format.schema.properties.fixes) return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ fixes: [] }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
+        sent = raw;
         const ids: string[] = JSON.parse(sent).output_config.format.schema.properties.lines.items.properties.id.enum;
         const lines = ids.map((id) => ({ id, pick: "none", text: "今天我們花了五十塊去吉隆坡？", lang: "zh", confidence: "high", reason: "問句" }));
         return new Response(
@@ -446,7 +449,9 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     setClientOverridesForTests({
       baseURL: "https://fake.test",
       fetch: async (_input, init) => {
-        sent = String(init?.body ?? "");
+        const raw = String(init?.body ?? "");
+        if (JSON.parse(raw).output_config.format.schema.properties.fixes) return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ fixes: [] }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
+        sent = raw;
         // Opus 只能選 A（主稿）、B（對照）或在候選的字裡合併
         const lines = [
           { id: "l0001", pick: "B", text: "", lang: "zh", confidence: "high", reason: "地名" },

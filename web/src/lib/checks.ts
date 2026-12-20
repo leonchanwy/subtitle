@@ -1,5 +1,5 @@
 // 交片前檢查：照長影片字幕標準把可以自動檢查的項目列出來；要人來做的列成提醒，不假裝檢查過。
-import { type Preset, displayLength, variantPairs } from "./presets";
+import { type Preset, displayLength, variantPairs, HABIT_VARIANTS } from "./presets";
 import { introPairs } from "./similar";
 
 export type CheckCue = {
@@ -91,7 +91,7 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       const len = displayLength(zhLine);
       if (len > p.maxChars) add(i, "zhLong", `${len} 字，最多 ${p.maxChars} 字`);
       if (/\?/.test(zhLine)) add(i, "halfQ", "中文要用全形？");
-      for (const [from, to] of variants) if (zhLine.includes(from)) add(i, "variant", `「${from}」要寫「${to}」`);
+      for (const [from, to] of variants) if (!HABIT_VARIANTS.has(from) && zhLine.includes(from)) add(i, "variant", `「${from}」要寫「${to}」`);
       if (opts.toTraditional) {
         const t = opts.toTraditional(zhLine);
         if (t !== zhLine) add(i, "simplified", `有簡體字，繁體是「${t}」`);

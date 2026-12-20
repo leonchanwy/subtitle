@@ -147,6 +147,19 @@ function fakeIo(o: { env?: Record<string, string>; files?: Record<string, string
 }
 
 describe("命令列跑一次", () => {
+  it("整集通讀：各家都聽成同一個同音字也會改回來，寫進結果檔", async () => {
+    const said: Said = [
+      { start: 0, end: 2, text: "對方的攻勢很強", speaker: "1" },
+      { start: 4, end: 6, text: "我們公事也不弱", speaker: "2" },
+    ];
+    const ff = fakeFetch({ main: said, second: said, read: (p) => [{ id: /\[(l\d+)\] 我們公/.exec(p)![1], from: "公事", to: "攻勢", reason: "和前面同一個詞" }] });
+    const t = fakeIo({ env: KEYS, fetch: ff.fetch });
+    expect(await main(["片.mp4", "--out", "結果.json"], t.io)).toBe(0);
+    const lines = JSON.parse(t.written["結果.json"]).episode.lines as { source: string; decision: { reason?: string } }[];
+    expect(lines.map((l) => l.source)).toEqual(["對方的攻勢很強", "我們攻勢也不弱"]);
+    expect(lines[1].decision.reason).toContain("通讀");
+  });
+
   it("四把 key：輸出結果檔，結果檔、印出的訊息都不含 key", async () => {
     const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼", judge: () => ({ pick: "A" }) });
     const t = fakeIo({ env: KEYS, fetch: ff.fetch });
@@ -364,6 +377,20 @@ describe("命令列跑一次", () => {
       expect(hosts(b)).toEqual(new Set(["api.anthropic.com"]));
       const lines = JSON.parse(t.written["b.json"]).episode.lines as { candidates: { source: string }[] }[];
       expect(lines.some((l) => l.candidates.some((c) => c.source === "fourth"))).toBe(true);
+    });
+
+    it("--reread：不重新轉錄、不重新判斷，只叫 Claude 通讀一次，補上的人名會送過去", async () => {
+      const first = fakeFetch({ main: MAIN, second: SECOND });
+      const one = fakeIo({ env: KEYS, fetch: first.fetch });
+      expect(await main(["片.mp4", "--out", "a.json"], one.io)).toBe(0);
+      const b = fakeFetch({ main: [], read: (p) => [{ id: /\[(l\d+)\] [^\n]*阿明/.exec(p)![1], from: "阿明", to: "阿銘", reason: "人名" }] });
+      const t = fakeIo({ env: KEYS, fetch: b.fetch, files: { "a.json": one.written["a.json"] } });
+      expect(await main(["片.mp4", "--names", "阿銘", "--reuse", "a.json", "--reread", "--out", "b.json"], t.io)).toBe(0);
+      expect(b.calls).toHaveLength(1);
+      expect(JSON.stringify(b.calls[0].body)).toContain("阿銘");
+      const src = (f: Record<string, string>, k: string) => (JSON.parse(f[k]).episode.lines as { source: string }[]).map((l) => l.source);
+      expect(src(t.written, "b.json")).toEqual(src(one.written, "a.json").map((s) => s.replace("阿明", "阿銘")));
+      expect(parseArgs(["片.mp4", "--reread"])).toMatchObject({ ok: false });
     });
 
     it("--translate 的費用算進預估；--keep 要和 --reuse、--translate 一起用", async () => {
