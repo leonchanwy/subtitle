@@ -37,9 +37,9 @@ describe("讀 Premiere 的 .kys", () => {
   it("對應到網頁上的動作，同一個鍵只給第一個動作", () => {
     const r = parseKys(SAMPLE);
     expect(r.platform).toBe("macintosh");
-    expect(r.found.sort()).toEqual(["merge", "nextCue", "prevCue", "split", "togglePlay", "undo"].sort());
-    expect(r.bindings.prevCue).toEqual([{ code: "KeyA", mod: false, alt: false, shift: false, ctrl: false }]);
-    expect(r.bindings.nextCue.map((b) => b.code)).toEqual(["KeyS", "ArrowDown"]);
+    expect(r.found.sort()).toEqual(["merge", "nextCuePlay", "prevCuePlay", "split", "togglePlay", "undo"].sort());
+    expect(r.bindings.prevCuePlay).toEqual([{ code: "KeyA", mod: false, alt: false, shift: false, ctrl: false }]);
+    expect(r.bindings.nextCuePlay.map((b) => b.code)).toEqual(["KeyS", "ArrowDown"]);
     // S 已經是下一句，timeline 裡的 set in 不能再用 S；setStart 沒從檔案讀到，用預設 I/Q
     expect(r.bindings.setStart.map((b) => b.code)).toEqual(["KeyI", "KeyQ"]);
     // 檔案沒設定的 K（停止）用預設
@@ -48,8 +48,8 @@ describe("讀 Premiere 的 .kys", () => {
 
   it("按鍵找到動作（Mac：⌘ 是 mod）", () => {
     const { bindings } = parseKys(SAMPLE);
-    expect(actionFor(press("KeyS"), bindings, true)).toBe("nextCue");
-    expect(actionFor(press("ArrowDown", { meta: true, alt: true }), bindings, true)).toBe("nextCue");
+    expect(actionFor(press("KeyS"), bindings, true)).toBe("nextCuePlay");
+    expect(actionFor(press("ArrowDown", { meta: true, alt: true }), bindings, true)).toBe("nextCuePlay");
     expect(actionFor(press("KeyK", { meta: true }), bindings, true)).toBe("split");
     expect(actionFor(press("KeyK"), bindings, true)).toBe("stop");
     expect(actionFor(press("Space"), bindings, true)).toBe("togglePlay");
@@ -76,6 +76,21 @@ describe("讀 Premiere 的 .kys", () => {
     expect(virtualKeyToCode(999)).toBeNull();
   });
 
+  it("Premiere 的加標記（cmd.set.marker）和跳到上／下一個標記對到這裡的標記", () => {
+    const kys = `<?xml version="1.0"?><PremiereData Version="3"><shortcuts><platform>macintosh</platform><context.global>
+${item(0, "cmd.set.marker", ch("m"))}
+${item(1, "cmd.marker.gotomarker.previous", ch("a"), { opt: true, shift: true })}
+${item(2, "cmd.marker.gotomarker.next", ch("s"), { opt: true, shift: true })}
+${item(3, "cmd.multicam.choose.camera.2", ch("2"), { shift: true })}
+</context.global></shortcuts></PremiereData>`;
+    const { bindings } = parseKys(kys);
+    // 多機位選第 2 台攝影機 = 用第 2 個版本
+    expect(actionFor(press("Digit2", { shift: true }), bindings, true)).toBe("pick2");
+    expect(actionFor(press("KeyM"), bindings, true)).toBe("toggleMark");
+    expect(actionFor(press("KeyA", { alt: true, shift: true }), bindings, true)).toBe("prevMark");
+    expect(actionFor(press("KeyS", { alt: true, shift: true }), bindings, true)).toBe("nextMark");
+  });
+
   it("不是 .kys 會說清楚", () => {
     expect(() => parseKys("<hello/>")).toThrow("不是 Premiere");
     expect(() => parseKys("not xml")).toThrow();
@@ -96,13 +111,16 @@ describe("快速校對的鍵", () => {
   });
 
   it("舊的 .kys 存檔沒有新動作：補預設鍵，但不搶存檔已經用掉的鍵", () => {
-    const { bindings, found } = parseKys(SAMPLE);
-    const old = Object.fromEntries(Object.entries(bindings).filter(([a]) => !["prevCuePlay", "nextCuePlay", "toggleMark", "prevMark", "nextMark", "speedDown", "speedUp", "playAround", "pick1", "pick2", "pick3"].includes(a)));
-    saveShortcuts({ name: "舊的.kys", bindings: old as typeof bindings, found });
+    // 舊版存檔：Premiere 的上一個／下一個剪輯點存成「上一句」「下一句」（不播放）
+    const k = (code: string, m: Record<string, boolean> = {}) => ({ code, mod: false, alt: false, shift: false, ctrl: false, ...m });
+    const old = { prevCue: [k("KeyA")], nextCue: [k("KeyS"), k("ArrowDown")], togglePlay: [k("Space")], merge: [k("KeyM", { alt: true })] };
+    saveShortcuts({ name: "舊的.kys", bindings: old as unknown as ReturnType<typeof parseKys>["bindings"], found: ["prevCue", "nextCue", "togglePlay", "merge"] });
     const loaded = loadShortcuts()!;
-    // 存檔裡 A、S 是上一句、下一句，所以 A／S 並播放沒有鍵；M 沒被用掉，標記用 M
-    expect(loaded.bindings.prevCuePlay).toEqual([]);
-    expect(loaded.bindings.nextCuePlay).toEqual([]);
+    // 檔案裡的 A／S 搬到「上一句、下一句並播放」，↑↓ 留給不播放的上一句、下一句；M 沒被用掉，標記用 M
+    expect(loaded.bindings.prevCuePlay.map((b) => b.code)).toEqual(["KeyA"]);
+    expect(loaded.bindings.nextCuePlay.map((b) => b.code)).toEqual(["KeyS"]);
+    expect(loaded.bindings.prevCue.map((b) => b.code)).toEqual(["ArrowUp"]);
+    expect(loaded.found).toContain("prevCuePlay");
     expect(loaded.bindings.toggleMark.map((b) => b.code)).toEqual(["KeyM"]);
     saveShortcuts(null);
   });
