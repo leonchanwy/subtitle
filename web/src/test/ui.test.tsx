@@ -398,7 +398,9 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(cueTexts()[1]).toBe("吃飯然後回家");
       await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyZ", key: "z", ctrlKey: true, bubbles: true })));
       expect(cueTexts()[1]).toBe("吃飯然後回去");
-      await clickText("沒問題");
+      const row1 = container.querySelectorAll(".cue-row")[1];
+      await act(async () => Array.from(row1.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "沒問題")!.click());
+      expect(container.querySelectorAll(".cue-row")[1].textContent).not.toContain("要確認");
       // AI 改過的句子：還原
       await clickText("還原");
       expect(cueTexts()[0]).toBe("今天我們去吉隆波");
