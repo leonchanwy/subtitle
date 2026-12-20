@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
+    "mediabunny": "^1.66.8",
     "openai": "^7.80.0",
     "opencc-js": "^1.4.2",
     "react": "^19.3.1",
