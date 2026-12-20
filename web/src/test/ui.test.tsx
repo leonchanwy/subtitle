@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { setKey, clearKeys } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
+import { clearHistory, listHistory } from "../lib/history";
+import { clearWork } from "../lib/work";
 
 // jsdom 沒有 Web Audio：解碼改成直接給 7 秒的靜音
 vi.mock("../lib/audio", async (importOriginal) => {
@@ -31,6 +33,8 @@ afterEach(() => {
   clearKeys();
   setClientOverridesForTests({});
   window.location.hash = "";
+  clearWork();
+  void clearHistory();
 });
 
 async function go(hash: string) {
@@ -115,6 +119,10 @@ describe("雙語字幕翻譯介面", () => {
     });
     expect(container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value.split("\n")[2]).toContain("粵:");
     expect(container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value.split("\n")[3]).toContain("EN:");
+    // 翻好就存進「紀錄」
+    let saved: Awaited<ReturnType<typeof listHistory>> = [];
+    await wait(() => (void listHistory().then((l) => (saved = l)), saved.some((e) => e.tool === "translate")));
+    expect(saved.find((e) => e.tool === "translate")).toMatchObject({ sourceName: "sample.srt", lines: 45, service: "Claude claude-opus-5-5" });
   }, 20000);
 });
 
@@ -232,6 +240,20 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       // 「對」每句最短 0.8 秒，延長後和下一句只差 0.25 秒（不到 0.6 秒），就接到下一句
       expect(srt.split("\n").slice(0, 3)).toEqual(["1", "00:00:00,000 --> 00:00:01,050", "對"]);
       expect(srt).toContain("今天我們去吉隆坡吃飯然後回家");
+      // 下載後存進「紀錄」，內容是下載的那份
+      const realUrl = URL.createObjectURL;
+      const realClick = HTMLAnchorElement.prototype.click;
+      URL.createObjectURL = () => "blob:test";
+      HTMLAnchorElement.prototype.click = () => {};
+      await clickText("下載 SRT");
+      URL.createObjectURL = realUrl;
+      HTMLAnchorElement.prototype.click = realClick;
+      let saved: Awaited<ReturnType<typeof listHistory>> = [];
+      await wait(() => (void listHistory().then((l) => (saved = l)), saved.some((e) => e.tool === "transcribe")), 4000);
+      const rec = saved.find((e) => e.tool === "transcribe")!;
+      expect(rec).toMatchObject({ sourceName: "clip.mp4", lines: 2, preset: "ccy-long" });
+      expect(rec.service).toContain("ElevenLabs");
+      expect(rec.files[0].content).toBe(srt);
       // 回到校對，改過的字幕還在
       await clickText("回到校對");
       expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯然後回家"]);

@@ -570,9 +570,12 @@ export default function Transcribe() {
   const foreignCount = cues.filter((c) => c.lang === "ms" || c.lang === "en").length;
   const zhCues = useMemo(() => (foreignCount ? cues.map((c) => ({ ...c, text: zhOnlyText(c, foreignMode) })) : cues), [cues, foreignMode, foreignCount]);
   function downloadSrt() {
-    downloadText(cuesToSrt(zhCues), `${name}.srt`);
+    const text = cuesToSrt(zhCues);
+    downloadText(text, `${name}.srt`);
     setDownloaded(true);
-    markDownloaded();
+    // 存進「紀錄」：實際下載的內容和用的服務
+    const service = [`${provider.short} ${model}`, second ? "第二家比對" : "", ai ? "Claude 校對" : ""].filter(Boolean).join(" ＋ ");
+    markDownloaded({ srt: text, service, fileName: file?.name });
   }
   const name = file ? baseName(file.name) : "subtitle";
   // 短影片：字幕加上字卡，預覽和匯出 Premiere 用

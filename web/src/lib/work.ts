@@ -1,11 +1,18 @@
-// 自動存檔：影音轉字幕的進度存在這台電腦的瀏覽器（localStorage），
+// 自動存檔：影音轉字幕的進度存在這台電腦的瀏覽器（和「紀錄」共用 store.ts 的資料庫，放在 kv 的 work.transcribe），
 // 重新整理、關掉分頁、網站出錯後都可以接著做，或至少把字幕下載回來。
 // 影片檔本身太大存不了，接著做時要重新選同一個檔案。
+//
+// 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
+// 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
+import { recordTranscribe } from "./history";
 import type { ReviewedCue } from "./review";
+import { kvDelete, kvGet, kvSet } from "./store";
 import { cuesToSrt, type ChunkResult } from "./transcribe";
 
 export type SavedWork = {
   v: 1;
+  /** 這份工作的編號：同一份工作下載好幾次，紀錄裡也只有一筆 */
+  id?: string;
   savedAt: number;
   fileName: string;
   fileSize: number;
@@ -22,8 +29,13 @@ export type SavedWork = {
   downloaded: boolean;
 };
 
-const KEY = "atsub.work.transcribe";
-const MAX_RAW = 1_500_000;
+/** 舊版存在 localStorage 的位置，搬到資料庫後刪掉 */
+export const LEGACY_KEY = "atsub.work.transcribe";
+export const WORK_KEY = "work.transcribe";
+// 資料庫的空間比 localStorage 大很多，原始結果可以多存一點
+const MAX_RAW = 8_000_000;
+/** 下載後等多久才記進紀錄（要比自動存檔的半秒久） */
+const RECORD_DELAY = 700;
 
 /** 同一個分頁裡切換頁面時留著影片檔，回來就不用重選 */
 let keptFile: File | null = null;
@@ -34,44 +46,124 @@ export function sameFile(f: File, w: Pick<SavedWork, "fileName" | "fileSize" | "
   return f.name === w.fileName && f.size === w.fileSize && (!w.fileModified || f.lastModified === w.fileModified);
 }
 
-export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
-  if (!w.cues.length) return false;
-  const full: SavedWork = { ...w, v: 1, savedAt: Date.now() };
-  const raw = JSON.stringify({ r: full.result, s: full.second }).length;
-  const attempts: SavedWork[] = raw > MAX_RAW ? [{ ...full, result: null, second: null }] : [full, { ...full, result: null, second: null }];
-  for (const a of attempts) {
+export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+let cache: SavedWork | null = null;
+let chain: Promise<unknown> = Promise.resolve();
+
+/** 背景寫入排隊進行，順序和呼叫的順序一樣 */
+function queue(fn: () => Promise<unknown>) {
+  chain = chain.then(fn).catch(() => {});
+  return chain;
+}
+
+/** 等背景寫入做完（測試和匯出前用） */
+export function workSaved(): Promise<unknown> {
+  return chain;
+}
+
+function valid(w: unknown): w is SavedWork {
+  const s = w as SavedWork | null;
+  return !!s && s.v === 1 && Array.isArray(s.cues) && s.cues.length > 0;
+}
+
+/**
+ * 網站打開時呼叫一次：把資料庫裡的存檔讀進記憶體。
+ * 舊版存在 localStorage 的存檔會搬進資料庫（比較新的那份留下來），搬完把舊的刪掉。
+ */
+export async function hydrateWork(): Promise<void> {
+  let legacy: SavedWork | null = null;
+  let hasLegacy = false;
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(LEGACY_KEY) : null;
+    hasLegacy = raw !== null;
+    if (raw) legacy = JSON.parse(raw) as SavedWork;
+  } catch {
+    // 壞掉的舊存檔就當作沒有
+  }
+  let stored: SavedWork | null = null;
+  try {
+    const v = await kvGet<SavedWork>(WORK_KEY);
+    if (valid(v)) stored = v;
+  } catch {
+    // 讀不到就當作沒有
+  }
+  const candidates = [stored, valid(legacy) ? legacy : null, cache].filter((w): w is SavedWork => !!w);
+  let best = candidates.sort((a, b) => b.savedAt - a.savedAt)[0] ?? null;
+  if (best && !best.id) best = { ...best, id: newId() };
+  if (best && best !== stored) {
     try {
-      localStorage.setItem(KEY, JSON.stringify(a));
-      return true;
+      await kvSet(WORK_KEY, best);
     } catch {
-      // 空間不夠就少存一點：先拿掉原始結果，字幕一定要在
+      // 寫不進去：舊的先留著，下次再搬
+      cache = best;
+      return;
     }
   }
-  return false;
+  if (hasLegacy) {
+    try {
+      localStorage.removeItem(LEGACY_KEY);
+    } catch {
+      // 不重要
+    }
+  }
+  cache = best;
+}
+
+function strip(w: SavedWork): SavedWork {
+  return { ...w, result: null, second: null };
+}
+
+export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
+  if (!w.cues.length) return false;
+  // 同一支影片延用原來的編號；換了影片就是新的一份工作
+  const same = cache && cache.fileName === w.fileName && cache.fileSize === w.fileSize && cache.fileModified === w.fileModified;
+  const id = w.id ?? (same ? cache?.id : undefined) ?? newId();
+  let full: SavedWork = { ...w, id, v: 1, savedAt: Date.now() };
+  // 原始結果太大就只存字幕
+  if (JSON.stringify({ r: full.result, s: full.second }).length > MAX_RAW) full = strip(full);
+  cache = full;
+  queue(async () => {
+    try {
+      await kvSet(WORK_KEY, full);
+    } catch {
+      // 空間不夠就少存一點：先拿掉原始結果，字幕一定要在
+      await kvSet(WORK_KEY, strip(full));
+    }
+  });
+  return true;
 }
 
 export function loadWork(): SavedWork | null {
-  try {
-    const w = JSON.parse(localStorage.getItem(KEY) ?? "null") as SavedWork | null;
-    if (w && w.v === 1 && Array.isArray(w.cues) && w.cues.length) return w;
-  } catch {
-    // 壞掉的存檔就當作沒有
-  }
-  return null;
+  return cache;
 }
 
 export function clearWork() {
-  try {
-    localStorage.removeItem(KEY);
-  } catch {
-    // 不重要
-  }
+  cache = null;
+  queue(() => kvDelete(WORK_KEY));
 }
 
-export function markDownloaded() {
+/**
+ * 下載了字幕：記下來，並存進「紀錄」（同一份工作只有一筆，再下載就更新那一筆）。
+ * info.srt 是實際下載的內容（例如外語句子已經換成標記），沒給就用存檔的字幕產生；
+ * info.service 是用的服務和模型。
+ */
+export function markDownloaded(info?: { srt?: string; service?: string; fileName?: string }, delay = RECORD_DELAY): Promise<void> {
   const w = loadWork();
-  if (w) saveWork({ ...w, downloaded: true });
+  if (w && (!info?.fileName || info.fileName === w.fileName)) saveWork({ ...w, downloaded: true });
+  // 自動存檔停半秒才存，等它存好再記進紀錄，才會是最新的字幕和同一支影片
+  return new Promise<void>((resolve) =>
+    setTimeout(() => {
+      const now = loadWork();
+      if (!now || (info?.fileName && info.fileName !== now.fileName)) return resolve();
+      recordTranscribe(now, info).then(
+        () => resolve(),
+        () => resolve(),
+      );
+    }, delay),
+  );
 }
+
 
 export function savedSrt(w: SavedWork): string {
   return cuesToSrt(w.cues);
@@ -82,7 +174,11 @@ export function workName(w: SavedWork): string {
 }
 
 /** 「12 月 20 日 14:05」 */
-export function savedTime(w: SavedWork): string {
-  const d = new Date(w.savedAt);
+export function formatTime(t: number): string {
+  const d = new Date(t);
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function savedTime(w: SavedWork): string {
+  return formatTime(w.savedAt);
 }

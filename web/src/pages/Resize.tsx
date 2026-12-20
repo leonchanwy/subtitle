@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Alert, Field, FileDrop, PageHeader, Result, RunButton, Section } from "../components";
 import { baseName, downloadText, readFileText } from "../lib/srt";
 import { srtToTtml } from "../lib/ttml";
+import { recordOutput } from "../lib/history";
 
 export default function Resize() {
   const [size1, setSize1] = useState(71);
@@ -14,7 +15,12 @@ export default function Resize() {
     if (!file) return;
     setError(null);
     try {
-      setXml(srtToTtml(await readFileText(file), size1, size2));
+      const text = await readFileText(file);
+      const out = srtToTtml(text, size1, size2);
+      setXml(out);
+      // 存進「紀錄」
+      const lines = text.split(/\r?\n\s*\r?\n/).filter((b) => b.includes("-->")).length;
+      void recordOutput("resize", file.name, { label: `TTML（${size1}px／${size2}px）`, name: `${baseName(file.name)}_resized.xml`, content: out, mime: "application/xml" }, lines, `${size1}|${size2}`).catch(() => {});
     } catch (e) {
       setError(String((e as Error).message ?? e));
     }
