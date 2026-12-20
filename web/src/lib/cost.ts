@@ -32,17 +32,28 @@ export function sttCost(provider: ProviderId, model: string, minutes: number): n
 }
 
 /**
- * Claude Opus 斷句加校對的估算：
- * 中文說話大約每秒 4 個字，每 450 字一段；每段送出提示詞和逐字稿（有第二家就多一份），
- * 回傳每行的原文和校對後文字，加上 AI 思考的 token。
+ * Claude Opus 校對的估算：
+ * 中文說話大約每秒 4 個字，每句平均 6 個字；每 1,100 字一段。
+ * 送出：提示詞和專有名詞表、編號加字幕（有第二家就多一份參考）。
+ * 回傳：只有要改的句子，大約兩成，加上 AI 思考的 token。
  */
 export function opusCost(minutes: number, withAlt: boolean): number {
   const chars = minutes * 60 * 4;
+  const lines = chars / 6;
+  const chunks = Math.max(1, Math.ceil(chars / 1100));
+  const tokensPerChar = 1.3;
+  const input = chunks * 1400 + chars * tokensPerChar * (withAlt ? 2 : 1) + lines * 3;
+  const output = lines * 0.2 * 45 + chunks * 2000;
+  return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
+}
+
+/** 改成只回傳修改之前（整份重寫）的估算，報告比較用 */
+export function opusCostFullRewrite(minutes: number, withAlt: boolean): number {
+  const chars = minutes * 60 * 4;
   const chunks = Math.max(1, Math.ceil(chars / 450));
   const perChunkChars = chars / chunks;
-  const tokensPerChar = 1.3;
-  const input = chunks * (1100 + perChunkChars * tokensPerChar * (withAlt ? 2 : 1));
-  const output = chunks * (perChunkChars * tokensPerChar * 2.2 + 2500);
+  const input = chunks * (1100 + perChunkChars * 1.3 * (withAlt ? 2 : 1));
+  const output = chunks * (perChunkChars * 1.3 * 2.2 + 2500);
   return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
 }
 

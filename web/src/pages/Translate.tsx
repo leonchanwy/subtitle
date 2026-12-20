@@ -4,7 +4,7 @@ import { useKeys } from "../lib/keys";
 import {
   type ApiProvider,
   CLAUDE_MODELS,
-  DEFAULT_CLAUDE_MODEL,
+  DEFAULT_TRANSLATE_MODEL,
   DEFAULT_OPENAI_MODEL,
   friendlyError,
   isReasoningModel,
@@ -24,11 +24,11 @@ const ICONS: Record<BatchStatus["status"], string> = { pending: "⏳", running: 
 
 export default function Translate() {
   const { keys } = useKeys();
-  const [provider, setProvider] = useState<ApiProvider>("OpenAI");
+  const [provider, setProvider] = useState<ApiProvider>("Claude");
   const apiKey = provider === "OpenAI" ? keys.openai : keys.anthropic;
 
   const [openaiModels, setOpenaiModels] = useState<string[]>([DEFAULT_OPENAI_MODEL]);
-  const [model, setModel] = useState(DEFAULT_OPENAI_MODEL);
+  const [model, setModel] = useState(DEFAULT_TRANSLATE_MODEL);
   // 從影音轉字幕（CCY 長影片）接過來時，預設翻成馬來文、下載 CCY 雙語格式
   const [handoff] = useState(() => takeHandoff());
   const ccy = handoff?.preset === "ccy-long";
@@ -69,7 +69,7 @@ export default function Translate() {
   }, [provider, keys.openai]);
 
   useEffect(() => {
-    setModel(provider === "Claude" ? DEFAULT_CLAUDE_MODEL : openaiModels.includes(DEFAULT_OPENAI_MODEL) ? DEFAULT_OPENAI_MODEL : openaiModels[0]);
+    setModel(provider === "Claude" ? DEFAULT_TRANSLATE_MODEL : openaiModels.includes(DEFAULT_OPENAI_MODEL) ? DEFAULT_OPENAI_MODEL : openaiModels[0]);
   }, [provider]);
 
   const models = provider === "Claude" ? CLAUDE_MODELS : openaiModels;
@@ -173,8 +173,8 @@ export default function Translate() {
               onChange={setProvider}
               disabled={running}
               options={[
+                { value: "Claude", label: "Claude（推薦）" },
                 { value: "OpenAI", label: "OpenAI" },
-                { value: "Claude", label: "Claude" },
               ]}
             />
           </Field>
@@ -192,12 +192,14 @@ export default function Translate() {
               <small>前後用詞更一致，但比較慢；取消勾選會同時翻 5 批。</small>
             </span>
           </label>
+          {provider === "OpenAI" && (
           <Field
-            label={`Temperature：${temperature.toFixed(1)}${provider === "Claude" ? "（Claude 會忽略）" : ""}`}
+            label={`Temperature：${temperature.toFixed(1)}`}
             hint="數值低（0.1–0.3）翻譯比較一致；數值高比較有創意但可能不穩定。"
           >
             <input type="range" min={0} max={2} step={0.1} value={temperature} onChange={(e) => setTemperature(+e.target.value)} disabled={running} />
           </Field>
+          )}
           {showEffort && (
             <Field label="推理強度 Reasoning Effort" hint="none 會使用上面的 Temperature；low 以上會忽略 Temperature。一般翻譯建議 none。">
               <select value={effort} onChange={(e) => setEffort(e.target.value)} disabled={running}>

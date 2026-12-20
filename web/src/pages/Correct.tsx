@@ -1,14 +1,16 @@
 import { useRef, useState } from "react";
-import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, Progress, RunButton, Section } from "../components";
+import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, Progress, RunButton, Section, Segmented } from "../components";
 import { useKeys } from "../lib/keys";
-import { friendlyError } from "../lib/llm";
-import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_TERMS, buildSrt, correctAll, loadTerms, saveTerms, validateSrt } from "../lib/corrector";
+import { type ApiProvider, CLAUDE_MODELS, friendlyError } from "../lib/llm";
+import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, DEFAULT_TERMS, buildSrt, correctAll, loadTerms, saveTerms, validateSrt } from "../lib/corrector";
 import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
 
 export default function Correct() {
   const { keys } = useKeys();
   const [terms, setTerms] = useState(() => loadTerms().join("\n"));
-  const [model, setModel] = useState(DEFAULT_CORRECTOR_MODEL);
+  const [provider, setProvider] = useState<ApiProvider>("Claude");
+  const [model, setModel] = useState(DEFAULT_CORRECT_MODEL);
+  const apiKey = provider === "Claude" ? keys.anthropic : keys.openai;
   const [handoff] = useState(() => takeHandoff());
   const [file, setFile] = useState<File | null>(handoff?.file ?? null);
   const [running, setRunning] = useState(false);
@@ -22,7 +24,7 @@ export default function Correct() {
   const termList = () => terms.split("\n").map((t) => t.trim()).filter(Boolean);
 
   async function run() {
-    if (!file || !keys.openai) return;
+    if (!file || !apiKey) return;
     setError(null);
     setCues(null);
     setEdits({});
@@ -37,7 +39,7 @@ export default function Correct() {
     setRunning(true);
     setProgress(0);
     try {
-      const r = await correctAll(keys.openai, model, srt, termList(), setProgress, ctrl.signal);
+      const r = await correctAll(provider, apiKey, model, srt, termList(), setProgress, ctrl.signal);
       setCues(r.cues);
     } catch (e) {
       setError(friendlyError(e));
@@ -70,12 +72,35 @@ export default function Correct() {
           </div>
         </Advanced>
         <Advanced title="模型" summary={model}>
-          <Field label="OpenAI 模型">
-            <input value={model} onChange={(e) => setModel(e.target.value)} disabled={running} />
+          <Field label="AI 服務">
+            <Segmented
+              label="AI 服務"
+              value={provider}
+              onChange={(v) => {
+                setProvider(v);
+                setModel(v === "Claude" ? DEFAULT_CORRECT_MODEL : DEFAULT_CORRECTOR_MODEL);
+              }}
+              disabled={running}
+              options={[
+                { value: "Claude", label: "Claude（推薦）" },
+                { value: "OpenAI", label: "OpenAI" },
+              ]}
+            />
+          </Field>
+          <Field label="模型">
+            {provider === "Claude" ? (
+              <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
+                {CLAUDE_MODELS.map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            ) : (
+              <input value={model} onChange={(e) => setModel(e.target.value)} disabled={running} />
+            )}
           </Field>
         </Advanced>
-        <NeedKeys ids={["openai"]} />
-        <RunButton running={running} disabled={!file || !keys.openai} onRun={run} onStop={() => abort.current?.abort()} label="開始修正" runningLabel="修正中…" />
+        <NeedKeys ids={[provider === "Claude" ? "anthropic" : "openai"]} />
+        <RunButton running={running} disabled={!file || !apiKey} onRun={run} onStop={() => abort.current?.abort()} label="開始修正" runningLabel="修正中…" />
         {running && <Progress value={progress} label="修正中" />}
         {error && <Alert kind="error">{error}</Alert>}
       </Section>

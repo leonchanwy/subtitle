@@ -1,7 +1,8 @@
 // 字幕錯字修正：逐條請模型依詞彙表校正（對應 SubtitleX 的 subtitle_corrector）
-import { openaiClient } from "./llm";
+import { type ApiProvider, claudeText, openaiClient } from "./llm";
 
 export const DEFAULT_CORRECTOR_MODEL = "gpt-4o-2024-08-06";
+export { DEFAULT_CORRECT_MODEL } from "./llm";
 export const DEFAULT_TERMS = [
   "Bidayuh", "Iban", "Melanau", "Kayan", "Kenyah", "Lun Bawang", "Long Sukang",
   "Dusun", "Rungus", "Orang Sungai", "Bajau", "Sarawak", "Kuching", "Sibu",
@@ -91,6 +92,7 @@ function systemPrompt(terms: string[]): string {
 export type CorrectedCue = Cue & { original: string };
 
 export async function correctAll(
+  provider: ApiProvider,
   apiKey: string,
   model: string,
   srt: string,
@@ -98,7 +100,7 @@ export async function correctAll(
   onProgress?: (f: number) => void,
   signal?: AbortSignal,
 ): Promise<{ cues: CorrectedCue[]; changes: { index: string; original: string; corrected: string }[] }> {
-  const client = openaiClient(apiKey);
+  const client = provider === "OpenAI" ? openaiClient(apiKey) : null;
   const cues = parseCues(srt);
   const system = systemPrompt(terms);
   const out: CorrectedCue[] = new Array(cues.length);
@@ -109,17 +111,25 @@ export async function correctAll(
       const i = next++;
       const c = cues[i];
       const original = c.content.trim();
-      const params: Record<string, unknown> = {
-        model,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: `以下是一段需要校正的字幕文本：\n\n${original}` },
-        ],
-      };
-      // 推理模型（gpt-5、o 系列）不接受自訂 temperature
-      if (!/^(gpt-5|o1|o3)/.test(model.toLowerCase())) params.temperature = 0.1;
-      const res = (await client.chat.completions.create(params as never, { signal })) as { choices: { message: { content: string | null } }[] };
-      out[i] = { ...c, original, content: (res.choices[0]?.message?.content ?? "").trim() };
+      const user = `以下是一段需要校正的字幕文本：\n\n${original}`;
+      let text: string;
+      if (client) {
+        const params: Record<string, unknown> = {
+          model,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: user },
+          ],
+        };
+        // 推理模型（gpt-5、o 系列）不接受自訂 temperature
+        if (!/^(gpt-5|o1|o3)/.test(model.toLowerCase())) params.temperature = 0.1;
+        const res = (await client.chat.completions.create(params as never, { signal })) as { choices: { message: { content: string | null } }[] };
+        text = res.choices[0]?.message?.content ?? "";
+      } else {
+        // 每句很短，用低思考強度就夠，也比較快
+        text = await claudeText(apiKey, { model, system, messages: [{ role: "user", content: user }], maxTokens: 4000, effort: "low" }, signal);
+      }
+      out[i] = { ...c, original, content: text.trim() || original };
       done++;
       onProgress?.(done / cues.length);
     }

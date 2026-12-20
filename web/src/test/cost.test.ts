@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimate, formatUsd, opusCost, sttCost } from "../lib/cost";
+import { estimate, formatUsd, opusCost, opusCostFullRewrite, sttCost } from "../lib/cost";
 
 describe("成本估算", () => {
   it("轉錄依每小時價格算", () => {
@@ -7,9 +7,10 @@ describe("成本估算", () => {
     expect(sttCost("groq", "whisper-large-v3-turbo", 30)).toBeCloseTo(0.02);
     expect(sttCost("gemini", "gemini-transcribe-1", 60)).toBeNull();
   });
-  it("Claude Opus 大約每小時 US$2–3", () => {
-    expect(opusCost(60, false)).toBeGreaterThan(1.5);
-    expect(opusCost(60, false)).toBeLessThan(4);
+  it("Claude Opus 只回傳修改，比整份重寫便宜一半以上", () => {
+    expect(opusCost(60, false)).toBeGreaterThan(0.5);
+    expect(opusCost(60, false)).toBeLessThan(2);
+    expect(opusCost(27, true)).toBeLessThan(opusCostFullRewrite(27, true) / 2);
     expect(opusCost(60, true)).toBeGreaterThan(opusCost(60, false));
   });
   it("加總，未知價格另外列出", () => {

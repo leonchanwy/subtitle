@@ -3,7 +3,8 @@ import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Pro
 import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
 import { decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
 import { PRICES_CHECKED, PRICE_NOTES, estimate, formatUsd } from "../lib/cost";
-import { applyReplacementsToLines, convertLinesToTraditional, parseKeywordRules } from "../lib/exactsub";
+import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
+import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
 import { useKeys } from "../lib/keys";
 import { friendlyError } from "../lib/llm";
 import {
@@ -18,7 +19,7 @@ import {
   optionsFromPreset,
   presetsFor,
 } from "../lib/presets";
-import { type ReviewedCue, opusSegment } from "../lib/review";
+import { type ReviewedCue, opusReview } from "../lib/review";
 import { baseName, downloadText, handOff } from "../lib/srt";
 import {
   type ChunkResult,
@@ -120,7 +121,7 @@ function CostLine({ cost, providers }: { cost: ReturnType<typeof estimate> | nul
 }
 
 type SegMode = "rule" | "opus";
-type AiOutcome = { cues: ReviewedCue[]; matchRate: number; maxChars: number; presetId: PresetId; fixed: number; unsure: number };
+type AiOutcome = { cues: ReviewedCue[]; maxChars: number; presetId: PresetId; fixed: number; unsure: number };
 
 export default function Transcribe() {
   const { keys } = useKeys();
@@ -135,7 +136,9 @@ export default function Transcribe() {
   const [model, setModel] = useState(provider.models[0].id);
   const [language, setLanguage] = useState("zh");
   const [prompt, setPrompt] = useState("繁體！");
-  const [glossary, setGlossary] = useState("");
+  const [glossary, setGlossaryState] = useState<Glossary>(() => loadGlossary(initialPreset));
+  const [showGlossary, setShowGlossary] = useState(false);
+  const [names, setNames] = useState("");
   const [toTraditional, setToTraditional] = useState(true);
   const [mode, setMode] = useState<SegMode>(window.location.hash.includes("exactsub") ? "opus" : "rule");
   const [extraPrompt, setExtraPrompt] = useState("");
@@ -189,7 +192,7 @@ export default function Transcribe() {
   const useDual = mode === "opus" && dual;
   const ready = !!file && hasKeyFor(provider) && (mode === "rule" || !!keys.anthropic) && (!useDual || (hasKeyFor(secondProvider) && secondId !== providerId));
   const running = stage !== null;
-  const rules = useMemo(() => parseKeywordRules(glossary), [glossary]);
+  const rules = useMemo(() => glossaryRules(glossary, episodeNames(names)), [glossary, names]);
   const reachable = result ? 5 : file ? 3 : 1;
 
   function go(n: number) {
@@ -215,6 +218,7 @@ export default function Transcribe() {
     const p = getPreset(id);
     setPresetId(id);
     store(PRESET_KEY, id);
+    setGlossaryState(loadGlossary(id));
     setSegOpt(optionsFromPreset(p, result?.text ?? ""));
     if (p.kind !== kind) setLookState(loadLook(p.kind));
   }
@@ -234,7 +238,7 @@ export default function Transcribe() {
   }
 
   async function transcribeWith(p: ProviderDef, mdl: string, samples: Float32Array, signal: AbortSignal, onProgress: (f: number) => void): Promise<ChunkResult> {
-    const terms = [...rules.keepTerms, ...rules.replacements.map(([, to]) => to)];
+    const terms = rules.terms;
     let r = await transcribeChunks(
       p,
       {
@@ -261,19 +265,20 @@ export default function Transcribe() {
   }
 
   async function runOpus(r: ChunkResult, alt: ChunkResult | null, opt: SegmentOptions, ctrl: AbortController): Promise<AiOutcome> {
-    setStage(alt ? "Claude Opus 比對兩份轉錄、斷句和校對中…" : "Claude Opus 斷句和校對中…");
+    setStage(alt ? "Claude Opus 比對兩份轉錄、校對字和斷點中…" : "Claude Opus 校對字和斷點中…");
     setProgress(0);
-    const res = await opusSegment(r, alt, {
+    const res = await opusReview(buildPresetCues(r, opt), alt, {
       apiKey: keys.anthropic,
       preset,
       maxChars: opt.maxChars,
+      punct: opt.punct,
+      terms: rules.terms,
       extraPrompt,
       signal: ctrl.signal,
       onProgress: (d, t) => setProgress(t ? d / t : 1),
     });
     const out = {
       cues: res.cues,
-      matchRate: res.matchRate,
       maxChars: opt.maxChars,
       presetId,
       fixed: res.cues.filter((c) => c.review?.status === "fixed").length,
@@ -373,7 +378,7 @@ export default function Transcribe() {
       })
     : null;
 
-  const advancedSummary = [provider.models.find((m) => m.id === model)?.id, toTraditional ? "轉繁體" : null, glossary.trim() ? `詞彙表 ${rules.replacements.length + rules.keepTerms.length} 個` : null, mode === "opus" && extraPrompt.trim() ? "有額外指令" : null]
+  const advancedSummary = [provider.models.find((m) => m.id === model)?.id, toTraditional ? "轉繁體" : null, mode === "opus" && extraPrompt.trim() ? "有額外指令" : null]
     .filter(Boolean)
     .join(" · ");
 
@@ -435,6 +440,43 @@ export default function Transcribe() {
               <span className="preset-sub">{preset.desc}</span>
             </div>
           )}
+          <button type="button" className="link-btn" onClick={() => setShowGlossary(!showGlossary)} aria-expanded={showGlossary}>
+            專有名詞表（{countTerms(glossary)} 個）{showGlossary ? "▴" : "▾"}
+          </button>
+          {showGlossary && (
+            <div className="glossary-panel">
+              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，Claude 校對時也會照這些寫法改；常被聽錯的可以寫成「聽錯=正確」。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
+              <div className="glossary-grid">
+                {GROUPS.map((g) => (
+                  <label key={g} className="glossary-group">
+                    <span>
+                      <strong>{GROUP_LABELS[g].title}</strong> <small>{GROUP_LABELS[g].hint}</small>
+                    </span>
+                    <textarea
+                      rows={5}
+                      value={glossary[g]}
+                      aria-label={GROUP_LABELS[g].title}
+                      onChange={(e) => {
+                        const next = { ...glossary, [g]: e.target.value };
+                        setGlossaryState(next);
+                        saveGlossary(presetId, next);
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => {
+                  saveGlossary(presetId, null);
+                  setGlossaryState(defaultGlossary(presetId));
+                }}
+              >
+                恢復預設名單
+              </button>
+            </div>
+          )}
           <div className="wizard-nav">
             <button className="btn" onClick={() => go(1)}>
               上一步
@@ -470,6 +512,10 @@ export default function Transcribe() {
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="option-row">
+              <span className="option-label">這集人名</span>
+              <input value={names} onChange={(e) => setNames(e.target.value)} disabled={running} placeholder="來賓、受訪者的名字，用逗號分開（可以不填）" aria-label="這一集的人名" />
             </div>
             <div className="option-row">
               <span className="option-label">斷句校對</span>
@@ -535,9 +581,6 @@ export default function Transcribe() {
                 </Field>
               )}
             </div>
-            <Field label="詞彙表" hint="一行一組：「原詞=修正詞」會在字幕裡取代；沒有等號的詞會原樣保留，也會幫轉錄服務辨認人名、地名。">
-              <textarea rows={3} placeholder={"王小明=小明\nAmy"} value={glossary} onChange={(e) => setGlossary(e.target.value)} disabled={running} />
-            </Field>
             <label className="check">
               <input type="checkbox" checked={toTraditional} onChange={(e) => setToTraditional(e.target.checked)} disabled={running} />
               <span>
@@ -590,7 +633,7 @@ export default function Transcribe() {
             <h2 className="wizard-title">在影片上校對</h2>
             <span className="result-note">
               {cues.length} 句 · {preset.label}
-              {mode === "opus" && ai ? ` · Claude 校對過 · 對齊 ${Math.round(ai.matchRate)}%` : ""}
+              {mode === "opus" && ai ? " · Claude 校對過" : ""}
               {edits ? " · 有修改" : ""}
             </span>
           </div>

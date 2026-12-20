@@ -4,9 +4,8 @@ import { FAIL_MARKER_EN, FAIL_MARKER_ZH, MISSING_MARKER_EN, MISSING_MARKER_ZH } 
 import {
   type ApiProvider,
   AuthenticationError,
-  CLAUDE_MAX_TOKENS,
   QuotaExceededError,
-  anthropicClient,
+  claudeText,
   isAuthError,
   isQuotaError,
   isReasoningModel,
@@ -199,16 +198,8 @@ async function callOpenAI(opts: TranslateOptions, messages: { role: "system" | "
 }
 
 async function callClaude(opts: TranslateOptions, system: string, messages: Message[]): Promise<string> {
-  const client = anthropicClient(opts.apiKey);
   // 目前的 Claude 模型只接受預設取樣，所以不送 temperature
-  const res = await client.messages.create(
-    { model: opts.model, max_tokens: CLAUDE_MAX_TOKENS, system, messages },
-    { signal: opts.signal },
-  );
-  return res.content
-    .filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
-    .map((b) => b.text)
-    .join("");
+  return claudeText(opts.apiKey, { model: opts.model, system, messages: messages as { role: "user" | "assistant"; content: string }[] }, opts.signal);
 }
 
 export class SubtitleTranslator {
