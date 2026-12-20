@@ -7,6 +7,7 @@ import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloa
 import { PRICES_CHECKED, PRICE_NOTES, aboutUsd, estimate, formatUsd, opusCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
 import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
+import { GlossaryIO } from "../GlossaryIO";
 import { useKeys } from "../lib/keys";
 import { friendlyError } from "../lib/llm";
 import {
@@ -708,7 +709,7 @@ export default function Transcribe() {
           </button>
           {showGlossary && (
             <div className="glossary-panel">
-              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，Claude 校對時也會照這些寫法改；常被聽錯的可以寫成「聽錯=正確」。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
+              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，Claude 校對時也會照這些寫法改。完整寫法是「聽錯1／聽錯2=正確寫法 | 馬來文」，聽錯和馬來文都可以不寫。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
               <div className="glossary-grid">
                 {GROUPS.map((g) => (
                   <label key={g} className="glossary-group">
@@ -728,6 +729,14 @@ export default function Transcribe() {
                   </label>
                 ))}
               </div>
+              <GlossaryIO
+                glossary={glossary}
+                presetId={presetId}
+                onChange={(next) => {
+                  setGlossaryState(next);
+                  saveGlossary(presetId, next);
+                }}
+              />
               <button
                 type="button"
                 className="btn small"

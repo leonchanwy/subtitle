@@ -2313,4 +2313,36 @@ button.check-item:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
+.glossary-io {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.glossary-io-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.glossary-import {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  font-size: 13px;
+}
+.glossary-import p {
+  margin: 0;
+}
+.glossary-import-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
