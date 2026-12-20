@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type Provider, clearKeys, setKey, setRemember, useKeys } from "./lib/keys";
+import { CHECKABLE, type CheckResult, cachedCheck, checkKey, rememberCheck } from "./lib/keycheck";
 
 // ---------- API key 面板（從右邊滑出來） ----------
 
@@ -53,9 +54,54 @@ export function useKeyCount() {
   return KEY_GROUPS.flatMap((g) => g.fields).filter((f) => !f.url && keys[f.id]).length;
 }
 
-function KeyInput({ f, value, autoFocus }: { f: KeyField; value: string; autoFocus: boolean }) {
+const CHECK_ICON: Record<string, string> = { checking: "…", valid: "✓", invalid: "✕", unknown: "?" };
+
+/** 輸入停下來 0.8 秒後檢查 key；同一把 key 檢查過就不再呼叫 */
+function useKeyCheck(id: Provider, value: string, endpoint: string): CheckResult {
+  const [res, setRes] = useState<CheckResult>({ state: "idle", message: "" });
+  useEffect(() => {
+    const key = value.trim();
+    if (!CHECKABLE[id] || !key) {
+      setRes({ state: "idle", message: "" });
+      return;
+    }
+    const ep = id === "azure" ? endpoint : undefined;
+    const hit = cachedCheck(id, key, ep);
+    if (hit) {
+      setRes(hit);
+      return;
+    }
+    const ctrl = new AbortController();
+    setRes({ state: "checking", message: "檢查中…" });
+    const t = setTimeout(() => {
+      checkKey(id, key, { endpoint: ep, signal: ctrl.signal })
+        .then((r) => {
+          rememberCheck(id, key, ep, r);
+          setRes(r);
+        })
+        .catch(() => {});
+    }, 800);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+  }, [id, value, endpoint]);
+  return res;
+}
+
+export function KeyStatus({ r }: { r: CheckResult }) {
+  if (r.state === "idle") return null;
+  return (
+    <span className={`key-status ${r.state}`} title={r.message}>
+      <span aria-hidden>{CHECK_ICON[r.state]}</span> {r.state === "valid" ? "有效" : r.state === "invalid" ? "無效" : r.state === "checking" ? "檢查中" : "無法檢查"}
+    </span>
+  );
+}
+
+function KeyInput({ f, value, endpoint, autoFocus }: { f: KeyField; value: string; endpoint: string; autoFocus: boolean }) {
   const [show, setShow] = useState(false);
   const ref = useRef<HTMLInputElement>(null);
+  const check = useKeyCheck(f.id, value, endpoint);
   useEffect(() => {
     if (autoFocus) ref.current?.focus();
   }, [autoFocus]);
@@ -63,7 +109,7 @@ function KeyInput({ f, value, autoFocus }: { f: KeyField; value: string; autoFoc
     <label className="key-field">
       <span className="key-label">
         <strong>{f.label}</strong>
-        {value && !f.url && <span className="pill ok">已填</span>}
+        {value && !f.url && (check.state === "idle" ? <span className="pill ok">已填</span> : <KeyStatus r={check} />)}
         <small>{f.hint}</small>
       </span>
       <span className="key-input">
@@ -74,6 +120,8 @@ function KeyInput({ f, value, autoFocus }: { f: KeyField; value: string; autoFoc
           spellCheck={false}
           placeholder={f.placeholder}
           value={value}
+          aria-invalid={check.state === "invalid" || undefined}
+          className={check.state === "invalid" ? "bad" : check.state === "valid" ? "good" : undefined}
           onChange={(e) => setKey(f.id, e.target.value)}
         />
         {!f.url && value && (
@@ -82,6 +130,7 @@ function KeyInput({ f, value, autoFocus }: { f: KeyField; value: string; autoFoc
           </button>
         )}
       </span>
+      {value && !f.url && (check.state === "invalid" || check.state === "unknown") && <small className={`key-msg ${check.state}`}>{check.message}</small>}
     </label>
   );
 }
@@ -114,7 +163,7 @@ export function KeyDrawer() {
             <section key={g.title} className="key-group">
               <h3>{g.title}</h3>
               {g.fields.map((f) => (
-                <KeyInput key={f.id} f={f} value={keys[f.id]} autoFocus={focus === f.id} />
+                <KeyInput key={f.id} f={f} value={keys[f.id]} endpoint={keys.azureEndpoint} autoFocus={focus === f.id} />
               ))}
             </section>
           ))}
