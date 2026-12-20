@@ -6,7 +6,7 @@ import { msToSrtTime } from "./timesync";
 export type Word = { text: string; start: number; end: number };
 export type Segment = { text: string; start: number; end: number };
 export type ChunkResult = { words: Word[]; segments: Segment[]; text: string };
-export type Cue = { start: number; end: number; text: string; lang?: "zh" | "ms"; langUnsure?: boolean };
+export type Cue = { start: number; end: number; text: string; lang?: "zh" | "ms" | "en"; langUnsure?: boolean };
 
 export type TranscribeOptions = {
   apiKey: string;
@@ -165,7 +165,7 @@ export const PROVIDERS: ProviderDef[] = [
         form.append("language_code", "zh");
         if (o.model === "scribe_v3") form.append("secondary_language_codes", "ms");
       } else if (o.language) form.append("language_code", o.language);
-      for (const t of o.terms ?? []) form.append("keyterms", t);
+      for (const t of elevenKeyterms(o.terms ?? [])) form.append("keyterms", t);
       return { url: "https://api.elevenlabs.io/v1/speech-to-text", init: { method: "POST", headers: { "xi-api-key": o.apiKey }, body: form } };
     },
     parse(json) {
@@ -189,8 +189,9 @@ export const PROVIDERS: ProviderDef[] = [
     models: [{ id: "gemini-transcribe-1", label: "gemini-transcribe-1" }],
     chunkSec: 300, // 音訊放在請求裡送出，切小一點比較穩
     supportsPrompt: false,
+    // 官方文件的 custom_vocabulary 不能和逐字時間（timestamp_granularities）一起用，字幕一定要逐字時間，所以不送專有名詞
     supportsTerms: false,
-    note: "逐字時間戳，Google AI Studio 有免費額度（免費額度的資料會被 Google 拿去改進產品）。",
+    note: "逐字時間戳，Google AI Studio 有免費額度（免費額度的資料會被 Google 拿去改進產品）。Gemini 的專有名詞功能不能和逐字時間一起用，所以不會收到名單；Claude 校對時仍會照名單改。",
     async buildRequest(o, chunk) {
       const transcription_config: Json = { mode: { type: "verbatim", timestamp_granularities: ["word"] } };
       if (o.language === "zh+ms") transcription_config.language_codes = [GEMINI_LANG.zh, GEMINI_LANG.ms];
@@ -526,6 +527,36 @@ export function cuesToSrt(cues: Cue[]): string {
   return cues
     .map((c, i) => `${i + 1}\n${msToSrtTime(Math.round(c.start * 1000))} --> ${msToSrtTime(Math.round(c.end * 1000))}\n${c.text}\n`)
     .join("\n");
+}
+
+/**
+ * ElevenLabs 的 keyterms：官方文件寫每個最多 50 個字元、最多 5 個字、不能有 < > { } [ ] \，最多 1,000 個。
+ * 超過 100 個每次請求最少算 20 秒，這裡只送前 100 個（人名排最前面）。
+ */
+export function elevenKeyterms(terms: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of terms) {
+    const t = raw.replace(/[<>{}[\]\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 50);
+    if (!t || t.split(" ").length > 5 || out.includes(t)) continue;
+    out.push(t);
+  }
+  return out.slice(0, 100);
+}
+
+/**
+ * Whisper 類的服務（Groq、OpenAI）沒有專有名詞欄位，但會參考提示詞裡的寫法：把名單接在提示詞後面。
+ * Whisper 只看提示詞的最後 224 個 token，名單太長就截掉後面的（人名排最前面）。
+ */
+export function promptWithTerms(prompt: string, terms: string[], maxChars = 180): string {
+  const list: string[] = [];
+  let len = 0;
+  for (const t of terms) {
+    if (len + t.length + 1 > maxChars) break;
+    list.push(t);
+    len += t.length + 1;
+  }
+  if (!list.length) return prompt;
+  return [prompt.trim(), list.join("、")].filter(Boolean).join(" ");
 }
 
 export function parseTerms(text: string): string[] {

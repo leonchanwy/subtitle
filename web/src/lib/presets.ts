@@ -1,11 +1,49 @@
 // 字幕斷句風格（preset）和依停頓、語意切句的規則斷句。
-// CCY 長影片的數字是從 CCY 定稿字幕（18 分鐘訪談，743 句）歸納出來的。
+// CCY 長影片照 Leon 的「長影片字幕標準」（2026-12-20，整理自《種族奇事》國慶特輯 1,233 句）。
+// 短影片分成「創作短片」（照 Leon 的《短影片字幕標準》）和「節目短片」（Leon 量的最近 10 支節目短片）。
 import type { Cue, Word } from "./transcribe";
 import { isMostlyCjk } from "./transcribe";
+import { CREATIVE_LOOK, SHOW_LOOK, type ShortLook, type ShortStyleId } from "./shortStyle";
 
 export type VideoKind = "long" | "short";
-export type PresetId = "ccy-long" | "long" | "short";
-export type PunctMode = "ccy" | "basic" | "keep";
+export type PresetId = "ccy-long" | "long" | "short-creative" | "short-show";
+/**
+ * 標點規則：
+ * ccy：逗號換空格、問句留全形？、英文和中文之間空一格（CCY 長影片、節目短片）
+ * none：全部拿掉、中英文之間不空格（創作短片的小字）
+ * basic：只拿掉句尾標點；keep：保留
+ */
+export type PunctMode = "ccy" | "none" | "basic" | "keep";
+
+export const PRESET_IDS: PresetId[] = ["ccy-long", "long", "short-creative", "short-show"];
+
+/**
+ * 舊的存檔用的 id。舊版只有一個「短影片」（short），它的標點規則是全形問號、中英文之間空一格，
+ * 和節目短片一樣，所以沿用成節目短片。
+ */
+export const LEGACY_PRESET_IDS: Record<string, PresetId> = { short: "short-show" };
+
+/** 從存檔讀到的 id：新的照用，舊的換成新的，認不得的回傳 null */
+export function normalizePresetId(v: unknown): PresetId | null {
+  if (typeof v !== "string") return null;
+  if ((PRESET_IDS as string[]).includes(v)) return v as PresetId;
+  return LEGACY_PRESET_IDS[v] ?? null;
+}
+
+/** 舊 id 底下存的東西（斷句規則、名詞表）搬到新 id：新 id 還沒有存過才搬，搬完刪掉舊的 */
+export function migrateLegacyKey(id: PresetId, keyOf: (id: string) => string) {
+  try {
+    for (const [old, now] of Object.entries(LEGACY_PRESET_IDS)) {
+      if (now !== id) continue;
+      const v = localStorage.getItem(keyOf(old));
+      if (v === null) continue;
+      if (localStorage.getItem(keyOf(id)) === null) localStorage.setItem(keyOf(id), v);
+      localStorage.removeItem(keyOf(old));
+    }
+  } catch {
+    // 讀不了瀏覽器的存檔就算了
+  }
+}
 
 export type Preset = {
   id: PresetId;
@@ -28,42 +66,102 @@ export type Preset = {
   aiExample: { input: string; output: string[] };
   aiStyle: "youtube" | "tiktok";
   rules: string[];
+  /** 雙語字幕的馬來文規則（CCY 長影片） */
+  malay?: MalayRules;
+  /** 用字表：一行一組「錯的寫法=對的寫法」，例如 什麽=什麼 */
+  variants?: string;
+  /** 只有這些語助詞的短句會在交片前檢查裡列出來（沒有反應作用就刪掉） */
+  fillers?: string[];
+  /** 第 2 步「斷句風格」切換鈕上的短名稱 */
+  pickLabel?: string;
+  /** 短影片的畫面風格：字幕大小、位置、底框（預覽和匯出 Premiere 用） */
+  look?: ShortLook;
+  /** 說明數字從哪裡來（顯示在斷句規則面板） */
+  source?: string;
+  /** 進到校對時自動把字幕貼齊鏡頭切換；沒設定時短片開、長片關（見 autoCutAlignOf） */
+  autoCutAlign?: boolean;
 };
+
+/** 這個風格要不要自動對齊鏡頭：短片預設開，長片預設關 */
+export const autoCutAlignOf = (p: Pick<Preset, "kind" | "autoCutAlign">): boolean => p.autoCutAlign ?? p.kind === "short";
+
+export type MalayRules = {
+  /** 最多幾個字元（含空格） */
+  maxChars: number;
+  /** 每秒字元數：目標和上限 */
+  cpsTarget: number;
+  cpsMax: number;
+  /** 給翻譯模型的馬來文規則，一行一條 */
+  rules: string[];
+  /** 馬來文的人稱和語體，沒設定就用正式（saya／awak／kamu semua） */
+  register?: MalayRegister;
+  /** 一句話被切成好幾句字幕時，後半句的馬來文開頭用小寫（專有名詞除外） */
+  contLower?: boolean;
+};
+
+/** 馬來文人稱和語體：正式用 saya／awak／kamu semua，口語用 aku／kau／korang */
+export type MalayRegister = "formal" | "casual";
+export const MALAY_REGISTERS: { value: MalayRegister; label: string; prompt: string }[] = [
+  {
+    value: "formal",
+    label: "正式：saya／awak／kamu semua",
+    prompt:
+      "人稱和語體用正式說法：「我」寫 saya，「我們」寫 kami（包含聽的人時寫 kita），對一個人說「你」寫 awak，對一群人說「你們」寫 kamu semua，「他／她」寫 dia，「他們」寫 mereka。不要用 aku、kau、korang、kitorang、diorang、dorang 這些很口語的人稱，也不要用 gila 當「很」。句子還是要自然好懂，不用寫得像公文。",
+  },
+  {
+    value: "casual",
+    label: "口語：aku／kau／korang",
+    prompt:
+      "人稱和語體用馬來西亞年輕人平常講話的口語：「我」寫 aku，「你」寫 kau，「你們」寫 korang，「我們」寫 kitorang，「他們」寫 diorang。不要罵人的字眼。",
+  },
+];
+export const registerOf = (m?: Pick<MalayRules, "register">): MalayRegister => (m?.register === "casual" ? "casual" : "formal");
+
+export const CCY_MALAY_RULES: string[] = [
+  "寫意思，不逐字翻譯；用馬來西亞人平常講話的自然說法。",
+  "每句開頭大寫（一句話被切成好幾句字幕時，後半句照句子中間的寫法），句尾不加句號，也不留空格。",
+  "句子中間不用逗號、句號，停頓用一個空格。",
+  "中文是問句，馬來文也用半形問號 ?，兩行要一致。",
+  "引用別人的話用 “ ”，例如 “Tak apa”。",
+  "統一用 saja，不用 sahaja 或 saje。",
+  "金額寫 RM8（RM 和數字之間不加空格），範圍寫 RM5 hingga RM8；時間「四點」寫 pukul empat。",
+  "太長時依序縮短：先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法。",
+];
 
 export const PRESETS: Preset[] = [
   {
     id: "ccy-long",
     kind: "long",
     label: "CCY 長影片",
-    desc: "訪談、節目正片：短句、逗號換空格、問句留「？」",
-    maxChars: 13,
-    idealChars: 6,
+    desc: "中文在上、馬來文在下；中文最多 14 字、停頓用空格、問句用全形？",
+    maxChars: 14,
+    idealChars: 7,
     maxDuration: 3.5,
-    minDuration: 0.3,
+    minDuration: 0.8,
     hardGap: 0.6,
     fillGap: 0.6,
     punct: "ccy",
     aiStyle: "youtube",
     aiRules: [
-      "每行只有一行字，通常 4 到 11 個中文字，最多 13 個字（英文詞算短一點）。",
-      "照說話的停頓和意思斷開，一個意思一行；長句拆成幾行，不要硬塞。",
-      "「對」「嗯」「哦」這類回應詞，後面接的話很短就放同一行，用空格隔開；後面的話很長就自己一行。",
-      "連接詞（然後、所以、因為、可是、但是、就是）通常放在新一行的開頭。",
-      "語氣詞（了、嗎、吧、啊、嘛、啦、哦）留在上一行的結尾。",
-      "句中的逗號換成空格，不要句號和驚嘆號；問句在句尾加全形問號「？」。",
-      "英文詞（人名、LRT、OK）前後和中文之間空一格。",
+      "每句一行，中文 5 到 10 字為主，最多 14 個字；一個英文單字或一組數字算一個字。",
+      "跟著說話的停頓切，一句只講一個意思；不要把一個詞、人名或金額拆開。",
+      "換人說話就換一句，不把兩個人的話放在同一句。",
+      "照說話的方式寫，保留口語和語助詞，例如「啦、耶、叻、咩、咯」。",
+      "停頓用一個半形空格，例如「對 而且很熱」；問句一律用全形？，陳述句不加標點。",
+      "中文和英文、數字之間加一個空格，例如「搭 LRT 可以嗎？」；金額寫 RM8，RM 和數字之間不加空格，範圍寫「RM5 到 RM8」。",
+      "用繁體字，寫「什麼」「那麼」「禮券」，不寫「什麽」「那麽」「禮劵」。",
+      "只有「嗯、哦、對」的句子，沒有笑點或反應作用就刪掉（delete）；有反應作用的（例如「蛤？」）保留。",
+      "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
+      "中文的行裡夾的英文或馬來文一般詞語，寫成中文意思（例如 weekend 寫「週末」、parking 寫「停車場」）；人名、品牌、節目名、LRT、OK 和 RM 金額照原文。",
     ],
     aiExample: {
-      input: "對而且好貴我們台灣人就不在意排隊又怎樣Amy你最喜歡哪一家我們一起搭MRT過去好不好",
-      output: ["對 而且好貴", "我們台灣人就不在意", "排隊又怎樣", "Amy 你最喜歡哪一家？", "我們一起搭 MRT 過去", "好不好？"],
+      input: "對而且好熱我們馬來人就不介意曬黑又怎樣你最喜歡哪一站我們一起搭LRT過去好不好",
+      output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
     },
-    rules: [
-      "每句大多 4–11 字，最多 13 字",
-      "每句通常 1–2 秒，最長 3.5 秒",
-      "逗號換空格，問句留全形？",
-      "英文詞前後空一格",
-      "停頓不到 0.6 秒就一句接一句",
-    ],
+    rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 42 字元、每秒 17（上限 20）"],
+    malay: { maxChars: 42, cpsTarget: 17, cpsMax: 20, rules: CCY_MALAY_RULES, register: "formal", contLower: false },
+    variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼"].join("\n"),
+    fillers: ["嗯", "哦", "對", "喔", "噢"],
   },
   {
     id: "long",
@@ -86,38 +184,90 @@ export const PRESETS: Preset[] = [
     rules: ["每句最多 16 個字", "每句最長 6 秒", "保留標點"],
   },
   {
-    id: "short",
+    id: "short-creative",
     kind: "short",
-    label: "短影片",
-    desc: "Reels、Shorts、TikTok。每句很短、節奏快，適合放大字。",
-    maxChars: 8,
+    label: "創作短片",
+    pickLabel: "創作短片",
+    desc: "小字寫對白加黃色大字打重點；小字一行最多 12 字、不加標點、中英文之間不空格",
+    source: "照 Leon 的《短影片字幕標準》（2026-12-20）。小字 54 px（畫面寬 5%）、中心 y 1400；大字 120–170 px 先取 140 px、中心 y 1250。全部可以改。",
+    maxChars: 12,
+    idealChars: 7,
+    maxDuration: 3,
+    minDuration: 0.6,
+    hardGap: 0.4,
+    fillGap: 0.3,
+    punct: "none",
+    aiStyle: "tiktok",
+    aiRules: [
+      "小字一行，5 到 10 字為主，最多 12 個字；超過就拆成兩句。",
+      "跟著說話的停頓切，不等整句講完；不要把一個詞拆開，例如「氣泡水」不能斷成「氣泡／水」。",
+      "小字不加任何標點，停頓靠換下一句。",
+      "照說話的方式寫，保留「啊、哦、呢、吧」和馬來西亞華語的說法，例如「你給多一個機會」。",
+      "中英文之間不加空格，例如「很OK」；品牌名照官方大小寫；年代和數字用阿拉伯數字，例如「00後」「0糖」。",
+      "全片用繁體字，統一寫「為」，不用「爲」。",
+    ],
+    aiExample: {
+      input: "其實我覺得它喝起來就有一點海鹽的味道然後喝了過後就是很解渴啊你們覺得呢",
+      output: ["其實我覺得", "它喝起來就有一點海鹽的味道", "然後喝了過後", "就是很解渴啊", "你們覺得呢"],
+    },
+    rules: ["小字一行最多 12 字", "每句最短 0.6 秒", "不加標點", "中英文之間不空格"],
+    variants: ["爲=為", "你们=你們", "们=們", "个=個", "员=員", "够=夠", "没=沒", "盐=鹽", "過后=過後", "什麽=什麼"].join("\n"),
+    look: CREATIVE_LOOK,
+  },
+  {
+    id: "short-show",
+    kind: "short",
+    label: "節目短片",
+    pickLabel: "節目短片",
+    desc: "只有一層對白字幕：一個畫面一行、只用全形問號、中英文之間空一格",
+    source:
+      "量自最近 10 支節目短片（種族奇事 mamak 系列）的截圖，數字會有幾 px 誤差：每行平均 5.3 字、最長 12 字；字約佔畫面寬 4.3%（46 px）；中心在由上往下約 64%（y 1229）；底框不透明度約 25%。開場標題和重點字的字級沒有量。全部可以改。",
+    maxChars: 12,
     idealChars: 5,
-    maxDuration: 2,
-    minDuration: 0.25,
+    maxDuration: 2.5,
+    minDuration: 0.3,
     hardGap: 0.4,
     fillGap: 0.6,
     punct: "ccy",
     aiStyle: "tiktok",
-    aiRules: ["每行字幕要短，通常 3-8 個字，不超過 8 個字。", "節奏要快，一個詞組一行。"],
+    aiRules: [
+      "一個畫面一行，一行是一個語氣停頓；長句拆成連續幾行。每行 5 字左右為主，最多 12 個字。",
+      "單字反應也自成一行，例如「咦」「對」。",
+      "逐字照講者的口語打，保留馬來西亞華語的說法（例如「你華人來的」「比如講你叫冷飲」），不改成書面語。",
+      "標點只用全形問號「？」，不用逗號、句號、驚嘆號，停頓靠換行。",
+      "英文和馬來文照原文寫，例如 Extra Joss、Maggi Goreng；英文和中文之間空一個半形空格，例如「Ruben 可以嗎？」。",
+      "用繁體字。",
+    ],
     aiExample: {
-      input: "今天我想跟大家聊一下關於人工智慧的發展其實最近這幾年AI的進步真的非常快",
-      output: ["今天我想跟大家", "聊一下", "關於人工智慧", "的發展", "其實最近這幾年", "AI的進步", "真的非常快"],
+      input: "因為嘛嘛檔的飲料比如講你叫冷飲它有冰塊對這樣子罷了Ruben可以嗎",
+      output: ["因為嘛嘛檔的飲料", "比如講你叫冷飲", "它有冰塊", "對 這樣子罷了", "Ruben 可以嗎？"],
     },
-    rules: ["每句最多 8 個字", "每句最長 2 秒", "不加標點"],
+    rules: ["一行最多 12 字（平均 5 字）", "只用全形問號", "中英文之間空一格", "一個畫面一行"],
+    variants: ["什麽=什麼", "那麽=那麼", "爲=為", "无聊=無聊"].join("\n"),
+    look: SHOW_LOOK,
   },
 ];
 
 /** 內建的預設值（沒有使用者的修改） */
 export function basePreset(id: PresetId): Preset {
-  return PRESETS.find((p) => p.id === id) ?? PRESETS[0];
+  const nid = normalizePresetId(id) ?? "ccy-long";
+  return PRESETS.find((p) => p.id === nid) ?? PRESETS[0];
 }
 
-/** 使用者可以在網頁上改的斷句規則 */
-export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules">>;
+/** 這個風格的短影片畫面風格；長影片回傳 null */
+export const shortStyleOf = (p: Preset): ShortStyleId | null => p.look?.style ?? null;
 
-const editKey = (id: PresetId) => `atsub.presetEdits.${id}`;
+/** 使用者可以在網頁上改的斷句規則 */
+export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules" | "variants" | "fillers" | "autoCutAlign">> & {
+  malay?: Partial<MalayRules>;
+  /** 短影片的畫面數字（字級、位置、底框） */
+  look?: Partial<Omit<ShortLook, "style">>;
+};
+
+const editKey = (id: string) => `atsub.presetEdits.${id}`;
 
 export function loadPresetEdits(id: PresetId): PresetEdits {
+  migrateLegacyKey(id, editKey);
   try {
     const v = JSON.parse(localStorage.getItem(editKey(id)) ?? "null") as PresetEdits | null;
     if (v && typeof v === "object") return v;
@@ -142,20 +292,33 @@ export function getPreset(id: PresetId): Preset {
   const e = loadPresetEdits(id);
   if (!Object.keys(e).length) return base;
   const maxChars = e.maxChars ?? base.maxChars;
+  const malay = base.malay && { ...base.malay, ...e.malay };
+  const look = base.look && { ...base.look, ...e.look, style: base.look.style };
+  if (malay) malay.rules = e.malay?.rules?.some((r) => r.trim()) ? e.malay.rules.map((r) => r.trim()).filter(Boolean) : base.malay!.rules;
   const p: Preset = {
     ...base,
     ...e,
+    malay,
+    look,
     aiRules: e.aiRules?.some((r) => r.trim()) ? e.aiRules.map((r) => r.trim()).filter(Boolean) : base.aiRules,
     idealChars: e.maxChars ? Math.max(3, Math.round(maxChars * (base.idealChars / base.maxChars))) : base.idealChars,
   };
   p.rules = [
     `每句最多 ${p.maxChars} 字`,
-    `每句最長 ${p.maxDuration} 秒`,
-    p.punct === "keep" ? "保留標點" : "逗號換空格，問句留全形？",
+    `每句 ${p.minDuration}–${p.maxDuration} 秒`,
+    PUNCT_RULE[p.punct],
     p.fillGap > 0 ? `停頓不到 ${p.fillGap} 秒就一句接一句` : "句子之間保留停頓",
+    ...(p.malay ? [`馬來文最多 ${p.malay.maxChars} 字元、每秒 ${p.malay.cpsTarget}（上限 ${p.malay.cpsMax}）`] : []),
   ];
   return p;
 }
+
+const PUNCT_RULE: Record<PunctMode, string> = {
+  ccy: "停頓用空格，問句用全形？",
+  none: "不加標點，中英文之間不空格",
+  basic: "拿掉句尾標點",
+  keep: "保留標點",
+};
 
 export const presetsFor = (kind: VideoKind) => PRESETS.filter((p) => p.kind === kind);
 
@@ -199,14 +362,42 @@ export function joinWords(a: string, b: string): string {
 
 /** 字幕長度：中文一字算 1，英文等拼音文字約 2.6 個字母算 1，在中文字幕裡比較接近看起來的寬度 */
 export function displayLength(s: string): number {
-  let n = 0;
-  let latin = 0;
-  for (const ch of s.trim()) {
-    if (/[\s\p{P}]/u.test(ch)) continue;
-    if (/[A-Za-z0-9'’.\-]/.test(ch)) latin++;
-    else n++;
+  const t = s.trim();
+  // 中文字幕：一個英文單字或一組數字算一個字（長影片字幕標準）
+  if (new RegExp(CJK_CLASS, "u").test(t)) {
+    let n = 0;
+    let inWord = false;
+    for (const ch of t) {
+      if (/[A-Za-z0-9'’.\-]/.test(ch)) {
+        if (!inWord) n++;
+        inWord = true;
+        continue;
+      }
+      inWord = false;
+      if (/[\s\p{P}\p{S}]/u.test(ch)) continue;
+      n++;
+    }
+    return n;
   }
-  return n + Math.ceil(latin / 2.6);
+  // 純拼音文字的字幕：約 2.6 個字母算一個中文字的寬度
+  let latin = 0;
+  for (const ch of t) if (!/[\s\p{P}]/u.test(ch)) latin++;
+  return Math.ceil(latin / 2.6);
+}
+
+/** 用字表：「錯=對」一行一組 */
+export function variantPairs(text = ""): [string, string][] {
+  return text
+    .split("\n")
+    .map((l) => l.split("="))
+    .filter((p) => p.length === 2 && p[0].trim() && p[1].trim())
+    .map((p) => [p[0].trim(), p[1].trim()] as [string, string]);
+}
+
+export function applyVariants(text: string, pairs: [string, string][]): string {
+  let t = text;
+  for (const [from, to] of pairs) t = t.split(from).join(to);
+  return t;
 }
 
 /** 依 preset 清理標點 */
@@ -219,6 +410,18 @@ export function cleanText(text: string, mode: PunctMode): string {
     t = t.replace(/^[—–-]+\s*/, "").replace(/[，。,.、；;]+$/, "");
     return t.trim();
   }
+  if (mode === "none") {
+    // 全部拿掉：句中的停頓先換成空格，中文和英文、數字之間不留空格
+    // 先拿掉原本中英文之間的空格，再把標點換成空格（標點的位置是說話的停頓，空格留著）
+    t = t
+      .replace(/^[—–\-]+\s*/, "")
+      .replace(new RegExp(`(${CJK_CLASS})\\s+(?=[A-Za-z0-9])`, "gu"), "$1")
+      .replace(new RegExp(`([A-Za-z0-9])\\s+(?=${CJK_CLASS})`, "gu"), "$1")
+      .replace(/[，、；：,;:。！!…～~？?]+/g, " ")
+      .replace(/(\D)\.(?=\s|$|[^\d])/g, "$1 ")
+      .replace(/[“”"「」『』（）()【】《》]/g, "");
+    return t.replace(/\s+/g, " ").trim();
+  }
   // ccy：逗號、頓號換成空格，句號、驚嘆號、刪節號拿掉，問號統一成全形「？」，英文詞和中文之間空一格
   t = t
     .replace(/[，、；：,;:]+/g, " ")
@@ -229,7 +432,12 @@ export function cleanText(text: string, mode: PunctMode): string {
     .replace(/^[—–\-]+\s*/, "")
     .replace(/[（）()【】《》]/g, "")
     .replace(new RegExp(`(${CJK_CLASS})([A-Za-z])`, "gu"), "$1 $2")
-    .replace(new RegExp(`([A-Za-z][A-Za-z0-9.]*)(${CJK_CLASS})`, "gu"), "$1 $2");
+    .replace(new RegExp(`([A-Za-z][A-Za-z0-9.]*)(${CJK_CLASS})`, "gu"), "$1 $2")
+    // 金額：RM 和數字之間不加空格
+    .replace(/\bRM\s+(?=\d)/g, "RM")
+    // 數字和中文之間空一格
+    .replace(new RegExp(`(${CJK_CLASS})(\\d)`, "gu"), "$1 $2")
+    .replace(new RegExp(`(\\d)(${CJK_CLASS})`, "gu"), "$1 $2");
   return t.replace(/\s+/g, " ").trim();
 }
 
@@ -282,13 +490,42 @@ function boundaryScore(toks: Tok[], i: number): number {
   return s;
 }
 
+/** 兩個拉丁字母單字之間停頓不到這麼久，算同一個英文或馬來文片語，不在中間斷 */
+const LATIN_PHRASE_GAP = 1;
+
+/**
+ * 每個斷點不該斷的程度（扣分）：兩個英文或馬來文單字之間（例如 "where should we" ／ "go for dinner"）、
+ * 或專有名詞（人名、站名、節目名）的中間。0 是可以斷。
+ */
+export function lockedBoundaries(toks: { text: string; start: number; end: number }[], protect: string[] = []): number[] {
+  const lock = toks.map(() => 0);
+  lock.push(0);
+  for (let i = 1; i < toks.length; i++) {
+    const gap = toks[i].start - toks[i - 1].end;
+    if (LATIN_END.test(toks[i - 1].text) && LATIN_START.test(toks[i].text) && gap < LATIN_PHRASE_GAP) lock[i] = 8;
+  }
+  const norm = (t: string) => t.replace(/\s+/g, "").toLowerCase();
+  const offs: number[] = [];
+  let joined = "";
+  for (const t of toks) {
+    offs.push(joined.length);
+    joined += norm(t.text);
+  }
+  for (const term of new Set(protect.map(norm).filter((t) => t.length >= 2))) {
+    for (let at = joined.indexOf(term); at !== -1; at = joined.indexOf(term, at + 1)) {
+      for (let i = 1; i < toks.length; i++) if (offs[i] > at && offs[i] < at + term.length) lock[i] = Math.max(lock[i], 10);
+    }
+  }
+  return lock;
+}
+
 /** 找一個兩邊都至少 3 個字、而且有停頓或標點的斷點；沒有就回傳 -1 */
-function softBreak(toks: Tok[], a: number, pre: number[]): number {
+function softBreak(toks: Tok[], a: number, pre: number[], lock: number[]): number {
   const n = toks.length;
   let best = -1;
   let bestScore = 2.5;
   for (let i = a + 1; i < n; i++) {
-    if (pre[i] - pre[a] < 3 || pre[n] - pre[i] < 3) continue;
+    if (pre[i] - pre[a] < 3 || pre[n] - pre[i] < 3 || lock[i] > 0) continue;
     const score = boundaryScore(toks, i) - (STARTERS.some((w) => (toks[i].text + (toks[i + 1]?.text ?? "")).startsWith(w)) ? 2 : 0);
     if (score > bestScore) {
       bestScore = score;
@@ -302,7 +539,7 @@ function softBreak(toks: Tok[], a: number, pre: number[]): number {
  * 在一個段落裡從左到右切句：每次在「不超過上限」的範圍內，找分數最高的斷點。
  * 分數看停頓、標點、虛詞、連接詞，也看長度是否接近理想字數、剩下的會不會太短。
  */
-function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][]) {
+function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number[] = lockedBoundaries(toks)) {
   const n = toks.length;
   const pre = [0];
   for (const t of toks) pre.push(pre[pre.length - 1] + displayLength(t.text));
@@ -312,7 +549,7 @@ function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][]) {
     const dur = toks[n - 1].end - toks[a].start;
     if (total <= o.maxChars && dur <= o.maxDuration) {
       // 放得下，但偏長、中間又有明顯的停頓或逗號，就照停頓再切一次（CCY 字幕大多 4–11 字）
-      const soft = total >= o.idealChars * 1.7 ? softBreak(toks, a, pre) : -1;
+      const soft = total >= o.idealChars * 1.7 ? softBreak(toks, a, pre, lock) : -1;
       if (soft === -1) {
         out.push(toks.slice(a));
         return;
@@ -328,7 +565,7 @@ function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][]) {
       const leftDur = toks[i - 1].end - toks[a].start;
       if ((left > o.maxChars || leftDur > o.maxDuration) && best !== -1) break;
       const right = pre[n] - pre[i];
-      let score = boundaryScore(toks, i);
+      let score = boundaryScore(toks, i) - lock[i];
       if (left < 2) score -= 6;
       if (right < 2) score -= 6;
       else if (right < o.idealChars * 0.5) score -= 3;
@@ -344,25 +581,35 @@ function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][]) {
   }
 }
 
-/** 把逐字時間切成字幕句：先在長停頓和句號切成段落，再在段落裡找最好的斷點 */
-export function segmentWords(words: Word[], o: SegmentOptions): Cue[] {
+/**
+ * 把逐字時間切成字幕句：先在長停頓和句號切成段落，再在段落裡找最好的斷點。
+ * protect：不要從中間切開的詞（專有名詞表、這集人名）。
+ */
+export function segmentWords(words: Word[], o: SegmentOptions, protect: string[] = []): Cue[] {
   const toks: Tok[] = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start) })).filter((w) => w.text);
-  const phrases: Tok[][] = [];
+  const lock = lockedBoundaries(toks, protect);
+  const phrases: { toks: Tok[]; lock: number[] }[] = [];
   let cur: Tok[] = [];
-  for (const t of toks) {
+  let curLock: number[] = [0];
+  toks.forEach((t, k) => {
     if (cur.length) {
       const prev = cur[cur.length - 1];
-      if (t.start - prev.end >= o.hardGap || SENTENCE_END.test(prev.text)) {
-        phrases.push(cur);
+      const gap = t.start - prev.end;
+      // 英文片語、專有名詞中間的小停頓不算段落；停很久（一秒以上）還是要斷
+      const hard = gap >= o.hardGap && (lock[k] === 0 || gap >= LATIN_PHRASE_GAP);
+      if (hard || SENTENCE_END.test(prev.text)) {
+        phrases.push({ toks: cur, lock: [...curLock, 0] });
         cur = [];
+        curLock = [0];
       }
     }
+    if (cur.length) curLock.push(lock[k]);
     cur.push(t);
-  }
-  if (cur.length) phrases.push(cur);
+  });
+  if (cur.length) phrases.push({ toks: cur, lock: [...curLock, 0] });
 
   const spans: Tok[][] = [];
-  for (const p of phrases) splitSpan(p, o, spans);
+  for (const p of phrases) splitSpan(p.toks, o, spans, p.lock);
   const cues: Cue[] = spans
     .map((s) => ({ start: s[0].start, end: s[s.length - 1].end, text: cleanText(o.punct === "ccy" ? spokenText(s) : tokText(s), o.punct) }))
     .filter((c) => c.text);
@@ -429,9 +676,9 @@ export function wordsFromSegments(segs: { text: string; start: number; end: numb
   return out;
 }
 
-export function buildPresetCues(result: { words: Word[]; segments: { text: string; start: number; end: number }[] }, o: SegmentOptions): Cue[] {
+export function buildPresetCues(result: { words: Word[]; segments: { text: string; start: number; end: number }[] }, o: SegmentOptions, protect: string[] = []): Cue[] {
   const words = result.words.length ? result.words : wordsFromSegments(result.segments);
-  return segmentWords(words, o);
+  return segmentWords(words, o, protect);
 }
 
 export function parseSrtTime(t: string): number {

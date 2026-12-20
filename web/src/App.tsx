@@ -4,6 +4,7 @@ import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen
 import Home from "./pages/Home";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
+import { useHistoryStatus } from "./lib/history";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
 // 網站更新後舊版的程式檔會不見，載入失敗就重新整理一次拿新版。
@@ -18,6 +19,7 @@ function page<T>(load: () => Promise<T>) {
 const Translate = page(() => import("./pages/Translate"));
 const Correct = page(() => import("./pages/Correct"));
 const Transcribe = page(() => import("./pages/Transcribe"));
+const History = page(() => import("./pages/History"));
 
 // Vite 預先載入相依檔案失敗時也一樣
 if (typeof window !== "undefined") {
@@ -26,7 +28,7 @@ if (typeof window !== "undefined") {
   });
 }
 
-export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" };
+export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" | "mine" };
 
 export const ROUTES: Route[] = [
   { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "長片、短片、CCY 風格斷句，在影片上預覽", group: "make" },
@@ -34,11 +36,13 @@ export const ROUTES: Route[] = [
   { path: "correct", icon: "📝", label: "錯字修正", desc: "依詞彙表修正人名、地名和錯字", group: "edit" },
   { path: "sync", icon: "⏱️", label: "時間軸同步", desc: "字幕對齊到剪接 XML 的剪接點", group: "edit" },
   { path: "resize", icon: "📏", label: "雙語字幕大小", desc: "上下兩行不同字級，輸出 TTML", group: "edit" },
+  { path: "history", icon: "🗂️", label: "紀錄", desc: "做過的字幕都在這裡：重新下載、接著改", group: "mine" },
 ];
 
 export const GROUPS: { id: Route["group"]; label: string }[] = [
   { id: "make", label: "製作字幕" },
   { id: "edit", label: "處理字幕" },
+  { id: "mine", label: "我的資料" },
 ];
 
 // ExactSub 已經併進影音轉字幕（AI 語意斷句），舊網址轉過去
@@ -54,6 +58,7 @@ export default function App() {
   const [path, setPath] = useState(currentPath());
   const [menuOpen, setMenuOpen] = useState(false);
   const keyCount = useKeyCount();
+  const history = useHistoryStatus();
   useEffect(() => {
     const on = () => {
       setPath(currentPath());
@@ -85,6 +90,9 @@ export default function App() {
       break;
     case "transcribe":
       content = <Transcribe />;
+      break;
+    case "history":
+      content = <History />;
       break;
     default:
       content = <Home />;
@@ -124,6 +132,11 @@ export default function App() {
                     {r.icon}
                   </span>
                   {r.label}
+                  {r.path === "history" && history && history.count > 0 && (
+                    <span className={`pill ${history.over || history.diskNear ? "warn" : ""}`} title={history.over ? "超過保留上限，請清理" : undefined}>
+                      {history.over ? `${history.count} 筆・請清理` : history.count}
+                    </span>
+                  )}
                 </a>
               ))}
             </div>

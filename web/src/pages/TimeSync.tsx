@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Advanced, Alert, Field, FileDrop, PageHeader, Result, RunButton, Section } from "../components";
 import { baseName, downloadText, readFileText } from "../lib/srt";
 import { DEFAULT_MAX_DIFFERENCE, syncSubtitles } from "../lib/timesync";
+import { recordOutput } from "../lib/history";
 
 export default function TimeSync() {
   const [xml, setXml] = useState<File | null>(null);
@@ -16,7 +17,10 @@ export default function TimeSync() {
     setResult(null);
     try {
       const r = syncSubtitles(await xml.text(), await readFileText(srt), maxDiff);
-      setResult({ ...r, name: `${baseName(srt.name)}_synced.srt` });
+      const name = `${baseName(srt.name)}_synced.srt`;
+      setResult({ ...r, name });
+      // 存進「紀錄」
+      void recordOutput("timesync", srt.name, { label: "同步後的 SRT", name, content: r.srt }, r.srt.split(/\n\s*\n/).filter((b) => b.trim()).length, `${xml.name}|${maxDiff}`).catch(() => {});
     } catch (e) {
       setError(String((e as Error).message ?? e));
     }

@@ -133,3 +133,42 @@ describe("錯誤處理", () => {
     expect(results[3]["廣東話口語"]).toBe("粵:" + subs[3].text);
   });
 });
+
+describe("CCY 長影片標準：馬來文規則、對照表、字數上限", () => {
+  it("extraRules 把規則、對照表和字數上限的說明加在系統提示詞後面", async () => {
+    const { extraRules } = await import("../lib/translator");
+    const s = extraRules({ langRules: { lang: "馬來語", rules: ["句尾不加句號", "統一用 saja"] }, glossary: { lang: "馬來語", pairs: [["小胖", "Lim Li"]] }, budgets: { lang: "馬來語", max: { "1": 20 } } });
+    expect(s).toContain("馬來語的規則：\n1. 句尾不加句號\n2. 統一用 saja");
+    expect(s).toContain("小胖 → Lim Li");
+    expect(s).toContain("不能超過 max 個字元");
+    expect(extraRules({})).toBe("");
+  });
+
+  it("有上限的句子在輸入裡加 max，沒有的不加", async () => {
+    const { buildUserContent } = await import("../lib/translator");
+    const data = JSON.parse(buildUserContent(subs.slice(0, 2), null, { [subs[0].id]: 25 }).split("(JSON):\n")[1]);
+    expect(data[0]).toEqual({ id: subs[0].id, text: subs[0].text, max: 25 });
+    expect(data[1]).toEqual({ id: subs[1].id, text: subs[1].text });
+  });
+
+  it("翻譯時真的送出規則、對照表和每句的 max", async () => {
+    const calls = fakeApi();
+    const max = Object.fromEntries(subs.map((s) => [s.id, 30]));
+    const t = new SubtitleTranslator({
+      ...base,
+      lang1: "馬來語",
+      provider: "Claude",
+      model: "claude-opus-5-5",
+      continuous: false,
+      langRules: { lang: "馬來語", rules: ["句尾不加句號"] },
+      glossary: { lang: "馬來語", pairs: [["西西歪", "CCY"]] },
+      budgets: { lang: "馬來語", max },
+    });
+    await t.translateAll(subs);
+    const first = calls.find((c) => c.url.endsWith("/messages"))!;
+    expect(first.body.system).toContain("馬來語的規則：\n1. 句尾不加句號");
+    expect(first.body.system).toContain("西西歪 → CCY");
+    const user = first.body.messages.at(-1).content as string;
+    expect(JSON.parse(user.split("(JSON):\n")[1].split("\n\n請直接")[0])[0].max).toBe(30);
+  });
+});

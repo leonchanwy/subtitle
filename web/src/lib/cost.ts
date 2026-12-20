@@ -34,8 +34,9 @@ export function sttCost(provider: ProviderId, model: string, minutes: number): n
 /**
  * Claude Opus 校對的估算：
  * 中文說話大約每秒 4 個字，每句平均 6 個字；每 1,100 字一段。
- * 送出：提示詞和專有名詞表、編號加字幕（有第二家就多一份參考）。
- * 回傳：只有要改的句子，大約兩成，加上 AI 思考的 token。
+ * 送出：提示詞（字幕風格、混講規則、影片資訊、這集人名、專有名詞表，每段約 2,400 token，混講約 2,800）、
+ * 編號加字幕；有第二家就每行多附第二家聽到的內容和「兩家差很多」的標記。
+ * 回傳：只有要改的句子，大約兩成（有第二家時，差很多的句子一定要回，抓兩成八），加上 AI 思考的 token。
  */
 export function opusCost(minutes: number, withAlt: boolean, mixed = false): number {
   const chars = minutes * 60 * 4;
@@ -43,8 +44,8 @@ export function opusCost(minutes: number, withAlt: boolean, mixed = false): numb
   const chunks = Math.max(1, Math.ceil(chars / 1100));
   const tokensPerChar = 1.3;
   // 華馬混講：每行多一個語言標記，大約一成五的行要改語言
-  const input = chunks * (mixed ? 1700 : 1400) + chars * tokensPerChar * (withAlt ? 2 : 1) + lines * (mixed ? 5 : 3);
-  const output = lines * 0.2 * 45 + chunks * 2000 + (mixed ? lines * 0.15 * 25 : 0);
+  const input = chunks * (mixed ? 2800 : 2400) + chars * tokensPerChar * (withAlt ? 2 : 1) + lines * (mixed ? 5 : 3) + (withAlt ? lines * 6 : 0);
+  const output = lines * (withAlt ? 0.28 : 0.22) * 45 + chunks * 2000 + (mixed ? lines * 0.15 * 25 : 0);
   return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
 }
 
@@ -131,14 +132,45 @@ const THINKING_PER_CALL = 600; // 模型思考用的 token，粗估
 /**
  * 雙語翻譯：每 30 條一批，送出提示詞＋這批字幕（連續上下文會多帶前兩批的問答），
  * 回傳兩種語言的譯文。
+ * extra：套用 CCY 長影片標準時，每批多送的規則和對照表（systemChars 個字），每條多一個字數上限。
+ * extra.zhms：CCY 長影片標準的中文 → 馬來文（見 translateZhMsCost）。
  */
-export function translateCost(model: string, s: { lines: number; chars: number }, continuous = true): number | null {
+export function translateCost(model: string, s: { lines: number; chars: number }, continuous = true, extra?: { systemChars: number; perLine: boolean; zhms?: boolean }): number | null {
+  if (extra?.zhms) return translateZhMsCost(model, s, continuous, extra.systemChars);
   const batches = Math.max(1, Math.ceil(s.lines / 30));
-  const batchIn = s.chars * TOKENS_PER_CHAR + s.lines * 12;
+  const batchIn = s.chars * TOKENS_PER_CHAR + s.lines * (12 + (extra?.perLine ? 6 : 0));
   const out = 2 * (s.chars * 1.2 + s.lines * 15) + batches * THINKING_PER_CALL;
   const history = continuous ? Math.min(2, batches - 1) / batches : 0;
-  const input = batches * 900 + batchIn * (1 + history) + (continuous ? out * history : s.lines * 0.1 * 20);
+  const system = 900 + (extra ? extra.systemChars * TOKENS_PER_CHAR : 0);
+  const input = batches * system + batchIn * (1 + history) + (continuous ? out * history : s.lines * 0.1 * 20);
   return llmCost(model, input, out);
+}
+
+/** 估算用：CCY 長影片的中文 → 馬來文，大約多少句要送修正（太長、沒照對照表） */
+export const ZHMS_FIX_RATE = 0.4;
+/** 估算用：大約多少句是講馬來文或英文、要另外回傳中文意思 */
+export const ZHMS_FOREIGN_RATE = 0.08;
+
+/**
+ * CCY 長影片標準的中文 → 馬來文：
+ * 送出：提示詞（規則、語體、回傳格式，systemChars 個字）＋這批用到的對照表和人名（約 150 token）＋每句「編號、原文、語言、秒數、上限、組號」（每句約 25 token 加原文）。
+ * 回傳：只有馬來文（中文行不回傳），每句約 12 token 的格式加上馬來文本身；外語句多回傳中文意思（OpenAI 的嚴格格式每句都要寫齊欄位，會多一點）。
+ * 修正：大約四成的句子（太長、沒照對照表；照 27 分鐘範例片，舊的翻法有將近一半超過停留時間的上限）再送一次，每 40 句一次，每句送中文、馬來文和要改的地方（約 70 token），回傳約 25 token。
+ */
+export function translateZhMsCost(model: string, s: { lines: number; chars: number }, continuous = true, systemChars = 2000): number | null {
+  const batches = Math.max(1, Math.ceil(s.lines / 30));
+  const system = systemChars * TOKENS_PER_CHAR;
+  const batchIn = s.chars * TOKENS_PER_CHAR + s.lines * 25 + batches * 150;
+  // 馬來文大約是中文字數的 3.7 倍字元、每 4 個字元一個 token
+  const msTokens = s.chars * 3.7 * 0.25;
+  const out = msTokens + s.lines * 12 + s.lines * ZHMS_FOREIGN_RATE * 15 + batches * THINKING_PER_CALL;
+  const history = continuous ? Math.min(2, batches - 1) / batches : 0;
+  const input = batches * system + batchIn * (1 + history) + (continuous ? out * history : s.lines * 0.1 * 25);
+  const fixLines = s.lines * ZHMS_FIX_RATE;
+  const fixCalls = fixLines > 0 ? Math.max(1, Math.ceil(fixLines / 40)) : 0;
+  const fixIn = fixCalls * (900 * TOKENS_PER_CHAR) + fixLines * 70;
+  const fixOut = fixLines * 25 + fixCalls * THINKING_PER_CALL;
+  return llmCost(model, input + fixIn, out + fixOut);
 }
 
 /** 錯字修正：每 40 條送一次（每次都帶規則和術語表），模型只回傳要改的行，抓兩成。 */
@@ -167,4 +199,17 @@ export function sttPriceText(provider: ProviderId, model: string, minutes: numbe
     return per == null ? "價格未公布" : `每小時 ${formatUsd(per)}`;
   }
   return priceText(sttCost(provider, model, minutes));
+}
+
+/**
+ * 短影片的 Claude Opus 字卡建議：校對之後另外呼叫一次，整支短影片一次送出。
+ * 送出：提示詞（約 1,800 token）＋每句「編號|時間|字幕」（每句約 20 token）。
+ * 回傳：十幾條建議（每條約 70 token）加上 AI 思考的 token（抓 2,500）。
+ * 短影片一支一兩分鐘，所以通常只要幾美分。
+ */
+export function cardsAiCost(seconds: number, lines?: number): number {
+  const n = lines ?? Math.max(1, Math.round((seconds * 4) / 5));
+  const input = 1800 + n * 20;
+  const output = 2500 + Math.min(40, Math.max(6, n * 0.35)) * 70;
+  return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
 }

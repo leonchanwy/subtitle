@@ -34,7 +34,8 @@ describe("自動存檔", () => {
     expect(loadWork()!.downloaded).toBe(true);
   });
   it("原始結果太大就只存字幕", () => {
-    const big = { ...work, result: { words: Array.from({ length: 40000 }, (_, i) => ({ text: "字字字字", start: i, end: i + 1 })), segments: [], text: "x".repeat(10) } };
+    // 存在資料庫後空間比較大，上限是 8 MB；這裡做一份超過的
+    const big = { ...work, result: { words: Array.from({ length: 250000 }, (_, i) => ({ text: "字字字字字字字字字字", start: i, end: i + 1 })), segments: [], text: "x".repeat(10) } };
     expect(saveWork(big)).toBe(true);
     expect(loadWork()!.result).toBeNull();
     expect(loadWork()!.cues).toHaveLength(1200);
