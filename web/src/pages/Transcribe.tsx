@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented } from "../components";
 import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
-import { decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
+import { AudioReadError, decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
 import { PRICES_CHECKED, PRICE_NOTES, estimate, formatUsd } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
 import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
@@ -326,12 +326,13 @@ export default function Transcribe() {
       setProgress(0);
       let pcm: Float32Array;
       try {
-        pcm = await decodeToMono16k(file);
+        pcm = await decodeToMono16k(file, (f) => setProgress(f));
         samples.current = pcm;
         setMinutes(pcm.length / 16000 / 60);
-      } catch {
-        throw new TranscribeError("瀏覽器讀不了這個檔案的聲音。請換成 mp3、m4a、wav 或 mp4，或先用剪接軟體匯出音訊。");
+      } catch (e) {
+        throw new TranscribeError(e instanceof AudioReadError ? e.message : "瀏覽器讀不了這個檔案的聲音。請改用 Chrome 或 Edge 最新版，或在剪接軟體只匯出聲音（m4a、mp3、wav）。");
       }
+      setProgress(0);
       setStage(useDual ? `${provider.short} 和 ${secondProvider.short} 同時轉錄中…` : `${provider.short} 轉錄中…`);
       const prog = [0, 0];
       const report = () => setProgress(useDual ? (prog[0] + prog[1]) / 2 : prog[0]);
