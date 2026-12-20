@@ -41,6 +41,8 @@ export type ZhMsCue = {
   lang: SpokenLang;
   /** 同一組（一句話被切開）的編號；自己一組時是 undefined */
   group?: number;
+  /** 新框架：這句要模型寫哪幾行（沒給時照 lang 決定，舊的 SRT 流程） */
+  need?: ("zh" | "ms")[];
 };
 
 /** 模型回傳的一句；cont 是 null 時用程式的分組 */
@@ -118,9 +120,25 @@ export function pairsFor(text: string, pairs: [string, string][]): [string, stri
   return pairs.filter(([zh]) => zh && t.includes(zh.toLowerCase()));
 }
 
-export function zhmsSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
+/** 寫中文意思時的規則（外語句的中文行、夾雜外語詞的華文句） */
+const ZH_MEANING_RULE = "寫中文意思時照中文字幕的規則：不加逗號、句號、冒號、驚嘆號，停頓用一個半形空格，問句用全形「？」；人名、品牌、LRT、OK 和 RM 金額照原文，其他英文和馬來文寫成中文。";
+
+const CONT_RULE = "cont：這句的馬來文是不是接著上一句、同一句話的後半段（true／false）。";
+
+const UNCLEAR_RULE = "unclear：這句中文看起來語意不通、前後接不上，或人名像被聽成地名、常見詞（可能是轉錄錯），就用一句中文寫原因，例如「『香港你先講』像是在叫人，可能是人名聽錯」；這種句子不要硬翻，有把握的話 ms 寫最保守的意思，沒把握就留空字串。沒問題就留空字串。";
+
+/** 馬來文的寫法：規則、人稱語體、風格、長度、問號 */
+function malayWriting(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
   const reg = MALAY_REGISTERS.find((r) => r.value === setup.register) ?? MALAY_REGISTERS[0];
   const rules = setup.rules.map((r, i) => `${i + 1}. ${r}`).join("\n");
+  return `馬來文的寫法：
+${rules}
+${reg.prompt}
+${setup.style ? `風格：${setup.style}\n` : ""}- 不超過 max 個字元；寫不下就先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法，寫意思就好。
+- 中文是問句（結尾是「？」），馬來文結尾也用 ?。`;
+}
+
+export function zhmsSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
   return `你是馬來西亞節目的字幕翻譯。輸入是已經校對好的中文字幕，要做成上中文、下馬來文的雙語字幕。
 
 每句輸入有：
@@ -135,19 +153,46 @@ export function zhmsSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "
 - lang 是 zh 的句子：中文行已經定稿，程式會原樣保留，你只寫 ms（馬來文），zh 留空字串。不要改寫、潤飾或重抄中文。
 - lang 是 en 的句子：ms 寫馬來文翻譯，zh 寫這句的中文意思。
 - lang 是 ms 的句子：馬來文行程式會用原話，ms 留空字串，zh 寫這句的中文意思。
-- 寫中文意思時照中文字幕的規則：不加逗號、句號、冒號、驚嘆號，停頓用一個半形空格，問句用全形「？」；人名、品牌、LRT、OK 和 RM 金額照原文，其他英文和馬來文寫成中文。
-- cont：這句的馬來文是不是接著上一句、同一句話的後半段（true／false）。
-- unclear：這句中文看起來語意不通、前後接不上，或人名像被聽成地名、常見詞（可能是轉錄錯），就用一句中文寫原因，例如「『香港你先講』像是在叫人，可能是人名聽錯」；這種句子不要硬翻，有把握的話 ms 寫最保守的意思，沒把握就留空字串。沒問題就留空字串。
+- ${ZH_MEANING_RULE}
+- ${CONT_RULE}
+- ${UNCLEAR_RULE}
 
-馬來文的寫法：
-${rules}
-${reg.prompt}
-${setup.style ? `風格：${setup.style}\n` : ""}- 不超過 max 個字元；寫不下就先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法，寫意思就好。
-- 中文是問句（結尾是「？」），馬來文結尾也用 ?。
+${malayWriting(setup)}
 
 只輸出 JSON，格式：
 {"items":[{"id":"編號","ms":"馬來文"},{"id":"編號","ms":"馬來文","cont":true},{"id":"編號","ms":"","zh":"中文意思"}]}
 每一句都要回傳，id 要和輸入一樣。為了省字數：zh 只有外語句才寫，cont 只有 true 才寫，unclear 只有可疑的句子才寫，沒寫就當作空字串或 false。`;
+}
+
+/**
+ * 新框架（每句一筆資料、原文鎖定後才翻譯）用的提示詞：每句帶 need，說這句要寫中文行、馬來文行還是兩行都要。
+ * 講的語言那一行由程式直接用原話，不送模型；馬來文從原話翻，不從中文翻。
+ */
+export function lockedSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
+  return `你是馬來西亞節目的字幕翻譯。輸入是已經校對、鎖定的原話字幕：照實際講的話寫，華文、馬來文、英文可能混著講。要做的是中文行（全中文版用）和馬來文行（雙語字幕用）。
+
+每句輸入有：
+- id：編號
+- text：原話
+- lang：這句實際講的語言，zh 是華文，ms 是馬來文，en 是英文
+- need：這句要你寫哪幾行，"zh" 是中文行，"ms" 是馬來文行；沒列在 need 裡的那一行不用寫，留空字串
+- sec：這句在畫面上停留幾秒
+- max：這句馬來文最多幾個字元（含空格），照停留時間的閱讀速度算的
+- g：組號。組號一樣的連續幾句是同一句話被切開，要整組一起理解，翻成一句完整的馬來文，再照原話的切法分回各行，每行對應自己那段原話的意思
+
+怎麼寫：
+- ms（馬來文行）：從原話翻成馬來文。lang 是 zh 的句子照華文原話翻，lang 是 en 的句子照英文原話翻。
+- zh（中文行），lang 是 ms 或 en 的句子：寫這句的中文意思。
+- zh（中文行），lang 是 zh 的句子（只有夾了英文或馬來文詞時才會要你寫）：只把夾雜的英文、馬來文詞換成中文意思，其他字一個都不要改，不要潤飾、不要重寫句子，例如「我們去 pasar 買菜」寫「我們去巴剎買菜」。
+- ${ZH_MEANING_RULE}
+- ${CONT_RULE}
+- ${UNCLEAR_RULE}
+
+${malayWriting(setup)}
+
+只輸出 JSON，格式：
+{"items":[{"id":"編號","ms":"馬來文"},{"id":"編號","ms":"馬來文","cont":true},{"id":"編號","zh":"中文意思"},{"id":"編號","ms":"馬來文","zh":"中文意思"}]}
+每一句都要回傳，id 要和輸入一樣。為了省字數：只寫 need 裡有的行，cont 只有 true 才寫，unclear 只有可疑的句子才寫，沒寫就當作空字串或 false。`;
 }
 
 export function buildZhMsUser(batch: ZhMsCue[], context: ZhMsCue[] | null, pairs: [string, string][], people: string[] = []): string {
@@ -155,7 +200,7 @@ export function buildZhMsUser(batch: ZhMsCue[], context: ZhMsCue[] | null, pairs
   if (people.length) parts.push(`這集出現的人（中文 → 馬來文）：${people.join("、")}`);
   if (pairs.length) parts.push(`對照表（中文行有左邊的詞，馬來文一律寫右邊）：\n${pairs.map(([a, b]) => `${a} → ${b}`).join("\n")}`);
   if (context?.length) parts.push(`【前情提要，只供參考，不用翻】\n${context.map((c) => `[${c.id}] ${c.text}`).join("\n")}`);
-  const data = batch.map((c) => ({ id: c.id, text: c.text, lang: c.lang, sec: c.sec, max: c.max, ...(c.group !== undefined ? { g: c.group } : {}) }));
+  const data = batch.map((c) => ({ id: c.id, text: c.text, lang: c.lang, ...(c.need ? { need: c.need } : {}), sec: c.sec, max: c.max, ...(c.group !== undefined ? { g: c.group } : {}) }));
   parts.push(`翻譯以下字幕 (JSON):\n${JSON.stringify(data)}`);
   return parts.join("\n\n");
 }

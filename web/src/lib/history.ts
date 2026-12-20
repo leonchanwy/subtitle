@@ -9,6 +9,8 @@ import { clear, estimateUsage, get, kvGet, kvSet, list, put, remove, sizeOf, typ
 import { cuesToSrt } from "./transcribe";
 import type { SavedWork } from "./work";
 import type { ScriptState } from "./script";
+import type { Episode } from "./pipeline/types";
+import { linesToSrt } from "./pipeline/lock";
 
 export type Tool = "transcribe" | "translate" | "correct" | "timesync" | "resize";
 
@@ -43,6 +45,15 @@ export type TranslateData = {
   lang2: string;
   standard: boolean;
   mixed: boolean;
+  /**
+   * 新框架：從影音轉字幕帶過來的每句一筆資料（含原文、中文行、馬來文行）。舊紀錄沒有。
+   * 有的時候 subs、trans 也照樣存一份（原文和兩行翻譯），舊版的紀錄頁還是能下載。
+   */
+  episode?: Episode;
+  /** 這次做的是全中文版還是雙語版（有 episode 時才有） */
+  target?: "zh" | "bilingual";
+  /** 雙語的中文行用全中文還是原話（有 episode 時才有） */
+  zhRow?: "zh" | "source";
 };
 export type CorrectData = {
   kind: "correct";
@@ -139,18 +150,43 @@ export function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: 
   });
 }
 
-/** 翻譯完成時 */
-export function recordTranslate(r: { subs: Subtitle[]; trans: Translation[]; lang1: string; lang2: string; name: string; standard: boolean; mixed: boolean }, service?: string, preset?: string) {
+/** 翻譯完成時；r.episode 有的話（新框架）同一集反覆翻譯更新同一筆 */
+export function recordTranslate(
+  r: { subs: Subtitle[]; trans: Translation[]; lang1: string; lang2: string; name: string; standard: boolean; mixed: boolean; episode?: Episode; target?: "zh" | "bilingual"; zhRow?: "zh" | "source" },
+  service?: string,
+  preset?: string,
+) {
+  const id = r.episode
+    ? hashId("translate-ep", r.name, ...r.episode.lines.map((l) => `${l.id}\n${l.start}`))
+    : hashId("translate", r.lang1, r.lang2, String(r.mixed), ...r.subs.map((s) => `${s.timestamp}\n${s.text}`));
   return recordHistory({
-    id: hashId("translate", r.lang1, r.lang2, String(r.mixed), ...r.subs.map((s) => `${s.timestamp}\n${s.text}`)),
+    id,
     tool: "translate",
     sourceName: `${r.name}.srt`,
     preset,
     service,
-    lines: r.subs.length,
+    lines: r.episode ? r.episode.lines.filter((l) => l.source.trim()).length : r.subs.length,
     files: [],
-    data: { kind: "translate", subs: r.subs, trans: r.trans, lang1: r.lang1, lang2: r.lang2, standard: r.standard, mixed: r.mixed },
+    data: {
+      kind: "translate",
+      subs: r.subs,
+      trans: r.trans,
+      lang1: r.lang1,
+      lang2: r.lang2,
+      standard: r.standard,
+      mixed: r.mixed,
+      ...(r.episode ? { episode: r.episode, target: r.target ?? "bilingual", zhRow: r.zhRow ?? "zh" } : {}),
+    },
   });
+}
+
+/** 新框架的三種輸出：原話版、全中文版、雙語（中文行照 zhRow） */
+export function episodeFiles(base: string, ep: Episode, zhRow: "zh" | "source" = "zh"): HistoryFile[] {
+  return [
+    { label: "雙語：上中文、下馬來文", name: `${base}_雙語.srt`, content: linesToSrt(ep.lines, "bilingual", { zhRow }) },
+    { label: "全中文版", name: `${base}_全中文.srt`, content: linesToSrt(ep.lines, "zh") },
+    { label: "原話版（照實際講的話）", name: `${base}_原話.srt`, content: linesToSrt(ep.lines, "source") },
+  ];
 }
 
 /** 錯字修正完成或下載時（下載時連同手動改的地方一起存） */
