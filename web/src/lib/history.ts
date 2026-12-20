@@ -8,6 +8,7 @@ import type { Subtitle, Translation } from "./srt";
 import { clear, estimateUsage, get, kvGet, kvSet, list, put, remove, sizeOf, type StorageUsage } from "./store";
 import { cuesToSrt } from "./transcribe";
 import type { SavedWork } from "./work";
+import type { ScriptState } from "./script";
 
 export type Tool = "transcribe" | "translate" | "correct" | "timesync" | "resize";
 
@@ -31,6 +32,8 @@ export type TranscribeData = {
   presetId: string;
   language: string;
   mode: string;
+  /** 這集的腳本（舊紀錄沒有） */
+  script?: ScriptState;
 };
 export type TranslateData = {
   kind: "translate";
@@ -132,7 +135,7 @@ export function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: 
     service: info?.service,
     lines: w.cues.length,
     files: [{ label: "SRT 字幕", name: `${stripExt(w.fileName)}.srt`, content: srt }],
-    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode },
+    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.script ? { script: w.script } : {}) },
   });
 }
 

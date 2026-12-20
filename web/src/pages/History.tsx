@@ -59,7 +59,7 @@ export async function openEntry(e: HistoryEntry): Promise<string> {
     } else {
       // 現在的自動存檔是別份工作：先存進紀錄，不會不見
       if (now && now.id !== workId) await recordTranscribe(now).catch(() => {});
-      saveWork({ id: workId, fileName: d.fileName, fileSize: d.fileSize, fileModified: d.fileModified, step: 4, presetId: d.presetId, language: d.language, mode: d.mode, cues: d.cues, result: null, second: null, downloaded: true });
+      saveWork({ id: workId, fileName: d.fileName, fileSize: d.fileSize, fileModified: d.fileModified, step: 4, presetId: d.presetId, language: d.language, mode: d.mode, cues: d.cues, result: null, second: null, downloaded: true, ...(d.script ? { script: d.script } : {}) });
       await workSaved();
     }
     return "#/transcribe/4";

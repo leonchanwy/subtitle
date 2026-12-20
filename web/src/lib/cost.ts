@@ -78,6 +78,22 @@ export function formatUsd(n: number): string {
   return `US$${n.toFixed(2)}`;
 }
 
+// ---------- 這集的腳本 ----------
+
+/** 送給模型整理的腳本最多這麼多字，超過只送前面（摘要只需要題目和流程） */
+export const SCRIPT_MODEL_MAX_CHARS = 60_000;
+
+/**
+ * 整理一份腳本（便宜模型，一次做完名詞分類和摘要）：
+ * 送出：提示詞約 900 token＋腳本（最多 6 萬字，每字約 1.3 token）＋程式抽到的候選詞約 400 token。
+ * 回傳：名詞清單約 60 個加 400 字摘要，加上思考，抓 3,500 token。
+ * 只做一次，之後每段 Opus 校對只帶摘要，不帶整份腳本。
+ */
+export function scriptCost(model: string, chars: number): number | null {
+  const sent = Math.min(chars, SCRIPT_MODEL_MAX_CHARS);
+  return llmCost(model, 900 + sent * 1.3 + 400, 3500);
+}
+
 export type CostLine = { total: number; parts: { label: string; usd: number | null }[]; unknown: string[] };
 
 /** 第三家（只聽分歧片段）預估要重聽的時間比例：假設一成五（含每段前後的上下文），實際看兩家差多少 */
@@ -89,7 +105,7 @@ type CostService = { id: ProviderId; model: string; label: string };
  * 這次的總費用：主稿和對照都是整段（或選的時間範圍）的分鐘數；
  * 第三家只算 share 比例的時間（預設 THIRD_SHARE）；terms 表示有送專有名詞（ElevenLabs 會加價）。
  */
-export function estimate(o: { minutes: number; main: CostService; second?: CostService | null; third?: (CostService & { share?: number }) | null; opus: boolean; mixed?: boolean; terms?: boolean }): CostLine {
+export function estimate(o: { minutes: number; main: CostService; second?: CostService | null; third?: (CostService & { share?: number }) | null; opus: boolean; mixed?: boolean; terms?: boolean; script?: { model: string; label: string; chars: number } | null }): CostLine {
   const parts: CostLine["parts"] = [];
   const unknown: string[] = [];
   const add = (label: string, usd: number | null) => {
@@ -100,6 +116,7 @@ export function estimate(o: { minutes: number; main: CostService; second?: CostS
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes, { terms: o.terms }));
   if (o.third) add(o.third.label, sttCost(o.third.id, o.third.model, o.minutes * (o.third.share ?? THIRD_SHARE)));
   if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
+  if (o.script) add(o.script.label, scriptCost(o.script.model, o.script.chars));
   return { total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), parts, unknown };
 }
 

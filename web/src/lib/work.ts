@@ -6,6 +6,7 @@
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
 import { recordTranscribe } from "./history";
 import type { ReviewedCue } from "./review";
+import type { ScriptState } from "./script";
 import { kvDelete, kvGet, kvSet } from "./store";
 import { cuesToSrt, type ChunkResult } from "./transcribe";
 
@@ -27,6 +28,8 @@ export type SavedWork = {
   second?: ChunkResult | null;
   /** 這份字幕下載過了沒有 */
   downloaded: boolean;
+  /** 這集的腳本（可不填；舊存檔沒有）。全文超過 script.ts 的 SCRIPT_SAVE_MAX_CHARS 只存摘要和名詞 */
+  script?: ScriptState;
 };
 
 /** 舊版存在 localStorage 的位置，搬到資料庫後刪掉 */

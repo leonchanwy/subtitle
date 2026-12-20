@@ -9,6 +9,8 @@ import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloa
 import { PRICES_CHECKED, PRICE_NOTES, THIRD_SHARE, aboutUsd, estimate, formatUsd, opusCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
 import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryEntries, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
+import { SCRIPT_CLAUDE_MODEL, type ScriptState, mergeCandidates, mergeTerms, organizeScript, scriptContextBlock, scriptForSave, scriptFromSave } from "../lib/script";
+import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
 import { useKeys } from "../lib/keys";
 import { useCutScan } from "../lib/useCutScan";
@@ -211,6 +213,8 @@ export default function Transcribe() {
   const [showGlossary, setShowGlossary] = useState(false);
   const [names, setNames] = useState("");
   const [topic, setTopic] = useState("");
+  // 這集的腳本（可不填）：勾選的名詞併進這集的名詞，摘要給 Claude 校對當背景
+  const [script, setScript] = useState<ScriptState | null>(null);
   const [show, setShowState] = useState<string>(() => stored<string>(showKey(initialPreset), () => true, ""));
   const [toTraditional, setToTraditional] = useState(true);
   // 預設交給 Claude Opus 斷句校對，並請第二家轉錄給 Claude 比對；沒有 key 時會自動退回（見下面的 effectiveMode）
@@ -299,9 +303,10 @@ export default function Transcribe() {
   ].filter(Boolean) as string[];
   const ready = !!file && hasKeyFor(provider) && !parsedRanges.errors.length;
   const running = stage !== null;
-  const rules = useMemo(() => glossaryRules(glossary, episodeNames(names)), [glossary, names]);
-  // 送給轉錄服務的名單：這集人名排最前面，名單有上限時先截掉後面的
-  const sttTerms = useMemo(() => [...new Set([...episodeNames(names), ...rules.terms])], [names, rules]);
+  const scriptTerms = useMemo(() => script?.terms ?? [], [script]);
+  const rules = useMemo(() => glossaryRules(glossary, mergeTerms(episodeNames(names), scriptTerms)), [glossary, names, scriptTerms]);
+  // 送給轉錄服務的名單：這集人名排最前面、再來是腳本確認的詞，名單有上限時先截掉後面的
+  const sttTerms = useMemo(() => mergeTerms([...episodeNames(names), ...scriptTerms], rules.terms), [names, scriptTerms, rules]);
   const brandNames = useMemo(() => glossaryEntries(glossary).filter((e) => e.group === "brands").map((e) => e.zh), [glossary]);
   const [foreignMode, setForeignMode] = useState<ForeignMode>("mark");
   function setShow(v: string) {
@@ -351,6 +356,7 @@ export default function Transcribe() {
     if (w.mode === "rule" || w.mode === "opus") setMode(w.mode);
     setResult(w.result ?? { words: [], segments: [], text: "" });
     setSecond(w.second ?? null);
+    setScript(scriptFromSave(w.script));
     setAi(null);
     setEdits(w.cues);
     setDownloaded(w.downloaded);
@@ -453,10 +459,28 @@ export default function Transcribe() {
     return r;
   }
 
+  /** 有腳本但還只有程式擷取的段落：校對前先請 Haiku 做一次摘要（便宜，失敗就用程式擷取的） */
+  async function ensureScriptSummary(signal: AbortSignal): Promise<string> {
+    if (!script) return "";
+    if (script.summaryBy !== "program" || !script.text || !keys.anthropic) return script.summary;
+    try {
+      setStage("Claude Haiku 整理這集的腳本…");
+      const r = await organizeScript(script.text, script.candidates, { provider: "claude", apiKey: keys.anthropic, signal });
+      if (!r.summary) return script.summary;
+      // 模型新找到的詞只加進候選（不勾選），使用者勾過的不變
+      setScript({ ...script, candidates: mergeCandidates(script.candidates, r.terms), summary: r.summary, summaryBy: r.model });
+      return r.summary;
+    } catch (e) {
+      if (signal.aborted) throw e;
+      return script.summary;
+    }
+  }
+
   async function runOpus(r: ChunkResult, alt: ChunkResult | null, opt: SegmentOptions, ctrl: AbortController): Promise<AiOutcome> {
     setStage(alt ? "Claude Opus 比對兩份轉錄、校對字和斷點中…" : "Claude Opus 校對字和斷點中…");
     setProgress(0);
     const base = buildPresetCues(r, opt, rules.terms);
+    const summary = await ensureScriptSummary(ctrl.signal);
     const res = await opusReview(mixed ? labelLangs(base).map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) })) : base, alt, {
       mixed,
       apiKey: keys.anthropic,
@@ -465,7 +489,8 @@ export default function Transcribe() {
       punct: opt.punct,
       terms: rules.terms,
       context: { show, topic, names: episodeNames(names) },
-      extraPrompt,
+      // 腳本摘要當背景：只確認寫法和主題，實際講的和腳本不同時以聽到的為準
+      extraPrompt: [extraPrompt.trim(), scriptContextBlock(summary)].filter(Boolean).join("\n"),
       signal: ctrl.signal,
       onProgress: (d, t) => setProgress(t ? d / t : 1),
     });
@@ -578,11 +603,11 @@ export default function Transcribe() {
   useEffect(() => {
     if (!file || !result || !cues.length) return;
     const t = setTimeout(() => {
-      saveWork({ fileName: file.name, fileSize: file.size, fileModified: file.lastModified, step, presetId, language, mode, cues, result, second, downloaded });
+      saveWork({ fileName: file.name, fileSize: file.size, fileModified: file.lastModified, step, presetId, language, mode, cues, result, second, downloaded, script: scriptForSave(script) });
       keepFile(file);
     }, 500);
     return () => clearTimeout(t);
-  }, [file, result, second, cues, step, presetId, language, mode, downloaded]);
+  }, [file, result, second, cues, step, presetId, language, mode, downloaded, script]);
 
   // 剛打開這一頁：同一個分頁裡從別頁回來，影片還在，就直接接著做；不然停在第一步，問要不要接著上次的工作
   useEffect(() => {
@@ -625,6 +650,8 @@ export default function Transcribe() {
         opus: effectiveMode === "opus",
         mixed,
         terms: provider.supportsTerms && sttTerms.length > 0,
+        // 腳本還沒請模型摘要：校對前會用 Claude Haiku 做一次
+        script: effectiveMode === "opus" && script?.text && script.summaryBy === "program" ? { model: SCRIPT_CLAUDE_MODEL, label: "腳本摘要（Claude Haiku）", chars: script.text.length } : null,
       })
     : null;
 
@@ -962,6 +989,10 @@ export default function Transcribe() {
             <div className="option-row">
               <span className="option-label">這集人名</span>
               <input value={names} onChange={(e) => setNames(e.target.value)} disabled={running} placeholder="來賓、受訪者的名字，用逗號分開（可以不填）" aria-label="這一集的人名" />
+            </div>
+            <div className="option-row">
+              <span className="option-label">這集的腳本</span>
+              <ScriptPanel script={script} onScript={setScript} glossary={glossary} keys={keys} names={names} onNames={setNames} disabled={running} />
             </div>
             <div className="option-row">
               <span className="option-label">節目</span>
