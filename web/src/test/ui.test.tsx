@@ -524,9 +524,10 @@ describe("CCY 長影片字幕標準", () => {
     expect(field("規則：語助詞").value).toBe("嗯, 哦, 對, 喔, 噢");
   });
 
-  it("雙語翻譯：從 CCY 長影片接過來預設套用標準，送出馬來文規則、對照表和 max，翻完列出交片前檢查", async () => {
+  it("雙語翻譯：從 CCY 長影片接過來預設套用標準，中文行照原樣保留、只翻馬來文，太長和沒照對照表的再修一次，翻完列出交片前檢查", async () => {
     const { handOff } = await import("../lib/srt");
-    const srt = "1\n00:00:01,000 --> 00:00:02,000\n小胖要去嗎？\n\n2\n00:00:02,000 --> 00:00:04,000\n我們走吧\n";
+    const srt =
+      "1\n00:00:01,000 --> 00:00:02,000\n小胖要去嗎？\n\n2\n00:00:02,000 --> 00:00:04,000\n我們走吧\n\n3\n00:00:05,000 --> 00:00:06,500\n香蕉飛去開會了\n";
     handOff("clip.srt", srt, "ccy-long");
     const bodies: Record<string, any>[] = [];
     setClientOverridesForTests({
@@ -534,9 +535,20 @@ describe("CCY 長影片字幕標準", () => {
       fetch: async (_input, init) => {
         const body = JSON.parse(String(init!.body));
         bodies.push(body);
-        const data = JSON.parse(body.messages.at(-1).content.split("(JSON):\n")[1].split("\n\n請直接")[0]) as { id: string; text: string }[];
-        const ms: Record<string, string> = { "1": "Xiao Pang nak pergi", "2": "jom pergi." };
-        const out = { translations: data.map((d) => ({ id: d.id, original: d.text, 馬來語: ms[d.id], 英文: "EN" })) };
+        const user = body.messages.at(-1).content as string;
+        let out: unknown;
+        if (user.startsWith("修正以下字幕")) {
+          out = { items: [{ id: "1", ms: "Lim Li nak pergi?" }] };
+        } else {
+          // 故意把中文也改掉，程式要忽略
+          out = {
+            items: [
+              { id: "1", ms: "Xiao Pang nak pergi?", zh: "小胖，要去嗎？", cont: false, unclear: "" },
+              { id: "2", ms: "jom pergi.", zh: "我們走吧。", cont: false, unclear: "" },
+              { id: "3", ms: "", zh: "", cont: false, unclear: "香蕉不會開會，可能聽錯" },
+            ],
+          };
+        }
         return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -548,19 +560,30 @@ describe("CCY 長影片字幕標準", () => {
     const std = () => Array.from(container.querySelectorAll<HTMLLabelElement>("label.check")).find((l) => l.textContent!.includes("套用 CCY 長影片標準"))?.querySelector("input");
     await wait(() => !!std());
     expect(std()!.checked).toBe(true);
+    // 語體預設正式
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="馬來文人稱和語體"]')!.value).toBe("formal");
     const start = () => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "開始翻譯")!;
     await wait(() => !start().disabled);
     await act(async () => start().click());
-    await wait(() => container.textContent!.includes("完成，共 2 條"), 15000);
-    expect(bodies[0].system).toContain("馬來語的規則：");
-    expect(bodies[0].system).toContain("小胖 → Lim Li");
-    const sent = JSON.parse(bodies[0].messages.at(-1).content.split("(JSON):\n")[1].split("\n\n請直接")[0]);
-    expect(sent.map((d: { max: number }) => d.max)).toEqual([20, 40]);
+    await wait(() => container.textContent!.includes("完成，共 3 條"), 15000);
+    expect(bodies[0].system).toContain("馬來文的寫法：");
+    expect(bodies[0].system).toContain("awak");
+    const first = bodies[0].messages.at(-1).content as string;
+    expect(first).toContain("小胖 → Lim Li");
+    const sent = JSON.parse(first.split("(JSON):\n")[1].split("\n\n請直接")[0]);
+    expect(sent.map((d: { max: number }) => d.max)).toEqual([20, 40, 30]);
+    expect(sent.map((d: { sec: number }) => d.sec)).toEqual([1, 2, 1.5]);
+    // 第二次是修正請求：只送沒照對照表的第 1 句
+    expect(bodies).toHaveLength(2);
+    const fix = JSON.parse((bodies[1].messages.at(-1).content as string).split("(JSON):\n")[1].split("\n\n請直接")[0]);
+    expect(fix.map((d: { id: string }) => d.id)).toEqual(["1"]);
+    const preview = container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value;
+    expect(preview).toContain("小胖要去嗎？</font>\n<font color=#32347CFF>Lim Li nak pergi?");
+    expect(preview).toContain("我們走吧</font>\n<font color=#32347CFF>Jom pergi</font>");
+    expect(preview).toContain("香蕉飛去開會了</font>\n<font color=#32347CFF>[要確認]</font>");
     const panel = container.querySelector<HTMLDetailsElement>("[data-testid=check-panel]")!;
-    await wait(() => panel.textContent!.includes("問號不一致"));
-    expect(panel.textContent).toContain("1 句對照表");
-    expect(panel.textContent).toContain("1 句馬來文標點");
-    expect(panel.textContent).toContain("1 句句首大寫");
+    await wait(() => panel.textContent!.includes("翻譯要確認"));
+    expect(panel.textContent).toContain("香蕉不會開會");
     // 只列出來，不能點；下載不受影響
     expect(panel.querySelector("button.check-item")).toBeNull();
     expect(Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "下載 SRT")!.disabled).toBe(false);

@@ -15,10 +15,11 @@ import {
   listOpenAIChatModels,
   reasoningOptionsFor,
 } from "../lib/llm";
-import { MIXED_ZH_STYLE, detectLang, keepSpokenLines } from "../lib/lang";
-import { type CheckCue, malayBudget, runChecks } from "../lib/checks";
-import { glossaryPairs, loadGlossary } from "../lib/glossary";
-import { getPreset, parseSrtTime } from "../lib/presets";
+import { MIXED_ZH_STYLE, type SpokenLang, keepSpokenLines } from "../lib/lang";
+import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
+import { glossaryEntries, glossaryPairs, loadGlossary } from "../lib/glossary";
+import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs } from "../lib/presets";
+import { type TranslateFlag, type ZhMsSetup, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText, takeHandoff } from "../lib/srt";
 import {
@@ -28,12 +29,11 @@ import {
   TEMPERATURE,
   downloadFileName,
   downloadFormats,
-  extraRules,
   CCY_MALAY_STYLE,
-  type TranslateOptions,
 } from "../lib/translator";
 
 const MS = "馬來語";
+const ZH = "繁體中文";
 
 /** 一句 SRT 的停留時間（秒） */
 function duration(s: Subtitle): number {
@@ -41,18 +41,30 @@ function duration(s: Subtitle): number {
   return Math.max(0, parseSrtTime(b ?? "") - parseSrtTime(a ?? ""));
 }
 
-/** 套用 CCY 長影片標準時，翻譯多送的內容：馬來文規則、中馬對照表、每句的字數上限 */
-function standardOptions(subs: Subtitle[], skip?: (i: number) => boolean): Pick<TranslateOptions, "langRules" | "glossary" | "budgets"> {
-  const malay = getPreset("ccy-long").malay!;
-  const max: Record<string, number> = {};
-  subs.forEach((s, i) => {
-    if (!skip?.(i)) max[s.id] = malayBudget(duration(s), malay).max;
-  });
-  return {
-    langRules: { lang: MS, rules: malay.rules },
-    glossary: { lang: MS, pairs: glossaryPairs(loadGlossary("ccy-long")) },
-    budgets: { lang: MS, max },
+/**
+ * 套用 CCY 長影片標準時的翻譯設定：中文行原樣保留、只翻馬來文；
+ * 帶馬來文規則、人稱語體、中馬對照表、這集人名、每句的字元上限。
+ */
+function standardOptions(subs: Subtitle[], langs: SpokenLang[] | undefined, style: string): ZhMsSetup {
+  const preset = getPreset("ccy-long");
+  const malay = preset.malay!;
+  const glossary = loadGlossary("ccy-long");
+  const entries = glossaryEntries(glossary);
+  const budgets: Record<string, number> = {};
+  subs.forEach((s) => (budgets[s.id] = malayBudget(duration(s), malay).max));
+  const setup: ZhMsSetup = {
+    rules: malay.rules,
+    register: registerOf(malay),
+    contLower: malay.contLower !== false,
+    pairs: glossaryPairs(glossary),
+    misheard: entries.flatMap((e) => e.misheard.map((m) => [m, e.zh] as [string, string])),
+    budgets,
+    langs,
+    variants: variantPairs(preset.variants),
+    style,
+    people: entries.filter((e) => e.group === "people").map((e) => (e.ms && e.ms !== e.zh ? `${e.zh} → ${e.ms}` : e.zh)),
   };
+  return setup;
 }
 
 const failed = (v?: string) => !v || v.startsWith("[翻譯失敗]") || v.startsWith("[翻譯缺失]") || v.startsWith("[Translation") || v === "[System Error]";
@@ -72,7 +84,7 @@ export default function Translate() {
   // 華馬混講：講的那個語言保留原話，只翻另一種語言
   const [mixed, setMixed] = useState(!!handoff?.langs);
   const [lang1, setLang1] = useState(ccy || handoff?.langs ? "馬來語" : "廣東話口語");
-  const [lang2, setLang2] = useState(handoff?.langs ? "繁體中文" : "英文");
+  const [lang2, setLang2] = useState(handoff?.langs || ccy ? "繁體中文" : "英文");
   const [prompt1, setPrompt1] = useState(ccy || handoff?.langs ? CCY_MALAY_STYLE : "口語化帶俚語");
   const [prompt2, setPrompt2] = useState(handoff?.langs ? MIXED_ZH_STYLE : "都市俚語");
   const [continuous, setContinuous] = useState(true);
@@ -81,7 +93,16 @@ export default function Translate() {
   // 套用 CCY 長影片標準：從影音轉字幕的 CCY 長影片或華馬混講接過來時預設勾起來
   const [standard, setStandard] = useState(ccy || !!handoff?.langs);
   const hasMalay = lang1 === MS || lang2 === MS;
-  const useStandard = standard && hasMalay;
+  // 標準只用在中文 ↔ 馬來文：中文行保留原樣，只翻馬來文
+  const zhMsPair = hasMalay && (lang1 === ZH || lang2 === ZH);
+  const useStandard = standard && zhMsPair;
+  // 馬來文的人稱語體、後半句小寫：存在 CCY 長影片的規則裡
+  const [register, setRegister] = useState<MalayRegister>(() => registerOf(getPreset("ccy-long").malay));
+  const [contLower, setContLower] = useState(() => getPreset("ccy-long").malay?.contLower !== false);
+  const saveMalay = (patch: { register?: MalayRegister; contLower?: boolean }) => {
+    const e = loadPresetEdits("ccy-long");
+    savePresetEdits("ccy-long", { ...e, malay: { ...e.malay, ...patch } });
+  };
   const toTrad = useToTraditional();
   const [file, setFile] = useState<File | null>(handoff?.file ?? null);
 
@@ -90,7 +111,17 @@ export default function Translate() {
   const [statuses, setStatuses] = useState<BatchStatus[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [result, setResult] = useState<{ subs: Subtitle[]; trans: Translation[]; lang1: string; lang2: string; name: string; standard: boolean; mixed: boolean } | null>(null);
+  const [result, setResult] = useState<{
+    subs: Subtitle[];
+    trans: Translation[];
+    lang1: string;
+    lang2: string;
+    name: string;
+    standard: boolean;
+    mixed: boolean;
+    flags?: TranslateFlag[];
+    cont?: boolean[];
+  } | null>(null);
   const [formatIdx, setFormatIdx] = useState(0);
   const abort = useRef<AbortController | null>(null);
   const [downloaded, setDownloaded] = useState(false);
@@ -122,9 +153,9 @@ export default function Translate() {
   }, [provider]);
 
   const stats = useSrtStats(file);
-  // 套用標準時每批多送規則和對照表，每條多一個字數上限
-  const stdChars = useMemo(() => (useStandard ? extraRules(standardOptions([])).length : 0), [useStandard]);
-  const costFor = (m: string) => (st: { lines: number; chars: number }) => translateCost(m, st, continuous, useStandard ? { systemChars: stdChars, perLine: true } : undefined);
+  // 套用標準時每批送規則、語體和用到的對照表，每條多秒數和上限，只回傳馬來文，太長的再修一次
+  const stdChars = useMemo(() => (useStandard ? zhmsSystemPrompt(standardOptions([], undefined, prompt1)).length + 300 : 0), [useStandard, prompt1, register]);
+  const costFor = (m: string) => (st: { lines: number; chars: number }) => translateCost(m, st, continuous, useStandard ? { systemChars: stdChars, perLine: true, zhms: true } : undefined);
   const models = provider === "Claude" ? CLAUDE_MODELS : provider === "Gemini" ? GEMINI_MODELS : openaiModels;
   const showEffort = provider === "OpenAI" && isReasoningModel(model);
   const effortOptions = reasoningOptionsFor(model);
@@ -152,10 +183,8 @@ export default function Translate() {
     const t0 = performance.now();
     try {
       const langs = handoff?.file === file ? handoff?.langs : undefined;
-      // 華馬混講時，講馬來文的句子保留原話，不用給字數上限
-      const std = useStandard ? standardOptions(subs, mixed ? (i) => (langs?.[i] ?? detectLang(subs[i].text).lang) === "ms" : undefined) : {};
       const translator = new SubtitleTranslator({
-        ...std,
+        ...(useStandard ? { zhms: standardOptions(subs, langs, lang1 === MS ? prompt1 : prompt2) } : {}),
         apiKey,
         provider,
         model,
@@ -170,9 +199,10 @@ export default function Translate() {
         onStatus: setStatuses,
         signal: ctrl.signal,
       });
-      const { results, fatalError } = await translator.translateAll(subs);
-      const trans = mixed ? keepSpokenLines(subs, results, langs) : results;
-      setResult({ subs, trans, lang1, lang2, name: baseName(file.name), standard: useStandard, mixed });
+      const { results, fatalError, flags, cont } = await translator.translateAll(subs);
+      // 套用標準時講的語言已經保留原話；沒套用的華馬混講在這裡換回原話
+      const trans = mixed && !useStandard ? keepSpokenLines(subs, results, langs) : results;
+      setResult({ subs, trans, lang1, lang2, name: baseName(file.name), standard: useStandard, mixed, flags, cont });
       setDownloaded(false);
       setFormatIdx(0);
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);
@@ -185,7 +215,7 @@ export default function Translate() {
     }
   }
 
-  const formats = useMemo(() => (result ? downloadFormats(result.lang1, result.lang2, mixed) : []), [result, mixed]);
+  const formats = useMemo(() => (result ? downloadFormats(result.lang1, result.lang2, result.mixed, result.standard) : []), [result]);
   const fmt = formats[formatIdx];
   const output = useMemo(() => (result && fmt ? formatSrt(result.subs, result.trans, fmt.type, fmt.l1, fmt.l2, fmt.color) : ""), [result, fmt]);
   const failedCount = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
@@ -195,15 +225,18 @@ export default function Translate() {
     return result.subs.map((s, i) => {
       const t = result.trans[i];
       const [a, b] = s.timestamp.split("-->");
-      const zh = result.mixed ? t?.["繁體中文"] : (t?.original ?? s.text);
+      const zh = result.mixed || result.standard ? t?.[ZH] : (t?.original ?? s.text);
       const ms = t?.[MS];
-      return { start: parseSrtTime(a ?? ""), end: parseSrtTime(b ?? ""), text: failed(zh) ? s.text : zh, ms: failed(ms) ? undefined : ms };
+      const skip = failed(ms) || ms === UNCLEAR_MARKER;
+      return { start: parseSrtTime(a ?? ""), end: parseSrtTime(b ?? ""), text: failed(zh) ? s.text : zh, ms: skip ? undefined : ms, cont: result.cont?.[i] };
     });
   }, [result]);
-  const issues = useMemo(
-    () => (checkCues.length ? runChecks(checkCues, getPreset("ccy-long"), { pairs: glossaryPairs(loadGlossary("ccy-long")), toTraditional: toTrad }) : []),
-    [checkCues, toTrad],
-  );
+  const issues = useMemo<Issue[]>(() => {
+    if (!checkCues.length) return [];
+    // 翻譯時標出來要確認的句子（可能轉錄錯、縮短後還是太長、沒照對照表）排最前面
+    const confirm: Issue[] = (result?.flags ?? []).filter((f) => f.kind !== "glossary").map((f) => ({ i: f.i, kind: "confirm", msg: f.msg }));
+    return [...confirm, ...runChecks(checkCues, getPreset("ccy-long"), { pairs: glossaryPairs(loadGlossary("ccy-long")), toTraditional: toTrad })];
+  }, [checkCues, toTrad, result]);
   const active = statuses.filter((s) => s.status !== "pending");
 
   const done = statuses.filter((s) => s.status === "success" || s.status === "failed").length;
@@ -213,7 +246,7 @@ export default function Translate() {
       <PageHeader icon="🌐" title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。可以下載原文＋譯文、雙譯文或單一語言。" />
 
       {handoff?.langs && <Alert kind="info">已接上剛才的混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文；講英文的句子中文和馬來文都用翻譯。下載時選「CCY 雙語（華馬混講）」就是上中文、下馬來文。</Alert>}
-      {ccy && !handoff?.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：翻成馬來文，下載時選「CCY 雙語」就會是上中文、下馬來文的深藍色字幕。</Alert>}
+      {ccy && !handoff?.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：中文行照原樣保留、只翻馬來文，下載時選「CCY 雙語」就會是上中文、下馬來文的深藍色字幕。</Alert>}
       <Section step={1} title="上傳字幕">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
       </Section>
@@ -257,12 +290,62 @@ export default function Translate() {
         </label>
         {hasMalay && (
           <label className="check">
-            <input type="checkbox" checked={standard} onChange={(e) => setStandard(e.target.checked)} disabled={running} />
+            <input
+              type="checkbox"
+              checked={standard}
+              onChange={(e) => {
+                setStandard(e.target.checked);
+                if (e.target.checked && !zhMsPair) {
+                  setLang1(MS);
+                  setLang2(ZH);
+                  setPrompt1(CCY_MALAY_STYLE);
+                }
+              }}
+              disabled={running}
+            />
             <span>
               套用 CCY 長影片標準
-              <small>馬來文照 CCY 的規則和中馬對照表翻，依每句停留時間限制長度；翻完列出交片前檢查。</small>
+              <small>中文行照原樣保留，只翻馬來文（講馬來文或英文的句子才補中文意思）；照 CCY 的規則和中馬對照表，依每句停留時間限制長度，太長的再縮短一次；翻完列出交片前檢查。</small>
             </span>
           </label>
+        )}
+        {standard && hasMalay && !zhMsPair && <Alert kind="warn">CCY 長影片標準要翻成「馬來語」和「繁體中文」才會套用。</Alert>}
+        {useStandard && (
+          <div className="row">
+            <Field label="馬來文人稱和語體" hint="存在 CCY 長影片的規則裡，下次也會用這個。">
+              <select
+                aria-label="馬來文人稱和語體"
+                value={register}
+                onChange={(e) => {
+                  const v = e.target.value as MalayRegister;
+                  setRegister(v);
+                  saveMalay({ register: v });
+                }}
+                disabled={running}
+              >
+                {MALAY_REGISTERS.map((r) => (
+                  <option key={r.value} value={r.value}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={contLower}
+                onChange={(e) => {
+                  setContLower(e.target.checked);
+                  saveMalay({ contLower: e.target.checked });
+                }}
+                disabled={running}
+              />
+              <span>
+                被切開的句子，後半句開頭小寫
+                <small>一句話切成兩三句字幕時，後面幾句的馬來文照句子中間的寫法；關掉就每句都大寫開頭。</small>
+              </span>
+            </label>
+          </div>
         )}
         {mixed && (lang1 !== "馬來語" || lang2 !== "繁體中文") && <Alert kind="warn">華馬混講要翻成「馬來語」和「繁體中文」才會保留原話。</Alert>}
         {lang1 === lang2 && <Alert kind="warn">兩個語言一樣，下載格式會分不出來，建議選不同的語言。</Alert>}

@@ -44,6 +44,19 @@ describe("每個選項的費用", () => {
     expect(std).toBeGreaterThan(plain * 1.05);
     expect(std).toBeLessThan(plain * 1.6);
   });
+  it("CCY 長影片的中文 → 馬來文：只回傳馬來文省下的和多送的提示詞、縮短請求差不多抵銷，和舊的估算在一倍半以內", () => {
+    const st = { lines: 1218, chars: 8274 };
+    const old = translateCost("claude-opus-5-5", st, true, { systemChars: 700, perLine: true })!;
+    const zhms = translateCost("claude-opus-5-5", st, true, { systemChars: 2000, perLine: true, zhms: true })!;
+    expect(zhms).toBeGreaterThan(0.2);
+    expect(zhms).toBeLessThan(old * 1.5);
+    expect(zhms).toBeGreaterThan(old * 0.5);
+    // 提示詞越長越貴
+    expect(translateCost("claude-opus-5-5", st, true, { systemChars: 3000, perLine: true, zhms: true })!).toBeGreaterThan(zhms);
+    // 前 5 分鐘大約是全片的五分之一
+    const five = translateCost("claude-opus-5-5", { lines: 225, chars: 1530 }, true, { systemChars: 2000, perLine: true, zhms: true })!;
+    expect(five).toBeLessThan(zhms / 3);
+  });
   it("查不到官方價的模型回傳 null", () => {
     expect(translateCost("gemini-helium", { lines: 10, chars: 60 })).toBeNull();
     expect(correctCost("some-new-model", { lines: 10, chars: 60 }, 500)).toBeNull();

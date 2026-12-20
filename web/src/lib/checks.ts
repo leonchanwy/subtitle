@@ -2,10 +2,20 @@
 import { type Preset, displayLength, variantPairs } from "./presets";
 import { introPairs } from "./similar";
 
-export type CheckCue = { start: number; end: number; text: string; lang?: "zh" | "ms" | "en"; /** 雙語時下面那行馬來文 */ ms?: string };
+export type CheckCue = {
+  start: number;
+  end: number;
+  text: string;
+  lang?: "zh" | "ms" | "en";
+  /** 雙語時下面那行馬來文 */
+  ms?: string;
+  /** 馬來文接著上一句（一句話被切開的後半段），開頭可以小寫 */
+  cont?: boolean;
+};
 
 export type Issue = { i: number; kind: IssueKind; msg: string };
 export type IssueKind =
+  | "confirm"
   | "zhLong"
   | "short"
   | "overlap"
@@ -26,6 +36,7 @@ export type IssueKind =
   | "intro";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
+  confirm: "翻譯要確認",
   zhLong: "中文太長",
   short: "停留太短",
   overlap: "時間重疊",
@@ -96,7 +107,8 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       if (cps > m.cpsMax && n > m.cpsMax) add(i, "msFast", `每秒 ${cps.toFixed(0)} 個字元，上限 ${m.cpsMax}（這句 ${dur.toFixed(1)} 秒最多 ${Math.min(m.maxChars, Math.floor(dur * m.cpsMax))} 個）`);
       if (/[.。]\s*$/.test(msLine)) add(i, "msPunct", "句尾不加句號");
       if (/？/.test(msLine)) add(i, "msPunct", "馬來文用半形 ?");
-      if (/^[a-z]/.test(msLine.trim())) add(i, "msCase", "句首要大寫");
+      if (/[,，;；]|[^\d.]\.\s+\S|(?<!\d):|:(?!\d)/.test(msLine)) add(i, "msPunct", "句子中間不用逗號、句號，停頓用空格");
+      if (/^[a-z]/.test(msLine.trim()) && !c.cont) add(i, "msCase", "句首要大寫");
       if (/\b(sahaja|saje)\b/i.test(msLine)) add(i, "msWord", "統一用 saja");
       if (/RM\s+\d/.test(msLine)) add(i, "money", "RM 和數字之間不加空格");
       if (zhLine != null && c.ms != null) {

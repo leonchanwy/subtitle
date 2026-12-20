@@ -93,6 +93,12 @@ describe("馬來文行的檢查", () => {
     expect(issues[0].msg).toContain("最多 20 個");
   });
 
+  it("馬來文句子中間有逗號、句號", () => {
+    expect(only(cue("對 而且很熱", "Ya, panas"))).toEqual(["msPunct"]);
+    expect(only(cue("沒關係 走吧", "Tak apa. Jom"))).toEqual(["msPunct"]);
+    expect(only(cue("十四塊九毛九", "RM14.99"))).toEqual([]);
+  });
+
   it("句尾有空格、句號，或用了全形問號", () => {
     expect(only(cue("好啊", "Boleh "))).toEqual(["space"]);
     expect(only(cue("好啊", "Boleh."))).toEqual(["msPunct"]);
@@ -108,6 +114,8 @@ describe("馬來文行的檢查", () => {
 
   it("句首要大寫、統一用 saja", () => {
     expect(only(cue("我們走吧", "jom pergi"))).toEqual(["msCase"]);
+    // 一句話被切開的後半句可以小寫開頭
+    expect(only({ ...cue("海邊玩水", "main air di pantai"), cont: true })).toEqual([]);
     expect(only(cue("只是這樣", "Macam itu sahaja"))).toEqual(["msWord"]);
   });
 
