@@ -131,13 +131,15 @@ const THINKING_PER_CALL = 600; // 模型思考用的 token，粗估
 /**
  * 雙語翻譯：每 30 條一批，送出提示詞＋這批字幕（連續上下文會多帶前兩批的問答），
  * 回傳兩種語言的譯文。
+ * extra：套用 CCY 長影片標準時，每批多送的規則和對照表（systemChars 個字），每條多一個字數上限。
  */
-export function translateCost(model: string, s: { lines: number; chars: number }, continuous = true): number | null {
+export function translateCost(model: string, s: { lines: number; chars: number }, continuous = true, extra?: { systemChars: number; perLine: boolean }): number | null {
   const batches = Math.max(1, Math.ceil(s.lines / 30));
-  const batchIn = s.chars * TOKENS_PER_CHAR + s.lines * 12;
+  const batchIn = s.chars * TOKENS_PER_CHAR + s.lines * (12 + (extra?.perLine ? 6 : 0));
   const out = 2 * (s.chars * 1.2 + s.lines * 15) + batches * THINKING_PER_CALL;
   const history = continuous ? Math.min(2, batches - 1) / batches : 0;
-  const input = batches * 900 + batchIn * (1 + history) + (continuous ? out * history : s.lines * 0.1 * 20);
+  const system = 900 + (extra ? extra.systemChars * TOKENS_PER_CHAR : 0);
+  const input = batches * system + batchIn * (1 + history) + (continuous ? out * history : s.lines * 0.1 * 20);
   return llmCost(model, input, out);
 }
 

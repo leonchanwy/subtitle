@@ -107,6 +107,7 @@ export default function SubtitlePreview({
   maxChars,
   fallbackAudio,
   minDuration = 0.3,
+  jumpTo,
 }: {
   file: File;
   cues: ReviewedCue[];
@@ -119,6 +120,8 @@ export default function SubtitlePreview({
   fallbackAudio?: () => Blob | null;
   /** 對齊鏡頭時，每句最短幾秒 */
   minDuration?: number;
+  /** 跳到第 i 句（n 每次不同，同一句也能再跳一次） */
+  jumpTo?: { i: number; n: number };
 }) {
   const [fallback, setFallback] = useState<Blob | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -258,6 +261,12 @@ export default function SubtitlePreview({
     setSelected(i);
     seekTo(cues[i].start + 0.01);
   }
+  // 外面要求跳到某一句（例如在交片前檢查點一個問題）
+  useEffect(() => {
+    if (!jumpTo || !cues[jumpTo.i]) return;
+    if (!needsCheck(cues[jumpTo.i])) setOnlyFlags(false);
+    seek(jumpTo.i);
+  }, [jumpTo?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = () => (active >= 0 ? active : Math.min(selected, cues.length - 1));
   const target = () => (selected >= 0 && selected < cues.length ? selected : current());
 

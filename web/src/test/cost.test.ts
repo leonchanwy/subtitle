@@ -37,6 +37,13 @@ describe("每個選項的費用", () => {
     expect(opus).toBeLessThan(2.5);
     expect(sonnet).toBeCloseTo(opus / 2, 5);
   });
+  it("套用 CCY 長影片標準時多送規則和字數上限，估算跟著變多", () => {
+    const st = { lines: 1080, chars: 6500 };
+    const plain = translateCost("claude-opus-5-5", st)!;
+    const std = translateCost("claude-opus-5-5", st, true, { systemChars: 500, perLine: true })!;
+    expect(std).toBeGreaterThan(plain * 1.05);
+    expect(std).toBeLessThan(plain * 1.6);
+  });
   it("查不到官方價的模型回傳 null", () => {
     expect(translateCost("gemini-helium", { lines: 10, chars: 60 })).toBeNull();
     expect(correctCost("some-new-model", { lines: 10, chars: 60 }, 500)).toBeNull();

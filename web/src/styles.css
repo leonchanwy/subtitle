@@ -2245,3 +2245,72 @@ p.cost-line {
 .resume-card .actions {
   flex-wrap: wrap;
 }
+
+/* 交片前檢查 */
+.check-panel {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+.check-panel summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 14px;
+  font-weight: 600;
+  user-select: none;
+}
+.check-panel summary::-webkit-details-marker {
+  display: none;
+}
+.check-panel[open] > summary .chev {
+  transform: rotate(90deg);
+}
+.check-body {
+  padding-top: 10px;
+}
+.check-group h4 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+}
+.check-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow: auto;
+}
+.check-item {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+button.check-item {
+  cursor: pointer;
+}
+button.check-item:hover {
+  background: var(--accent-soft);
+}
+.check-where {
+  flex: none;
+  min-width: 112px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.manual-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

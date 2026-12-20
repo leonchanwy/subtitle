@@ -457,3 +457,112 @@ describe("API key 面板", () => {
     }
   }, 10000);
 });
+
+describe("CCY 長影片字幕標準", () => {
+  it("影音轉字幕：自動套用用字表，交片前檢查列出問題，點一下跳到那一句", async () => {
+    const text = "你在說什麽嗯";
+    const words = elevenWords(text, [4]);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ text, words }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    try {
+      setKey("elevenlabs", "el-test");
+      localStorage.removeItem("atsub.preset");
+      await uploadAndRun("#/transcribe");
+      expect(cueTexts()).toEqual(["你在說什麼", "嗯"]);
+      const panel = () => container.querySelector<HTMLDetailsElement>("[data-testid=check-panel]")!;
+      await wait(() => !!panel() && panel().textContent!.includes("1 句只有語助詞"));
+      // 預設收起來
+      expect(panel().open).toBe(false);
+      expect(panel().textContent).toContain("馬來文由母語同事看過");
+      const item = Array.from(panel().querySelectorAll<HTMLButtonElement>("button.check-item")).find((b) => b.textContent!.includes("第 2 句"))!;
+      await act(async () => item.click());
+      expect(container.querySelectorAll(".cue-row")[1].className).toContain("selected");
+      // 下載步驟也有；點問題回到校對
+      await toDownload();
+      expect(panel().textContent).toContain("1 句只有語助詞");
+      await act(async () => panel().querySelector<HTMLButtonElement>("button.check-item")!.click());
+      await wait(() => container.textContent!.includes("在影片上校對"));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }, 20000);
+
+  it("斷句規則面板可以改馬來文規則、用字表、語助詞，恢復預設全部還原", async () => {
+    const { getPreset, basePreset } = await import("../lib/presets");
+    localStorage.removeItem("atsub.preset");
+    await go("#/transcribe");
+    await wait(() => !!container.querySelector("input[type=file]"));
+    const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await wait(() => container.textContent!.includes("這是什麼影片？"));
+    const toggle = Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("斷句規則"))!;
+    await act(async () => toggle.click());
+    const field = (label: string) => container.querySelector<HTMLInputElement & HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
+    const setVal = async (el: HTMLInputElement | HTMLTextAreaElement, v: string) => {
+      await act(async () => {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, v);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    expect(field("規則：馬來文最多字元").value).toBe("42");
+    await setVal(field("規則：馬來文最多字元"), "36");
+    await setVal(field("規則：用字表"), "什麽=什麼\n部份=部分");
+    await setVal(field("規則：語助詞"), "嗯, 啊，喔");
+    await setVal(field("規則：馬來文規則"), "句尾不加句號\n統一用 saja");
+    const p = getPreset("ccy-long");
+    expect(p.malay).toEqual({ ...basePreset("ccy-long").malay, maxChars: 36, rules: ["句尾不加句號", "統一用 saja"] });
+    expect(p.variants).toBe("什麽=什麼\n部份=部分");
+    expect(p.fillers).toEqual(["嗯", "啊", "喔"]);
+    expect(container.textContent).toContain("馬來文最多 36 個字元");
+    await clickText("恢復 CCY 長影片 的預設規則");
+    expect(getPreset("ccy-long")).toEqual(basePreset("ccy-long"));
+    expect(field("規則：馬來文最多字元").value).toBe("42");
+    expect(field("規則：語助詞").value).toBe("嗯, 哦, 對, 喔, 噢");
+  });
+
+  it("雙語翻譯：從 CCY 長影片接過來預設套用標準，送出馬來文規則、對照表和 max，翻完列出交片前檢查", async () => {
+    const { handOff } = await import("../lib/srt");
+    const srt = "1\n00:00:01,000 --> 00:00:02,000\n小胖要去嗎？\n\n2\n00:00:02,000 --> 00:00:04,000\n我們走吧\n";
+    handOff("clip.srt", srt, "ccy-long");
+    const bodies: Record<string, any>[] = [];
+    setClientOverridesForTests({
+      baseURL: "https://fake.test",
+      fetch: async (_input, init) => {
+        const body = JSON.parse(String(init!.body));
+        bodies.push(body);
+        const data = JSON.parse(body.messages.at(-1).content.split("(JSON):\n")[1].split("\n\n請直接")[0]) as { id: string; text: string }[];
+        const ms: Record<string, string> = { "1": "Xiao Pang nak pergi", "2": "jom pergi." };
+        const out = { translations: data.map((d) => ({ id: d.id, original: d.text, 馬來語: ms[d.id], 英文: "EN" })) };
+        return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    setKey("anthropic", "sk-ant-test");
+    await go("#/translate");
+    const std = () => Array.from(container.querySelectorAll<HTMLLabelElement>("label.check")).find((l) => l.textContent!.includes("套用 CCY 長影片標準"))?.querySelector("input");
+    await wait(() => !!std());
+    expect(std()!.checked).toBe(true);
+    const start = () => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "開始翻譯")!;
+    await wait(() => !start().disabled);
+    await act(async () => start().click());
+    await wait(() => container.textContent!.includes("完成，共 2 條"), 15000);
+    expect(bodies[0].system).toContain("馬來語的規則：");
+    expect(bodies[0].system).toContain("小胖 → Lim Li");
+    const sent = JSON.parse(bodies[0].messages.at(-1).content.split("(JSON):\n")[1].split("\n\n請直接")[0]);
+    expect(sent.map((d: { max: number }) => d.max)).toEqual([20, 40]);
+    const panel = container.querySelector<HTMLDetailsElement>("[data-testid=check-panel]")!;
+    await wait(() => panel.textContent!.includes("問號不一致"));
+    expect(panel.textContent).toContain("1 句對照表");
+    expect(panel.textContent).toContain("1 句馬來文標點");
+    expect(panel.textContent).toContain("1 句句首大寫");
+    // 只列出來，不能點；下載不受影響
+    expect(panel.querySelector("button.check-item")).toBeNull();
+    expect(Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "下載 SRT")!.disabled).toBe(false);
+  }, 20000);
+});

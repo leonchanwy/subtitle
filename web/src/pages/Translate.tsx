@@ -15,7 +15,11 @@ import {
   listOpenAIChatModels,
   reasoningOptionsFor,
 } from "../lib/llm";
-import { MIXED_ZH_STYLE, keepSpokenLines } from "../lib/lang";
+import { MIXED_ZH_STYLE, detectLang, keepSpokenLines } from "../lib/lang";
+import { type CheckCue, malayBudget, runChecks } from "../lib/checks";
+import { glossaryPairs, loadGlossary } from "../lib/glossary";
+import { getPreset, parseSrtTime } from "../lib/presets";
+import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText, takeHandoff } from "../lib/srt";
 import {
   type BatchStatus,
@@ -23,7 +27,35 @@ import {
   SubtitleTranslator,
   TEMPERATURE,
   downloadFileName,
-  downloadFormats, CCY_MALAY_STYLE } from "../lib/translator";
+  downloadFormats,
+  extraRules,
+  CCY_MALAY_STYLE,
+  type TranslateOptions,
+} from "../lib/translator";
+
+const MS = "馬來語";
+
+/** 一句 SRT 的停留時間（秒） */
+function duration(s: Subtitle): number {
+  const [a, b] = s.timestamp.split("-->");
+  return Math.max(0, parseSrtTime(b ?? "") - parseSrtTime(a ?? ""));
+}
+
+/** 套用 CCY 長影片標準時，翻譯多送的內容：馬來文規則、中馬對照表、每句的字數上限 */
+function standardOptions(subs: Subtitle[], skip?: (i: number) => boolean): Pick<TranslateOptions, "langRules" | "glossary" | "budgets"> {
+  const malay = getPreset("ccy-long").malay!;
+  const max: Record<string, number> = {};
+  subs.forEach((s, i) => {
+    if (!skip?.(i)) max[s.id] = malayBudget(duration(s), malay).max;
+  });
+  return {
+    langRules: { lang: MS, rules: malay.rules },
+    glossary: { lang: MS, pairs: glossaryPairs(loadGlossary("ccy-long")) },
+    budgets: { lang: MS, max },
+  };
+}
+
+const failed = (v?: string) => !v || v.startsWith("[翻譯失敗]") || v.startsWith("[翻譯缺失]") || v.startsWith("[Translation") || v === "[System Error]";
 
 const ICONS: Record<BatchStatus["status"], string> = { pending: "⏳", running: "🔄", success: "✅", failed: "❌" };
 
@@ -46,6 +78,11 @@ export default function Translate() {
   const [continuous, setContinuous] = useState(true);
   const [temperature, setTemperature] = useState(TEMPERATURE);
   const [effort, setEffort] = useState("none");
+  // 套用 CCY 長影片標準：從影音轉字幕的 CCY 長影片或華馬混講接過來時預設勾起來
+  const [standard, setStandard] = useState(ccy || !!handoff?.langs);
+  const hasMalay = lang1 === MS || lang2 === MS;
+  const useStandard = standard && hasMalay;
+  const toTrad = useToTraditional();
   const [file, setFile] = useState<File | null>(handoff?.file ?? null);
 
   const [running, setRunning] = useState(false);
@@ -53,7 +90,7 @@ export default function Translate() {
   const [statuses, setStatuses] = useState<BatchStatus[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [result, setResult] = useState<{ subs: Subtitle[]; trans: Translation[]; lang1: string; lang2: string; name: string } | null>(null);
+  const [result, setResult] = useState<{ subs: Subtitle[]; trans: Translation[]; lang1: string; lang2: string; name: string; standard: boolean; mixed: boolean } | null>(null);
   const [formatIdx, setFormatIdx] = useState(0);
   const abort = useRef<AbortController | null>(null);
   const [downloaded, setDownloaded] = useState(false);
@@ -85,7 +122,9 @@ export default function Translate() {
   }, [provider]);
 
   const stats = useSrtStats(file);
-  const costFor = (m: string) => (st: { lines: number; chars: number }) => translateCost(m, st, continuous);
+  // 套用標準時每批多送規則和對照表，每條多一個字數上限
+  const stdChars = useMemo(() => (useStandard ? extraRules(standardOptions([])).length : 0), [useStandard]);
+  const costFor = (m: string) => (st: { lines: number; chars: number }) => translateCost(m, st, continuous, useStandard ? { systemChars: stdChars, perLine: true } : undefined);
   const models = provider === "Claude" ? CLAUDE_MODELS : provider === "Gemini" ? GEMINI_MODELS : openaiModels;
   const showEffort = provider === "OpenAI" && isReasoningModel(model);
   const effortOptions = reasoningOptionsFor(model);
@@ -112,7 +151,11 @@ export default function Translate() {
     setRunning(true);
     const t0 = performance.now();
     try {
+      const langs = handoff?.file === file ? handoff?.langs : undefined;
+      // 華馬混講時，講馬來文的句子保留原話，不用給字數上限
+      const std = useStandard ? standardOptions(subs, mixed ? (i) => (langs?.[i] ?? detectLang(subs[i].text).lang) === "ms" : undefined) : {};
       const translator = new SubtitleTranslator({
+        ...std,
         apiKey,
         provider,
         model,
@@ -128,8 +171,8 @@ export default function Translate() {
         signal: ctrl.signal,
       });
       const { results, fatalError } = await translator.translateAll(subs);
-      const trans = mixed ? keepSpokenLines(subs, results, handoff?.file === file ? handoff?.langs : undefined) : results;
-      setResult({ subs, trans, lang1, lang2, name: baseName(file.name) });
+      const trans = mixed ? keepSpokenLines(subs, results, langs) : results;
+      setResult({ subs, trans, lang1, lang2, name: baseName(file.name), standard: useStandard, mixed });
       setDownloaded(false);
       setFormatIdx(0);
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);
@@ -145,7 +188,22 @@ export default function Translate() {
   const formats = useMemo(() => (result ? downloadFormats(result.lang1, result.lang2, mixed) : []), [result, mixed]);
   const fmt = formats[formatIdx];
   const output = useMemo(() => (result && fmt ? formatSrt(result.subs, result.trans, fmt.type, fmt.l1, fmt.l2, fmt.color) : ""), [result, fmt]);
-  const failed = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
+  const failedCount = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
+  // 交片前檢查：中文一行、馬來文一行（華馬混講用合併後的結果）；翻譯失敗的那行不檢查
+  const checkCues = useMemo<CheckCue[]>(() => {
+    if (!result?.standard) return [];
+    return result.subs.map((s, i) => {
+      const t = result.trans[i];
+      const [a, b] = s.timestamp.split("-->");
+      const zh = result.mixed ? t?.["繁體中文"] : (t?.original ?? s.text);
+      const ms = t?.[MS];
+      return { start: parseSrtTime(a ?? ""), end: parseSrtTime(b ?? ""), text: failed(zh) ? s.text : zh, ms: failed(ms) ? undefined : ms };
+    });
+  }, [result]);
+  const issues = useMemo(
+    () => (checkCues.length ? runChecks(checkCues, getPreset("ccy-long"), { pairs: glossaryPairs(loadGlossary("ccy-long")), toTraditional: toTrad }) : []),
+    [checkCues, toTrad],
+  );
   const active = statuses.filter((s) => s.status !== "pending");
 
   const done = statuses.filter((s) => s.status === "success" || s.status === "failed").length;
@@ -197,6 +255,15 @@ export default function Translate() {
             <small>每句講的是華文就保留中文、補馬來文；講馬來文就保留馬來文、補中文。{mixed && !handoff?.langs ? "會從字面判斷每句的語言。" : ""}</small>
           </span>
         </label>
+        {hasMalay && (
+          <label className="check">
+            <input type="checkbox" checked={standard} onChange={(e) => setStandard(e.target.checked)} disabled={running} />
+            <span>
+              套用 CCY 長影片標準
+              <small>馬來文照 CCY 的規則和中馬對照表翻，依每句停留時間限制長度；翻完列出交片前檢查。</small>
+            </span>
+          </label>
+        )}
         {mixed && (lang1 !== "馬來語" || lang2 !== "繁體中文") && <Alert kind="warn">華馬混講要翻成「馬來語」和「繁體中文」才會保留原話。</Alert>}
         {lang1 === lang2 && <Alert kind="warn">兩個語言一樣，下載格式會分不出來，建議選不同的語言。</Alert>}
         <Field label="AI 服務">
@@ -292,7 +359,14 @@ export default function Translate() {
           title="翻譯完成"
           note={notice ?? `共 ${result.subs.length} 條`}
           preview={output}
-          extra={failed > 0 ? <Alert kind="warn">有 {failed} 條翻譯失敗，字幕裡會標示「[翻譯失敗]」。</Alert> : undefined}
+          extra={
+            failedCount > 0 || result.standard ? (
+              <>
+                {failedCount > 0 && <Alert kind="warn">有 {failedCount} 條翻譯失敗，字幕裡會標示「[翻譯失敗]」。</Alert>}
+                {result.standard && <CheckPanel issues={issues} times={checkCues.map((c) => c.start)} manual />}
+              </>
+            ) : undefined
+          }
         >
           <select className="inline-select" aria-label="下載格式" value={formatIdx} onChange={(e) => setFormatIdx(+e.target.value)}>
             {formats.map((f, i) => (

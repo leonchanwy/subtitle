@@ -14,6 +14,8 @@ import {
   type SegmentOptions,
   type VideoKind,
   type PresetEdits,
+  type MalayRules,
+  applyVariants,
   basePreset,
   buildPresetCues,
   loadPresetEdits,
@@ -23,7 +25,10 @@ import {
   getPreset,
   optionsFromPreset,
   presetsFor,
+  variantPairs,
 } from "../lib/presets";
+import { runChecks } from "../lib/checks";
+import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type ReviewedCue, opusReview } from "../lib/review";
 import { baseName, downloadText, handOff } from "../lib/srt";
 import {
@@ -157,6 +162,11 @@ export default function Transcribe() {
   const [presetVersion, setPresetVersion] = useState(0);
   const preset = useMemo(() => getPreset(presetId), [presetId, presetVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const [showRules, setShowRules] = useState(false);
+  // 按「恢復預設」時加一，讓語助詞欄位重新讀預設值
+  const [rulesReset, setRulesReset] = useState(0);
+  // 交片前檢查點一個問題：跳到那一句
+  const [jump, setJump] = useState<{ i: number; n: number } | undefined>(undefined);
+  const toTrad = useToTraditional();
   const kind: VideoKind = preset.kind;
   const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v), "elevenlabs"));
   const provider = getProvider(providerId);
@@ -301,6 +311,10 @@ export default function Transcribe() {
     setPresetVersion((v) => v + 1);
     if (!edits) setSegOpt(optionsFromPreset(getPreset(presetId), result?.text ?? ""));
   }
+  /** 改馬來文規則：和已經改過的馬來文設定合併 */
+  function editMalay(patch: Partial<MalayRules>) {
+    editPreset({ malay: { ...loadPresetEdits(presetId).malay, ...patch } });
+  }
 
   function pickKind(k: VideoKind) {
     if (k === kind) return;
@@ -374,12 +388,17 @@ export default function Transcribe() {
     let base: ReviewedCue[] = mode === "opus" && aiOut ? finishTimes(aiOut.cues.map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) })), opt) : buildPresetCues(r, opt);
     // 華馬混講：每句標出講的語言，馬來文的行用半形標點
     if (mixed) base = labelLangs(base).map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) }));
-    if (!rules.replacements.length) return base;
-    const texts = applyReplacementsToLines(
-      base.map((c) => c.text),
-      rules.replacements,
-    );
-    return base.map((c, i) => ({ ...c, text: texts[i] ?? c.text }));
+    if (rules.replacements.length) {
+      const texts = applyReplacementsToLines(
+        base.map((c) => c.text),
+        rules.replacements,
+      );
+      base = base.map((c, i) => ({ ...c, text: texts[i] ?? c.text }));
+    }
+    // 最後套用用字表（例如 什麽=什麼），馬來文的句子不用
+    const pairs = variantPairs(preset.variants);
+    if (!pairs.length) return base;
+    return base.map((c) => (c.lang === "ms" ? c : { ...c, text: applyVariants(c.text, pairs) }));
   }
 
   async function run() {
@@ -448,9 +467,12 @@ export default function Transcribe() {
   }
 
   useEffect(() => setDownloaded(false), [edits]);
-  const autoCues = useMemo<ReviewedCue[]>(() => (result ? buildCues(result, segOpt, ai) : []), [result, segOpt, mode, ai, rules]); // eslint-disable-line react-hooks/exhaustive-deps
+  const autoCues = useMemo<ReviewedCue[]>(() => (result ? buildCues(result, segOpt, ai) : []), [result, segOpt, mode, ai, rules, preset]); // eslint-disable-line react-hooks/exhaustive-deps
   const cues = edits ?? autoCues;
   const srt = useMemo(() => cuesToSrt(cues), [cues]);
+  // 交片前檢查：照這個風格的規則（CCY 長影片就是長影片字幕標準）
+  const issues = useMemo(() => (step >= 4 ? runChecks(cues, preset, { toTraditional: toTrad }) : []), [cues, preset, toTrad, step >= 4]); // eslint-disable-line react-hooks/exhaustive-deps
+  const checkTimes = useMemo(() => cues.map((c) => c.start), [cues]);
 
   // 自動存檔：字幕、每句的修改、在哪一步、設定。停下來半秒就存一次
   useEffect(() => {
@@ -635,7 +657,48 @@ export default function Transcribe() {
               <Field label="給 Claude 的字幕風格說明" hint="一行一條。Claude 校對時會照這些規則。">
                 <textarea rows={6} value={(loadPresetEdits(presetId).aiRules ?? preset.aiRules).join("\n")} onChange={(e) => editPreset({ aiRules: e.target.value.split("\n") })} aria-label="規則：給 Claude 的風格說明" />
               </Field>
-              <button type="button" className="btn small" onClick={() => editPreset(null)} disabled={!Object.keys(loadPresetEdits(presetId)).length}>
+              {preset.malay && (
+                <>
+                  <p className="hint">雙語字幕的馬來文：翻譯和交片前檢查會照這些規則。</p>
+                  <div className="seg-controls">
+                    <label className="mini">
+                      <span>馬來文最多 {preset.malay.maxChars} 個字元</span>
+                      <input type="range" min={20} max={60} value={preset.malay.maxChars} onChange={(e) => editMalay({ maxChars: +e.target.value })} aria-label="規則：馬來文最多字元" />
+                    </label>
+                    <label className="mini">
+                      <span>馬來文每秒目標 {preset.malay.cpsTarget} 個字元</span>
+                      <input type="range" min={8} max={30} value={preset.malay.cpsTarget} onChange={(e) => editMalay({ cpsTarget: +e.target.value })} aria-label="規則：馬來文每秒目標字元" />
+                    </label>
+                    <label className="mini">
+                      <span>馬來文每秒上限 {preset.malay.cpsMax} 個字元</span>
+                      <input type="range" min={8} max={30} value={preset.malay.cpsMax} onChange={(e) => editMalay({ cpsMax: +e.target.value })} aria-label="規則：馬來文每秒上限" />
+                    </label>
+                  </div>
+                  <Field label="馬來文規則" hint="一行一條，翻成馬來文時會照這些規則。">
+                    <textarea rows={6} value={(loadPresetEdits(presetId).malay?.rules ?? preset.malay.rules).join("\n")} onChange={(e) => editMalay({ rules: e.target.value.split("\n") })} aria-label="規則：馬來文規則" />
+                  </Field>
+                  <Field label="用字表" hint="一行一組「錯的寫法=對的寫法」，字幕做好時會自動改，交片前檢查也會列出來。">
+                    <textarea rows={4} value={loadPresetEdits(presetId).variants ?? preset.variants ?? ""} onChange={(e) => editPreset({ variants: e.target.value })} aria-label="規則：用字表" />
+                  </Field>
+                  <Field label="語助詞" hint="用逗號分開。只有這些字的句子會在交片前檢查裡列出來，沒有反應作用就刪掉。">
+                    <input
+                      key={`fillers-${presetId}-${rulesReset}`}
+                      defaultValue={(preset.fillers ?? []).join(", ")}
+                      onChange={(e) => editPreset({ fillers: e.target.value.split(/[,，、\s]+/).filter(Boolean) })}
+                      aria-label="規則：語助詞"
+                    />
+                  </Field>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => {
+                  editPreset(null);
+                  setRulesReset((n) => n + 1);
+                }}
+                disabled={!Object.keys(loadPresetEdits(presetId)).length}
+              >
                 恢復 {basePreset(presetId).label} 的預設規則
               </button>
             </div>
@@ -871,7 +934,8 @@ export default function Transcribe() {
           )}
           {running && <Progress value={progress} label={stage ?? ""} />}
           {error && <Alert kind="error">{error}</Alert>}
-          <SubtitlePreview file={file} cues={cues} onChange={setEdits} fallbackAudio={() => (samples.current ? encodeWav(samples.current) : null)} minDuration={segOpt.minDuration} look={look} onLook={setLook} kind={kind} maxChars={segOpt.maxChars} />
+          <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />
+          <SubtitlePreview file={file} cues={cues} onChange={setEdits} fallbackAudio={() => (samples.current ? encodeWav(samples.current) : null)} minDuration={segOpt.minDuration} look={look} onLook={setLook} kind={kind} maxChars={segOpt.maxChars} jumpTo={jump} />
           <Advanced title="斷句設定" summary={`每句最多 ${segOpt.maxChars} 字、${segOpt.maxDuration} 秒${overCount ? ` · ${overCount} 句超過字數` : ""}`}>
             <div className="seg-controls">
               <label className="mini">
@@ -923,6 +987,15 @@ export default function Transcribe() {
             </button>
             <CopyButton text={srt} label="複製 SRT" />
           </div>
+          <CheckPanel
+            issues={issues}
+            times={checkTimes}
+            manual={!!preset.malay}
+            onJump={(i) => {
+              setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }));
+              go(4);
+            }}
+          />
           <div className="next-steps">
             <p className="next-title">{mixed ? "接下來：每句補另一種語言，合併成雙語" : presetId === "ccy-long" ? "接下來：翻成馬來文，合併成雙語" : "接下來"}</p>
             <div className="next-links">

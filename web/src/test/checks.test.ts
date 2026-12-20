@@ -1,0 +1,142 @@
+// 交片前檢查：每種問題至少一個例子（句子都是自己編的）
+import { describe, expect, it } from "vitest";
+import { type CheckCue, type IssueKind, groupIssues, issueSummary, loadToTraditional, malayBudget, runChecks, simplifiedFixer } from "../lib/checks";
+import { basePreset } from "../lib/presets";
+
+const ccy = basePreset("ccy-long");
+const malay = ccy.malay!;
+const pairs: [string, string][] = [
+  ["西西歪", "CCY"],
+  ["小胖", "Lim Li"],
+  ["Zaza", "Zaza"],
+];
+
+/** 一句 1.5 秒的雙語字幕 */
+const cue = (text: string, ms?: string, start = 0, end = 1.5): CheckCue => ({ start, end, text, ms });
+const kinds = (cues: CheckCue[], opts: Parameters<typeof runChecks>[2] = {}) => runChecks(cues, ccy, { pairs, ...opts }).map((x) => x.kind);
+const only = (c: CheckCue, opts: Parameters<typeof runChecks>[2] = {}): IssueKind[] => [...new Set(kinds([c], opts))];
+
+describe("中文行的檢查", () => {
+  it("沒有問題的雙語句子不會被列出來", () => {
+    expect(kinds([cue("我們一起搭 LRT 過去", "Kita naik LRT sama-sama"), cue("你最喜歡哪一站？", "Stesen mana awak paling suka?", 1.5, 3)])).toEqual([]);
+  });
+
+  it("中文超過 14 字算太長；英文單字和數字各算一個字", () => {
+    expect(only(cue("我覺得那個時候大家都不太敢出門吃東西"))).toEqual(["zhLong"]);
+    expect(only(cue("搭 LRT 去 KLCC 要多久"))).toEqual([]);
+  });
+
+  it("停留不到 0.8 秒算太短", () => {
+    const issues = runChecks([cue("好啊", undefined, 0, 0.5)], ccy);
+    expect(issues.map((x) => x.kind)).toEqual(["short"]);
+    expect(issues[0].msg).toContain("0.50 秒");
+  });
+
+  it("和上一句時間重疊", () => {
+    expect(kinds([cue("先去吃飯", undefined, 0, 2), cue("然後去逛街", undefined, 1.5, 3)])).toEqual(["overlap"]);
+  });
+
+  it("用字表：什麽、那麽、禮劵、无聊要改", () => {
+    const issues = runChecks([cue("你在說什麽"), cue("那麽我們走吧"), cue("送你一張禮劵"), cue("好无聊喔")], ccy);
+    expect(issues.filter((x) => x.kind === "variant").map((x) => x.msg)).toEqual(["「什麽」要寫「什麼」", "「那麽」要寫「那麼」", "「禮劵」要寫「禮券」", "「无聊」要寫「無聊」"]);
+  });
+
+  it("中文用了半形問號", () => {
+    expect(only(cue("你要去嗎?"))).toContain("halfQ");
+  });
+
+  it("只有語助詞的短句列出來，有反應作用的「蛤？」不算", () => {
+    expect(only(cue("嗯"))).toEqual(["filler"]);
+    expect(only(cue("對 對"))).toEqual(["filler"]);
+    expect(only(cue("蛤？"))).toEqual([]);
+  });
+
+  it("金額 RM 5 要寫成 RM5", () => {
+    expect(only(cue("一杯 RM 5 而已", "Secawan RM5 saja"))).toEqual(["money"]);
+    expect(only(cue("一杯 RM5 而已", "Secawan RM 5 saja"))).toEqual(["money"]);
+  });
+
+  it("前後或中間有多餘的空格", () => {
+    expect(only(cue("我們  走吧"))).toEqual(["space"]);
+    expect(only(cue(" 我們走吧"))).toEqual(["space"]);
+  });
+
+  it("多了一行", () => {
+    expect(only(cue("我們走吧", "Jom pergi\nJom pergi"))).toEqual(["lines"]);
+  });
+
+  it("簡體字：OpenCC 轉成繁體後不一樣就列出來；台、周末、了解這些繁體也常用的字不算", async () => {
+    const toTraditional = await loadToTraditional();
+    const issues = runChecks([cue("我们去吃饭"), cue("台灣的周末很熱"), cue("我了解他的意思"), cue("這個很无聊")], ccy, { toTraditional });
+    const simp = issues.filter((x) => x.kind === "simplified");
+    expect(simp.map((x) => x.i)).toEqual([0, 3]);
+    expect(simp[0].msg).toContain("我們去吃飯");
+  });
+
+  it("包裝轉換器時只套用真正的簡體字", () => {
+    const fake = (s: string) => s.replace("台", "臺").replace("们", "們");
+    const fix = simplifiedFixer(fake);
+    expect(fix("台灣")).toBe("台灣");
+    expect(fix("我们在台灣")).toBe("我們在台灣");
+  });
+});
+
+describe("馬來文行的檢查", () => {
+  it("超過 42 個字元算太長", () => {
+    const long = "Saya rasa sebab mereka tidak berani berjemur bawah matahari";
+    expect(only(cue("他們不敢曬太陽", long, 0, 4))).toEqual(["msLong"]);
+  });
+
+  it("每秒超過 20 個字元算太快，訊息寫出這句最多幾個字元", () => {
+    const issues = runChecks([cue("最主要是我們去的地方", "Yang paling penting ialah tempat", 0, 1)], ccy);
+    expect(issues.map((x) => x.kind)).toEqual(["msFast"]);
+    expect(issues[0].msg).toContain("最多 20 個");
+  });
+
+  it("句尾有空格、句號，或用了全形問號", () => {
+    expect(only(cue("好啊", "Boleh "))).toEqual(["space"]);
+    expect(only(cue("好啊", "Boleh."))).toEqual(["msPunct"]);
+    expect(only(cue("可以嗎？", "Boleh？"))).toContain("msPunct");
+  });
+
+  it("中文是問句，馬來文也要有 ?；反過來也一樣", () => {
+    const a = runChecks([cue("你要去嗎？", "Awak nak pergi")], ccy);
+    expect(a.map((x) => x.kind)).toEqual(["msQ"]);
+    expect(a[0].msg).toContain("也要加 ?");
+    expect(only(cue("我要去", "Saya nak pergi?"))).toEqual(["msQ"]);
+  });
+
+  it("句首要大寫、統一用 saja", () => {
+    expect(only(cue("我們走吧", "jom pergi"))).toEqual(["msCase"]);
+    expect(only(cue("只是這樣", "Macam itu sahaja"))).toEqual(["msWord"]);
+  });
+
+  it("對照表：中文有「小胖」，馬來文要寫 Lim Li；兩邊一樣的來賓名字不檢查", () => {
+    const issues = runChecks([cue("小胖來了", "Xiao Pang sudah sampai"), cue("小胖來了", "Lim Li sudah sampai", 2, 3.5), cue("Zaza 來了", "Dia sudah sampai", 4, 5.5)], ccy, { pairs });
+    expect(issues.map((x) => [x.i, x.kind])).toEqual([[0, "glossary"]]);
+    expect(issues[0].msg).toBe("「小胖」的馬來文要寫「Lim Li」");
+  });
+
+  it("華馬混講：講馬來文的句子照馬來文規則檢查，不算中文字數", () => {
+    const c: CheckCue = { start: 0, end: 3, text: "saya nak makan dekat kedai mamak.", lang: "ms" };
+    expect(only(c)).toEqual(["msPunct", "msCase"]);
+    const long: CheckCue = { start: 0, end: 1.5, text: "Saya nak makan nasi lemak dekat kedai mamak", lang: "ms" };
+    expect(only(long)).toEqual(["msLong", "msFast"]);
+  });
+});
+
+describe("閱讀速度和摘要", () => {
+  it("馬來文上限照停留時間算：1 秒 20 個、1.5 秒 30 個、2 秒 40 個、2.5 秒以上 42 個", () => {
+    expect(malayBudget(1, malay)).toEqual({ target: 17, max: 20 });
+    expect(malayBudget(1.5, malay).max).toBe(30);
+    expect(malayBudget(2, malay)).toEqual({ target: 34, max: 40 });
+    expect(malayBudget(3, malay)).toEqual({ target: 42, max: 42 });
+  });
+
+  it("依種類分組，一行摘要同一句只算一次", () => {
+    const issues = runChecks([cue("你在說什麽什麽", undefined, 0, 0.5), cue("好无聊", undefined, 0.5, 0.9), cue("我覺得那個時候大家都不太敢出門吃東西", undefined, 1, 3)], ccy);
+    expect(groupIssues(issues).map((g) => g.kind)).toEqual(["zhLong", "short", "variant"]);
+    expect(issueSummary(issues)).toBe("1 句中文太長、2 句停留太短、2 句用字");
+    expect(issueSummary([])).toBe("");
+  });
+});

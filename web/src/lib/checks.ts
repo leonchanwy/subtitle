@@ -111,3 +111,46 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
 export function malayBudget(dur: number, m: NonNullable<Preset["malay"]>): { target: number; max: number } {
   return { target: Math.min(m.maxChars, Math.max(8, Math.round(dur * m.cpsTarget))), max: Math.min(m.maxChars, Math.max(10, Math.floor(dur * m.cpsMax))) };
 }
+
+/**
+ * OpenCC 會把一些繁體也常用的字改掉（台→臺、周末→週末、了解→瞭解），這些字不算簡體字。
+ * 只有轉換後不一樣、而且原本那個字不在這張表裡，才算有簡體字。
+ */
+export const ALSO_TRADITIONAL = new Set([..."台干里后准几余范丑斗冲采咸征划伙朴仆扑涂叶郁岳占周了板松卷向回借胡沈症致注曲折舍克困千秋价"]);
+
+/** 把 OpenCC 的轉換包成檢查用的函式：只套用真正是簡體字的地方，其他維持原樣 */
+export function simplifiedFixer(convert: (s: string) => string): (s: string) => string {
+  return (s: string) => {
+    const t = convert(s);
+    if (t === s) return s;
+    const a = [...s];
+    const b = [...t];
+    if (a.length !== b.length) return t;
+    return a.map((ch, i) => (ch !== b[i] && !ALSO_TRADITIONAL.has(ch) ? b[i] : ch)).join("");
+  };
+}
+
+let toTraditional: ((s: string) => string) | null = null;
+/** 載入簡體轉繁體（台灣用字）的轉換器，載入一次後可以同步呼叫 */
+export async function loadToTraditional(): Promise<(s: string) => string> {
+  if (!toTraditional) {
+    const OpenCC = await import("opencc-js/cn2t");
+    toTraditional = simplifiedFixer(OpenCC.Converter({ from: "cn", to: "tw" }));
+  }
+  return toTraditional;
+}
+
+/** 依種類分組，照種類在 KIND_LABEL 的順序排 */
+export function groupIssues(issues: Issue[]): { kind: IssueKind; items: Issue[] }[] {
+  const order = Object.keys(KIND_LABEL) as IssueKind[];
+  const map = new Map<IssueKind, Issue[]>();
+  for (const it of issues) map.set(it.kind, [...(map.get(it.kind) ?? []), it]);
+  return order.filter((k) => map.has(k)).map((kind) => ({ kind, items: map.get(kind)! }));
+}
+
+/** 一行摘要，例如「3 句中文太長、5 句停留太短」；同一句同一種問題只算一次 */
+export function issueSummary(issues: Issue[]): string {
+  return groupIssues(issues)
+    .map((g) => `${new Set(g.items.map((x) => x.i)).size} 句${KIND_LABEL[g.kind]}`)
+    .join("、");
+}

@@ -141,3 +141,38 @@ describe("可以編輯的斷句規則", () => {
     expect(getPreset("ccy-long")).toEqual(basePreset("ccy-long"));
   });
 });
+
+describe("CCY 長影片的馬來文規則、用字表、語助詞", () => {
+  it("可以只改馬來文的一部分，其他沿用預設；恢復預設全部還原", async () => {
+    const { getPreset, basePreset, savePresetEdits } = await import("../lib/presets");
+    const base = basePreset("ccy-long");
+    savePresetEdits("ccy-long", { malay: { maxChars: 36 }, variants: "什麽=什麼\n部份=部分", fillers: ["嗯", "啊"] });
+    let p = getPreset("ccy-long");
+    expect(p.malay).toEqual({ ...base.malay, maxChars: 36 });
+    expect(p.variants).toBe("什麽=什麼\n部份=部分");
+    expect(p.fillers).toEqual(["嗯", "啊"]);
+    expect(p.rules.at(-1)).toBe("馬來文最多 36 字元、每秒 17（上限 20）");
+    // 規則留空就用預設的
+    savePresetEdits("ccy-long", { malay: { cpsMax: 22, rules: ["", " "] } });
+    p = getPreset("ccy-long");
+    expect(p.malay!.rules).toEqual(base.malay!.rules);
+    expect(p.malay!.cpsMax).toBe(22);
+    savePresetEdits("ccy-long", null);
+    expect(getPreset("ccy-long")).toEqual(base);
+  });
+
+  it("用字表一行一組「錯=對」，格式不對的行略過", async () => {
+    const { applyVariants, variantPairs } = await import("../lib/presets");
+    const pairs = variantPairs("什麽=什麼\n沒有等號\n=空的\n禮劵 = 禮券");
+    expect(pairs).toEqual([
+      ["什麽", "什麼"],
+      ["禮劵", "禮券"],
+    ]);
+    expect(applyVariants("你要什麽禮劵", pairs)).toBe("你要什麼禮券");
+  });
+
+  it("CCY 標點：RM 和數字之間不空格，中文和數字之間空一格", () => {
+    expect(cleanText("一杯RM 5而已", "ccy")).toBe("一杯 RM5 而已");
+    expect(cleanText("RM5到RM8", "ccy")).toBe("RM5 到 RM8");
+  });
+});
