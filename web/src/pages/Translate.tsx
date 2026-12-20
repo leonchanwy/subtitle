@@ -5,16 +5,19 @@ import {
   type ApiProvider,
   CLAUDE_MODELS,
   DEFAULT_TRANSLATE_MODEL,
+  DEFAULT_GEMINI_MODEL,
   DEFAULT_OPENAI_MODEL,
+  GEMINI_MODELS,
+  OPENAI_SUGGESTED_MODELS,
   friendlyError,
   isReasoningModel,
   listOpenAIChatModels,
+  reasoningOptionsFor,
 } from "../lib/llm";
 import { type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText, takeHandoff } from "../lib/srt";
 import {
   type BatchStatus,
   LANGUAGE_OPTIONS,
-  REASONING_EFFORT_OPTIONS,
   SubtitleTranslator,
   TEMPERATURE,
   downloadFileName,
@@ -25,9 +28,9 @@ const ICONS: Record<BatchStatus["status"], string> = { pending: "⏳", running: 
 export default function Translate() {
   const { keys } = useKeys();
   const [provider, setProvider] = useState<ApiProvider>("Claude");
-  const apiKey = provider === "OpenAI" ? keys.openai : keys.anthropic;
+  const apiKey = provider === "OpenAI" ? keys.openai : provider === "Gemini" ? keys.google : keys.anthropic;
 
-  const [openaiModels, setOpenaiModels] = useState<string[]>([DEFAULT_OPENAI_MODEL]);
+  const [openaiModels, setOpenaiModels] = useState<string[]>(OPENAI_SUGGESTED_MODELS);
   const [model, setModel] = useState(DEFAULT_TRANSLATE_MODEL);
   // 從影音轉字幕（CCY 長影片）接過來時，預設翻成馬來文、下載 CCY 雙語格式
   const [handoff] = useState(() => takeHandoff());
@@ -57,11 +60,14 @@ export default function Translate() {
     listOpenAIChatModels(keys.openai)
       .then((list) => {
         if (cancelled || !list.length) return;
+        // 目前推薦的模型排前面，其他是你帳號裡可以用的
+        const rec = OPENAI_SUGGESTED_MODELS.filter((m) => list.includes(m));
+        list = [...rec, ...list.filter((m) => !rec.includes(m))];
         setOpenaiModels(list);
         setModel((m) => (list.includes(m) ? m : list.includes(DEFAULT_OPENAI_MODEL) ? DEFAULT_OPENAI_MODEL : list[0]));
       })
       .catch(() => {
-        if (!cancelled) setOpenaiModels([DEFAULT_OPENAI_MODEL]);
+        if (!cancelled) setOpenaiModels(OPENAI_SUGGESTED_MODELS);
       });
     return () => {
       cancelled = true;
@@ -69,11 +75,15 @@ export default function Translate() {
   }, [provider, keys.openai]);
 
   useEffect(() => {
-    setModel(provider === "Claude" ? DEFAULT_TRANSLATE_MODEL : openaiModels.includes(DEFAULT_OPENAI_MODEL) ? DEFAULT_OPENAI_MODEL : openaiModels[0]);
+    setModel(provider === "Claude" ? DEFAULT_TRANSLATE_MODEL : provider === "Gemini" ? DEFAULT_GEMINI_MODEL : openaiModels.includes(DEFAULT_OPENAI_MODEL) ? DEFAULT_OPENAI_MODEL : openaiModels[0]);
   }, [provider]);
 
-  const models = provider === "Claude" ? CLAUDE_MODELS : openaiModels;
+  const models = provider === "Claude" ? CLAUDE_MODELS : provider === "Gemini" ? GEMINI_MODELS : openaiModels;
   const showEffort = provider === "OpenAI" && isReasoningModel(model);
+  const effortOptions = reasoningOptionsFor(model);
+  useEffect(() => {
+    if (!effortOptions.includes(effort)) setEffort(effortOptions[0]);
+  }, [model]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function start() {
     if (!file || !apiKey) return;
@@ -175,15 +185,27 @@ export default function Translate() {
               options={[
                 { value: "Claude", label: "Claude（推薦）" },
                 { value: "OpenAI", label: "OpenAI" },
+                { value: "Gemini", label: "Gemini" },
               ]}
             />
           </Field>
-          <Field label="模型">
-            <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
-              {models.map((m) => (
-                <option key={m}>{m}</option>
-              ))}
-            </select>
+          <Field label="模型" hint={provider === "Gemini" ? "可以從清單選，也可以輸入 Google 文件上的其他模型名稱。" : undefined}>
+            {provider === "Gemini" ? (
+              <>
+                <input list="gemini-models" value={model} onChange={(e) => setModel(e.target.value)} disabled={running} aria-label="Gemini 模型" />
+                <datalist id="gemini-models">
+                  {models.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </>
+            ) : (
+              <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
+                {models.map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+            )}
           </Field>
           <label className="check">
             <input type="checkbox" checked={continuous} onChange={(e) => setContinuous(e.target.checked)} disabled={running} />
@@ -203,14 +225,14 @@ export default function Translate() {
           {showEffort && (
             <Field label="推理強度 Reasoning Effort" hint="none 會使用上面的 Temperature；low 以上會忽略 Temperature。一般翻譯建議 none。">
               <select value={effort} onChange={(e) => setEffort(e.target.value)} disabled={running}>
-                {REASONING_EFFORT_OPTIONS.map((o) => (
+                {effortOptions.map((o) => (
                   <option key={o}>{o}</option>
                 ))}
               </select>
             </Field>
           )}
         </Advanced>
-        <NeedKeys ids={[provider === "OpenAI" ? "openai" : "anthropic"]} />
+        <NeedKeys ids={[provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"]} />
         <RunButton running={running} disabled={!file || !apiKey} onRun={start} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {(running || active.length > 0) && (
           <>

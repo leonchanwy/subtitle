@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, Progress, RunButton, Section, Segmented } from "../components";
 import { useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, friendlyError } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
 import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, DEFAULT_TERMS, buildSrt, correctAll, loadTerms, saveTerms, validateSrt } from "../lib/corrector";
 import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
 
@@ -10,7 +10,7 @@ export default function Correct() {
   const [terms, setTerms] = useState(() => loadTerms().join("\n"));
   const [provider, setProvider] = useState<ApiProvider>("Claude");
   const [model, setModel] = useState(DEFAULT_CORRECT_MODEL);
-  const apiKey = provider === "Claude" ? keys.anthropic : keys.openai;
+  const apiKey = provider === "Claude" ? keys.anthropic : provider === "Gemini" ? keys.google : keys.openai;
   const [handoff] = useState(() => takeHandoff());
   const [file, setFile] = useState<File | null>(handoff?.file ?? null);
   const [running, setRunning] = useState(false);
@@ -78,12 +78,13 @@ export default function Correct() {
               value={provider}
               onChange={(v) => {
                 setProvider(v);
-                setModel(v === "Claude" ? DEFAULT_CORRECT_MODEL : DEFAULT_CORRECTOR_MODEL);
+                setModel(v === "Claude" ? DEFAULT_CORRECT_MODEL : v === "Gemini" ? DEFAULT_GEMINI_MODEL : DEFAULT_CORRECTOR_MODEL);
               }}
               disabled={running}
               options={[
                 { value: "Claude", label: "Claude（推薦）" },
                 { value: "OpenAI", label: "OpenAI" },
+                { value: "Gemini", label: "Gemini" },
               ]}
             />
           </Field>
@@ -95,11 +96,18 @@ export default function Correct() {
                 ))}
               </select>
             ) : (
-              <input value={model} onChange={(e) => setModel(e.target.value)} disabled={running} />
+              <>
+                <input list="correct-models" value={model} onChange={(e) => setModel(e.target.value)} disabled={running} aria-label="模型名稱" />
+                <datalist id="correct-models">
+                  {(provider === "Gemini" ? GEMINI_MODELS : OPENAI_SUGGESTED_MODELS).map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </>
             )}
           </Field>
         </Advanced>
-        <NeedKeys ids={[provider === "Claude" ? "anthropic" : "openai"]} />
+        <NeedKeys ids={[provider === "Claude" ? "anthropic" : provider === "Gemini" ? "google" : "openai"]} />
         <RunButton running={running} disabled={!file || !apiKey} onRun={run} onStop={() => abort.current?.abort()} label="開始修正" runningLabel="修正中…" />
         {running && <Progress value={progress} label="修正中" />}
         {error && <Alert kind="error">{error}</Alert>}
