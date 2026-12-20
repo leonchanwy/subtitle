@@ -212,7 +212,7 @@ export default function Translate() {
     <div>
       <PageHeader icon="🌐" title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。可以下載原文＋譯文、雙譯文或單一語言。" />
 
-      {handoff?.langs && <Alert kind="info">已接上剛才的華馬混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文。下載時選「CCY 雙語（華馬混講）」就是上中文、下馬來文。</Alert>}
+      {handoff?.langs && <Alert kind="info">已接上剛才的混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文；講英文的句子中文和馬來文都用翻譯。下載時選「CCY 雙語（華馬混講）」就是上中文、下馬來文。</Alert>}
       {ccy && !handoff?.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：翻成馬來文，下載時選「CCY 雙語」就會是上中文、下馬來文的深藍色字幕。</Alert>}
       <Section step={1} title="上傳字幕">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />

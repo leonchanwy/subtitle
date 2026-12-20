@@ -112,7 +112,7 @@ export function baseName(fileName: string): string {
 
 const HANDOFF_KEY = "atsub.handoff";
 
-/** langs：華馬混講時每句講的語言（"zh" 或 "ms"），順序和字幕一樣 */
+/** langs：華馬混講時每句講的語言（"zh"、"ms" 或 "en"），順序和字幕一樣 */
 export function handOff(name: string, content: string, preset?: string, langs?: string[]) {
   try {
     sessionStorage.setItem(HANDOFF_KEY, JSON.stringify({ name, content, preset, langs }));
@@ -122,7 +122,7 @@ export function handOff(name: string, content: string, preset?: string, langs?: 
 }
 
 /** 取出交接的字幕檔，取一次就清掉；preset 是上一步用的斷句風格（例如 ccy-long） */
-export function takeHandoff(): { file: File; preset?: string; langs?: ("zh" | "ms")[] } | null {
+export function takeHandoff(): { file: File; preset?: string; langs?: ("zh" | "ms" | "en")[] } | null {
   try {
     const raw = sessionStorage.getItem(HANDOFF_KEY);
     if (!raw) return null;
@@ -130,7 +130,7 @@ export function takeHandoff(): { file: File; preset?: string; langs?: ("zh" | "m
     const { name, content, preset, langs } = JSON.parse(raw) as { name: string; content: string; preset?: string; langs?: unknown };
     if (typeof content !== "string" || !content) return null;
     const file = new File([content], typeof name === "string" && name ? name : "subtitle.srt", { type: "text/plain" });
-    const okLangs = Array.isArray(langs) && langs.every((l) => l === "zh" || l === "ms") ? (langs as ("zh" | "ms")[]) : undefined;
+    const okLangs = Array.isArray(langs) && langs.every((l) => l === "zh" || l === "ms" || l === "en") ? (langs as ("zh" | "ms" | "en")[]) : undefined;
     return { file, preset: typeof preset === "string" ? preset : undefined, langs: okLangs };
   } catch {
     return null;

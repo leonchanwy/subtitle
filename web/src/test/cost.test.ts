@@ -7,10 +7,10 @@ describe("成本估算", () => {
     expect(sttCost("groq", "whisper-large-v3-turbo", 30)).toBeCloseTo(0.02);
     expect(sttCost("gemini", "gemini-transcribe-1", 60)).toBeNull();
   });
-  it("Claude Opus 只回傳修改，比整份重寫便宜一半以上", () => {
+  it("Claude Opus 只回傳修改，提示詞變長後仍比整份重寫便宜四成以上", () => {
     expect(opusCost(60, false)).toBeGreaterThan(0.5);
     expect(opusCost(60, false)).toBeLessThan(2);
-    expect(opusCost(27, true)).toBeLessThan(opusCostFullRewrite(27, true) / 2);
+    expect(opusCost(27, true)).toBeLessThan(opusCostFullRewrite(27, true) * 0.6);
     expect(opusCost(60, true)).toBeGreaterThan(opusCost(60, false));
   });
   it("加總，未知價格另外列出", () => {

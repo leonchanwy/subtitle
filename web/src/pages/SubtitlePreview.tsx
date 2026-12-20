@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Segmented } from "../components";
 import { displayLength, mergeCues, splitCue } from "../lib/presets";
 import type { ReviewedCue } from "../lib/review";
+import { LANG_LABEL, LANG_NAME, nextLang } from "../lib/lang";
 import { breakpoints, detectCuts, searchRanges, snapToCuts } from "../lib/shotcut";
 import {
   ACTION_GROUPS,
@@ -448,12 +449,12 @@ export default function SubtitlePreview({
       return;
     }
   }
-  /** 華馬混講：切換這句是華文還是馬來文，切過就算確認了 */
+  /** 華馬混講：切換這句講的語言（華 → 馬 → 英），切過就算確認了 */
   function toggleLang(i: number) {
     const c = cues[i];
     if (!c.lang) return;
     const next = cues.slice();
-    next[i] = { ...c, lang: c.langUnsure ? c.lang : c.lang === "zh" ? "ms" : "zh", langUnsure: false };
+    next[i] = { ...c, lang: c.langUnsure ? c.lang : nextLang(c.lang), langUnsure: false };
     commit(next);
   }
   function merge(i: number) {
@@ -867,11 +868,11 @@ export default function SubtitlePreview({
                     <button
                       type="button"
                       className={`lang-chip ${c.lang} ${c.langUnsure ? "unsure" : ""}`}
-                      title={c.langUnsure ? `猜是${c.lang === "zh" ? "華文" : "馬來文"}，按一下確認；確認後再按就切換` : `這句講的是${c.lang === "zh" ? "華文" : "馬來文"}，按一下切換`}
-                      aria-label={`這句講的語言：${c.lang === "zh" ? "華文" : "馬來文"}${c.langUnsure ? "（要確認）" : ""}`}
+                      title={c.langUnsure ? `猜是${LANG_NAME[c.lang]}，按一下確認；確認後再按就切換` : `這句講的是${LANG_NAME[c.lang]}，按一下切換`}
+                      aria-label={`這句講的語言：${LANG_NAME[c.lang]}${c.langUnsure ? "（要確認）" : ""}`}
                       onClick={(e) => (e.stopPropagation(), toggleLang(i))}
                     >
-                      {c.lang === "zh" ? "華" : "馬"}
+                      {LANG_LABEL[c.lang]}
                       {c.langUnsure ? "?" : ""}
                     </button>
                   )}
@@ -920,7 +921,7 @@ export default function SubtitlePreview({
                         <>
                           <span className="review-badge">要確認</span>
                           <span className="review-text">
-                            AI 沒把握，先用了它的寫法・原本「{r.original}」
+                            {r.suggestion === r.original ? "AI 沒改，請聽一下這句" : `AI 沒把握，先用了它的寫法・原本「${r.original}」`}
                             {r.alt && r.alt !== r.suggestion && r.alt !== r.original ? `・另一家聽到「${r.alt}」` : ""}・{r.reason}
                           </span>
                           <button type="button" className="link-btn" title={`快捷鍵：${keyOf("keepOriginal")}`} onClick={(e) => (e.stopPropagation(), resolve(i, "kept"))}>

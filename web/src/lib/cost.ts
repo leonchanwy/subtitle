@@ -34,8 +34,9 @@ export function sttCost(provider: ProviderId, model: string, minutes: number): n
 /**
  * Claude Opus 校對的估算：
  * 中文說話大約每秒 4 個字，每句平均 6 個字；每 1,100 字一段。
- * 送出：提示詞和專有名詞表、編號加字幕（有第二家就多一份參考）。
- * 回傳：只有要改的句子，大約兩成，加上 AI 思考的 token。
+ * 送出：提示詞（字幕風格、混講規則、影片資訊、這集人名、專有名詞表，每段約 2,400 token，混講約 2,800）、
+ * 編號加字幕；有第二家就每行多附第二家聽到的內容和「兩家差很多」的標記。
+ * 回傳：只有要改的句子，大約兩成（有第二家時，差很多的句子一定要回，抓兩成八），加上 AI 思考的 token。
  */
 export function opusCost(minutes: number, withAlt: boolean, mixed = false): number {
   const chars = minutes * 60 * 4;
@@ -43,8 +44,8 @@ export function opusCost(minutes: number, withAlt: boolean, mixed = false): numb
   const chunks = Math.max(1, Math.ceil(chars / 1100));
   const tokensPerChar = 1.3;
   // 華馬混講：每行多一個語言標記，大約一成五的行要改語言
-  const input = chunks * (mixed ? 1700 : 1400) + chars * tokensPerChar * (withAlt ? 2 : 1) + lines * (mixed ? 5 : 3);
-  const output = lines * 0.2 * 45 + chunks * 2000 + (mixed ? lines * 0.15 * 25 : 0);
+  const input = chunks * (mixed ? 2800 : 2400) + chars * tokensPerChar * (withAlt ? 2 : 1) + lines * (mixed ? 5 : 3) + (withAlt ? lines * 6 : 0);
+  const output = lines * (withAlt ? 0.28 : 0.22) * 45 + chunks * 2000 + (mixed ? lines * 0.15 * 25 : 0);
   return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
 }
 

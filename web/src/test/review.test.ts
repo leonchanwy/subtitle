@@ -125,8 +125,8 @@ describe("opusReview", () => {
     expect(beta).toContain("server-side-fallback-2026-07-01");
     expect(JSON.stringify(body.output_config)).toContain("json_schema");
     const content = (body.messages as { content: string }[])[0].content;
-    expect(content).toContain("1|今天我們去吉隆波\n2|吃飯然後回家");
-    expect(content).toContain("b：今天我们去吉隆坡");
+    // 每行後面附上第二家在同一段時間聽到的內容
+    expect(content).toContain("1|今天我們去吉隆波 ‖b：今天我们去吉隆坡\n2|吃飯然後回家 ‖b：吃饭然后回去");
     expect(String(body.system)).toContain("吉隆坡");
     expect(out.edits).toBe(2);
     expect(out.cues.map((c) => c.text)).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);

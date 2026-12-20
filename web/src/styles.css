@@ -2199,6 +2199,10 @@ p.cost-line {
   color: #0f766e;
   border-color: #5eead4;
 }
+.lang-chip.en {
+  color: #6d28d9;
+  border-color: #c4b5fd;
+}
 .lang-chip.unsure {
   background: #fef3c7;
   color: #92400e;
