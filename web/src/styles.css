@@ -1191,3 +1191,34 @@ table.cues th:nth-child(3) {
 .key-msg.unknown {
   color: var(--warn);
 }
+
+/* 實驗功能標籤 */
+.pill.beta {
+  background: linear-gradient(135deg, #fff1e6, #ffe4f0);
+  color: #b4234d;
+  margin-left: 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  vertical-align: middle;
+}
+.pill.beta.big {
+  font-size: 12px;
+  padding: 2px 10px;
+}
+@media (prefers-color-scheme: dark) {
+  .pill.beta {
+    background: #3a1a26;
+    color: #ff9bb8;
+  }
+}
+.nav-group a .pill.beta {
+  margin-left: auto;
+}
+.group-note {
+  margin: -4px 0 10px;
+  font-size: 13px;
+  color: var(--faint);
+}
+.page-header + .alert {
+  margin: -8px 0 16px;
+}

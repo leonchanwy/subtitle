@@ -10,20 +10,21 @@ const Correct = lazy(() => import("./pages/Correct"));
 const Transcribe = lazy(() => import("./pages/Transcribe"));
 const ExactSub = lazy(() => import("./pages/ExactSub"));
 
-export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" };
+export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" | "lab" };
 
 export const ROUTES: Route[] = [
-  { path: "exactsub", icon: "🎯", label: "ExactSub 精準字幕", desc: "ElevenLabs 逐字時間 + AI 斷句，時間軸最準", group: "make" },
   { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "Groq、Gemini、ElevenLabs 等六家任選", group: "make" },
   { path: "translate", icon: "🌐", label: "雙語字幕翻譯", desc: "一次翻成兩種語言，五種下載格式", group: "edit" },
   { path: "correct", icon: "📝", label: "錯字修正", desc: "依詞彙表修正人名、地名和錯字", group: "edit" },
   { path: "sync", icon: "⏱️", label: "時間軸同步", desc: "字幕對齊到剪接 XML 的剪接點", group: "edit" },
   { path: "resize", icon: "📏", label: "雙語字幕大小", desc: "上下兩行不同字級，輸出 TTML", group: "edit" },
+  { path: "exactsub", icon: "🎯", label: "ExactSub 精準字幕", desc: "ElevenLabs 逐字時間 + AI 斷句再對齊", group: "lab" },
 ];
 
 export const GROUPS: { id: Route["group"]; label: string }[] = [
   { id: "make", label: "製作字幕" },
   { id: "edit", label: "處理字幕" },
+  { id: "lab", label: "實驗功能" },
 ];
 
 const ALIASES: Record<string, string> = { whisper: "transcribe" };
@@ -110,6 +111,7 @@ export default function App() {
                     {r.icon}
                   </span>
                   {r.label}
+                  {r.group === "lab" && <span className="pill beta">Beta</span>}
                 </a>
               ))}
             </div>

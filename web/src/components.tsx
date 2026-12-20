@@ -210,14 +210,16 @@ export function NeedKeys({ ids }: { ids: Provider[] }) {
 
 // ---------- 版面元件 ----------
 
-export function PageHeader({ icon, title, desc }: { icon: string; title: string; desc: string }) {
+export function PageHeader({ icon, title, desc, beta }: { icon: string; title: string; desc: string; beta?: boolean }) {
   return (
     <header className="page-header">
       <span className="page-icon" aria-hidden>
         {icon}
       </span>
       <div>
-        <h1>{title}</h1>
+        <h1>
+          {title} {beta && <span className="pill beta big">實驗功能</span>}
+        </h1>
         <p>{desc}</p>
       </div>
     </header>

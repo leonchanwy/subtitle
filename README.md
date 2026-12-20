@@ -13,8 +13,8 @@
 | 🌐 雙語字幕翻譯 | 用 OpenAI 或 Claude 把 SRT 同時翻成兩種語言；連續上下文或並行、自動重試、5 種下載格式 | ✅ |
 | ⏱️ 時間軸同步 | 把字幕起訖時間對齊到 Premiere／Final Cut XML 的剪接點 | ✅ |
 | 📏 雙語字幕大小 | 上下兩行不同字級，轉成 TTML（XML） | ✅ |
+| 🎯 ExactSub 精準字幕 | ElevenLabs Scribe 逐字時間 + OpenAI 語意斷句再對齊；YouTube／TikTok 風格、詞彙表、校正、翻譯或 OpenCC 轉繁體、只重新斷句 | 🧪 實驗功能 |
 | 📝 錯字修正 | 依自訂詞彙表修正地名、人名與錯字 | ✅ |
-| 🎯 ExactSub 精準字幕 | ElevenLabs Scribe 逐字時間 + OpenAI 語意斷句再對齊；YouTube／TikTok 風格、詞彙表、校正、翻譯或 OpenCC 轉繁體、只重新斷句 | ✅ |
 
 翻譯、ExactSub、時間軸同步、字幕大小、錯字修正的輸出，都用自動測試和原本 Python 版逐字比對過（`web/src/test/`）。
 
