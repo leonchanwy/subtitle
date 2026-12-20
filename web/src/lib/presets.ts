@@ -78,7 +78,12 @@ export type Preset = {
   look?: ShortLook;
   /** 說明數字從哪裡來（顯示在斷句規則面板） */
   source?: string;
+  /** 進到校對時自動把字幕貼齊鏡頭切換；沒設定時短片開、長片關（見 autoCutAlignOf） */
+  autoCutAlign?: boolean;
 };
+
+/** 這個風格要不要自動對齊鏡頭：短片預設開，長片預設關 */
+export const autoCutAlignOf = (p: Pick<Preset, "kind" | "autoCutAlign">): boolean => p.autoCutAlign ?? p.kind === "short";
 
 export type MalayRules = {
   /** 最多幾個字元（含空格） */
@@ -231,7 +236,7 @@ export function basePreset(id: PresetId): Preset {
 export const shortStyleOf = (p: Preset): ShortStyleId | null => p.look?.style ?? null;
 
 /** 使用者可以在網頁上改的斷句規則 */
-export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules" | "variants" | "fillers">> & {
+export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules" | "variants" | "fillers" | "autoCutAlign">> & {
   malay?: Partial<MalayRules>;
   /** 短影片的畫面數字（字級、位置、底框） */
   look?: Partial<Omit<ShortLook, "style">>;

@@ -50,11 +50,17 @@ export function pickCuts(samples: Sample[], opts: { minScore?: number; ratio?: n
 /**
  * 把字幕的斷點貼到最近的切鏡頭（距離不超過 maxMove）。
  * 不會讓字幕重疊，也不會讓一句短於 minDuration；做不到就不移。
+ * canMove：回傳 false 的斷點不動（例如附近的畫面還沒分析完）。
  */
-export function snapToCuts<T extends CueLike>(cues: T[], cuts: number[], o: { maxMove: number; minDuration: number }): { cues: T[]; moved: number } {
+export function snapToCuts<T extends CueLike>(
+  cues: T[],
+  cuts: number[],
+  o: { maxMove: number; minDuration: number; canMove?: (t: number) => boolean },
+): { cues: T[]; moved: number } {
   if (!cuts.length) return { cues, moved: 0 };
   const out = cues.map((c) => ({ ...c }));
   const nearest = (t: number) => {
+    if (o.canMove && !o.canMove(t)) return null;
     let best: number | null = null;
     for (const c of cuts) if (Math.abs(c - t) <= o.maxMove && (best === null || Math.abs(c - t) < Math.abs(best - t))) best = c;
     return best;

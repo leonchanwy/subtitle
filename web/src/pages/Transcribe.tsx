@@ -9,6 +9,7 @@ import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exac
 import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryEntries, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
 import { GlossaryIO } from "../GlossaryIO";
 import { useKeys } from "../lib/keys";
+import { useCutScan } from "../lib/useCutScan";
 import { friendlyError } from "../lib/llm";
 import {
   type PresetId,
@@ -17,6 +18,7 @@ import {
   type PresetEdits,
   type MalayRules,
   applyVariants,
+  autoCutAlignOf,
   basePreset,
   buildPresetCues,
   loadPresetEdits,
@@ -175,6 +177,8 @@ export default function Transcribe() {
   const { keys } = useKeys();
   const [step, setStep] = useState(1);
   const [file, setFile] = useState<File | null>(null);
+  // 選好影片就在背景分析鏡頭切換（音檔跳過），校對時「對齊鏡頭」查表就好
+  const cutScan = useCutScan(file);
   // 上次沒做完的工作（自動存在瀏覽器）
   const [resume, setResume] = useState<SavedWork | null>(() => loadWork());
   const [downloaded, setDownloaded] = useState(false);
@@ -738,6 +742,10 @@ export default function Transcribe() {
                   </select>
                 </label>
               </div>
+              <label className="check inline">
+                <input type="checkbox" checked={autoCutAlignOf(preset)} onChange={(e) => editPreset({ autoCutAlign: e.target.checked })} aria-label="規則：自動對齊鏡頭" />
+                <span>自動對齊鏡頭：進到校對時，把字幕的開始和結束貼到附近的鏡頭切換（{kind === "short" ? "短片預設開" : "長片預設關"}）</span>
+              </label>
               {preset.look && (
                 <>
                   <p className="hint">畫面上的字幕（像素以 1080×1920 計算，預覽和匯出 Premiere 都照這些數字）：</p>
@@ -1104,6 +1112,9 @@ export default function Transcribe() {
             maxChars={segOpt.maxChars}
             jumpTo={jump}
             overlay={preset.look ? { look: preset.look, cards: shortCards, roles: usesRoles, name: preset.label } : undefined}
+            cutScan={cutScan}
+            autoAlign={autoCutAlignOf(preset)}
+            fresh={edits === null}
           />
           <Advanced title="斷句設定" summary={`每句最多 ${segOpt.maxChars} 字、${segOpt.maxDuration} 秒${overCount ? ` · ${overCount} 句超過字數` : ""}`}>
             <div className="seg-controls">

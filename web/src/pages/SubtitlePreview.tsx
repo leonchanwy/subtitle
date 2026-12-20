@@ -7,6 +7,8 @@ import { displayLength, mergeCues, splitCue } from "../lib/presets";
 import type { ReviewedCue } from "../lib/review";
 import { LANG_LABEL, LANG_NAME, nextLang } from "../lib/lang";
 import { breakpoints, detectCuts, searchRanges, snapToCuts } from "../lib/shotcut";
+import { etaText, readyFor, scannedSeconds, snapWithTable } from "../lib/cutscan";
+import type { CutScanView } from "../lib/useCutScan";
 import {
   ACTION_GROUPS,
   ACTION_LABELS,
@@ -113,6 +115,9 @@ export default function SubtitlePreview({
   minDuration = 0.3,
   jumpTo,
   overlay,
+  cutScan,
+  autoAlign = false,
+  fresh = false,
 }: {
   file: File;
   cues: ReviewedCue[];
@@ -129,6 +134,12 @@ export default function SubtitlePreview({
   jumpTo?: { i: number; n: number };
   /** 短影片：照 preset 的畫面風格畫字卡（大小、位置、字形、底框），取代下面的簡單字幕樣式 */
   overlay?: { look: ShortLook; cards: Card[]; roles?: boolean; name?: string };
+  /** 背景分析鏡頭的狀態（切點表） */
+  cutScan?: CutScanView;
+  /** 進到校對時自動把字幕貼齊鏡頭切換（短片預設開） */
+  autoAlign?: boolean;
+  /** 字幕還是程式產生的、使用者還沒改過（只有這時候才自動對齊，避免蓋掉使用者改的地方） */
+  fresh?: boolean;
 }) {
   const [fallback, setFallback] = useState<Blob | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -184,6 +195,9 @@ export default function SubtitlePreview({
   const [cutOpt, setCutOpt] = useState(() => loadCutOpt());
   const [cutRun, setCutRun] = useState<{ progress: number; abort: AbortController } | null>(null);
   const [cutMsg, setCutMsg] = useState<string | null>(null);
+  /** 自動對齊鏡頭的結果（一行說明；applied 時可以復原） */
+  const [auto, setAuto] = useState<{ phase: "waiting" | "applied" | "note"; text: string; before?: ReviewedCue[]; after?: ReviewedCue[] } | null>(null);
+  const autoDoneFor = useRef<ReviewedCue[] | null>(null);
   const [stored, setStored] = useState<StoredShortcuts | null>(() => loadShortcuts());
   const [kysError, setKysError] = useState<string | null>(null);
   const bindings: Bindings = stored?.bindings ?? DEFAULT_BINDINGS;
@@ -296,7 +310,34 @@ export default function SubtitlePreview({
       // 存不了就算了
     }
   }
+  /** 有切點表（整支或部分分析好了）就查表，瞬間完成 */
+  const table = cutScan?.table ?? null;
+  const scanStatus = cutScan?.status;
+  const tableUsable = !!table && scanStatus !== "skipped" && scannedSeconds(table.scanned) > 0;
+  const scanning = scanStatus === "probing" || scanStatus === "scanning" || scanStatus === "paused";
+  const scanPct = Math.floor((cutScan?.progress ?? 0) * 100);
+  function alignWithTable() {
+    if (!table) return;
+    const r = snapWithTable(cuesRef.current, table, { maxMove: cutOpt.maxMove, minDuration });
+    if (r.changed) commit(r.cues);
+    const undo = r.changed ? `按 ${keyOf("undo")} 可以復原。` : "";
+    if (scanStatus === "done") {
+      setCutMsg(
+        table.cuts.length
+          ? `整支影片有 ${table.cuts.length} 個鏡頭切換，把 ${r.changed} 句貼齊了。${undo}${r.changed ? "" : "其他切換離斷點太遠，沒有移。"}`
+          : "整支影片沒有找到鏡頭切換。",
+      );
+    } else if (scanStatus === "failed") {
+      setCutMsg(`用已經分析好的部分把 ${r.changed} 句貼齊了。${undo}`);
+    } else {
+      setCutMsg(
+        `還在分析，已完成 ${scanPct}%，${etaText(cutScan?.etaSec ?? null)}。先把已分析範圍內的 ${r.changed} 句貼齊了，${r.outside ? `還有 ${r.outside} 個斷點等分析完再按一次。` : ""}${undo}`,
+      );
+    }
+  }
   async function alignToCuts() {
+    if (tableUsable && scanStatus !== "failed") return alignWithTable();
+    if (tableUsable && readyFor(table, cuesRef.current, cutOpt.maxMove)) return alignWithTable();
     if (!url || cutRun) return;
     const duration = media.current?.duration || cues[cues.length - 1]?.end || 0;
     const ranges = searchRanges(breakpoints(cues), cutOpt.window, duration);
@@ -320,6 +361,46 @@ export default function SubtitlePreview({
     } finally {
       setCutRun(null);
     }
+  }
+
+  // 自動對齊鏡頭（短片預設）：等切點表涵蓋字幕的範圍，再把斷點貼到附近的切鏡頭。
+  // 只在字幕還是程式產生、使用者還沒改過時套用；使用者先改了就不自動套用，免得蓋掉。
+  useEffect(() => {
+    if (!autoAlign || !cutScan) return;
+    if (!fresh) {
+      setAuto((a) => (a?.phase === "waiting" ? { phase: "note", text: "你已經改過字幕，所以沒有自動貼齊鏡頭；要的話打開「對齊鏡頭」按一下。" } : a));
+      return;
+    }
+    if (!cues.length || cues === autoDoneFor.current) return;
+    if (scanStatus === "skipped" || (scanStatus === "failed" && !readyFor(table, cues, cutOpt.maxMove))) {
+      autoDoneFor.current = cues;
+      setAuto({ phase: "note", text: `${cutScan.note ?? "沒辦法分析這個檔案的畫面。"}所以沒有自動對齊鏡頭。` });
+      return;
+    }
+    if (!readyFor(table, cues, cutOpt.maxMove)) {
+      setAuto((a) => (a?.phase === "waiting" ? a : { phase: "waiting", text: "鏡頭分析好就會自動把字幕貼齊鏡頭切換。" }));
+      return;
+    }
+    autoDoneFor.current = cues;
+    const r = snapWithTable(cues, table!, { maxMove: cutOpt.maxMove, minDuration });
+    if (!r.changed) {
+      setAuto({ phase: "note", text: "鏡頭分析好了，字幕附近沒有需要貼齊的鏡頭切換。" });
+      return;
+    }
+    commit(r.cues);
+    setAuto({ phase: "applied", text: `已把 ${r.changed} 句貼齊鏡頭切換`, before: cues, after: r.cues });
+  }, [autoAlign, fresh, cues, scanStatus, table]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** 復原自動對齊：回到對齊前（只在之後還沒改過時可以按） */
+  function undoAuto() {
+    if (!auto?.before || cuesRef.current !== auto.after) return;
+    const u = history.current.undo;
+    if (u[u.length - 1] === auto.before) {
+      u.pop();
+      history.current.redo.push(cuesRef.current);
+    }
+    onChange(auto.before);
+    setAuto({ phase: "note", text: "已復原，字幕回到自動對齊前。" });
   }
 
   /** 只播這一句，播完停下 */
@@ -747,7 +828,17 @@ export default function SubtitlePreview({
             <button type="button" className={`chip-btn ${panel === "keys" ? "on" : ""}`} onClick={() => setPanel(panel === "keys" ? "none" : "keys")}>
               ⌨︎ 快捷鍵
             </button>
-            {video && (
+            {scanning && (
+              <button
+                type="button"
+                className="scan-chip"
+                title={scanStatus === "paused" ? "已暫停，按一下打開對齊鏡頭" : `在背景分析整支影片的鏡頭切換，${etaText(cutScan?.etaSec ?? null)}`}
+                onClick={() => setPanel("cuts")}
+              >
+                {scanStatus === "probing" ? "準備分析鏡頭" : `分析鏡頭 ${scanPct}%${scanStatus === "paused" ? "（暫停）" : ""}`}
+              </button>
+            )}
+            {(video || tableUsable) && (
               <button type="button" className={`chip-btn ${panel === "cuts" ? "on" : ""}`} onClick={() => setPanel(panel === "cuts" ? "none" : "cuts")}>
                 對齊鏡頭
               </button>
@@ -757,6 +848,19 @@ export default function SubtitlePreview({
             </button>
           </span>
         </div>
+        {auto && (
+          <p className={`auto-cut-msg ${auto.phase}`} role="status">
+            {auto.text}
+            {auto.phase === "applied" && cues === auto.after && (
+              <>
+                {" · "}
+                <button type="button" className="link-btn" onClick={undoAuto}>
+                  復原
+                </button>
+              </>
+            )}
+          </p>
+        )}
         {panel === "look" && overlay && (
           <div className="look-controls">
             <p className="hint">字幕照「{overlay.name ?? "這個風格"}」的大小、位置和底框畫；要改數字，回第 2 步打開「斷句規則」。</p>
@@ -783,14 +887,37 @@ export default function SubtitlePreview({
             </label>
           </div>
         )}
-        {panel === "cuts" && video && (
+        {panel === "cuts" && (video || tableUsable) && (
           <div className="keys-panel cuts-panel">
-            <p className="hint">在每個斷點前後找鏡頭切換，把字幕的開始或結束貼到切換的那一格。只分析斷點附近的畫面，影片不會上傳。</p>
+            <p className="hint">
+              把字幕的開始或結束貼到鏡頭切換的那一格。
+              {cutScan && scanStatus !== "skipped" && scanStatus !== "failed"
+                ? "選好影片時就在背景分析整支影片的畫面（影片不會上傳），分析好的部分按下去馬上完成。"
+                : "只分析斷點附近的畫面，影片不會上傳。"}
+              {cutScan && (autoAlign ? "這個風格進到校對時會自動對齊，可以在第 2 步「斷句規則」關掉。" : "想每次自動對齊，可以在第 2 步「斷句規則」打開「自動對齊鏡頭」。")}
+            </p>
+            {cutScan && (
+              <p className="scan-status" role="status">
+                {scanStatus === "probing" && "準備分析鏡頭…"}
+                {scanStatus === "scanning" && `正在背景分析鏡頭：已完成 ${scanPct}%，${etaText(cutScan.etaSec)}。`}
+                {scanStatus === "paused" && `已暫停分析鏡頭（完成 ${scanPct}%）。`}
+                {scanStatus === "done" && `已分析整支影片，找到 ${table?.cuts.length ?? 0} 個鏡頭切換。`}
+                {scanStatus === "failed" && `${cutScan.note ?? "沒辦法在背景分析畫面。"}${tableUsable ? "已分析的部分還是可以用。" : "按「開始對齊」會改成只看斷點附近的畫面（比較慢）。"}`}
+                {scanStatus === "skipped" && cutScan.note}
+                {(scanStatus === "scanning" || scanStatus === "paused") && (
+                  <button type="button" className="link-btn" onClick={() => (scanStatus === "paused" ? cutScan.resume() : cutScan.pause())}>
+                    {scanStatus === "paused" ? "繼續分析" : "暫停分析"}
+                  </button>
+                )}
+              </p>
+            )}
             <div className="look-controls">
-              <label className="mini">
-                <span>搜尋範圍：前後 {cutOpt.window} 秒</span>
-                <input type="range" min={0.5} max={3} step={0.5} value={cutOpt.window} disabled={!!cutRun} onChange={(e) => updateCutOpt({ window: +e.target.value })} aria-label="搜尋範圍" />
-              </label>
+              {!(tableUsable && scanStatus !== "failed") && (
+                <label className="mini">
+                  <span>搜尋範圍：前後 {cutOpt.window} 秒</span>
+                  <input type="range" min={0.5} max={3} step={0.5} value={cutOpt.window} disabled={!!cutRun} onChange={(e) => updateCutOpt({ window: +e.target.value })} aria-label="搜尋範圍" />
+                </label>
+              )}
               <label className="mini">
                 <span>最多移動 {cutOpt.maxMove} 秒</span>
                 <input type="range" min={0.1} max={3} step={0.1} value={cutOpt.maxMove} disabled={!!cutRun} onChange={(e) => updateCutOpt({ maxMove: +e.target.value })} aria-label="最多移動" />
