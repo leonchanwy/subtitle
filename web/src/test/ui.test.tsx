@@ -208,6 +208,59 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     }
   }, 20000);
 
+  it("像文字編輯器一樣改斷點：Enter 從游標切開、開頭按刪除併到上一句、輸入法選字時不動", async () => {
+    const text = "對，今天我们去吉隆坡吃饭。然后回家";
+    const words = elevenWords(text, [0, 12]);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ text, words }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    const line = (i: number) => container.querySelectorAll<HTMLInputElement>(".cue-text")[i];
+    const key = async (el: HTMLInputElement, k: string, extra: KeyboardEventInit = {}) => {
+      await act(async () => {
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...extra }));
+      });
+    };
+    try {
+      setKey("elevenlabs", "el-test");
+      localStorage.removeItem("atsub.preset");
+      await uploadAndRun("#/transcribe");
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯", "然後回家"]);
+      // 第 2 句「吉隆坡」後面按 Enter：切成兩句，游標跑到新的一句開頭
+      let el = line(1);
+      await act(async () => el.focus());
+      expect(container.textContent).toContain("改字中");
+      el.setSelectionRange(8, 8);
+      await key(el, "Enter");
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡", "吃飯", "然後回家"]);
+      expect(document.activeElement).toBe(line(2));
+      expect(line(2).selectionStart).toBe(0);
+      // 輸入法選字中按 Enter 不切
+      await key(line(2), "Enter", { isComposing: true } as KeyboardEventInit);
+      expect(cueTexts()).toHaveLength(4);
+      // 「吃飯」開頭按刪除：併回上一句，游標停在接縫
+      await key(line(2), "Backspace");
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯", "然後回家"]);
+      expect(document.activeElement).toBe(line(1));
+      expect(line(1).selectionStart).toBe(8);
+      // 句尾按 Delete：把下一句併進來
+      el = line(1);
+      el.setSelectionRange(el.value.length, el.value.length);
+      await key(el, "Delete");
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯然後回家"]);
+      // 復原兩次回到原本
+      await key(line(1), "z", { ctrlKey: true });
+      await key(line(1), "z", { ctrlKey: true });
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡", "吃飯", "然後回家"]);
+      // ↓ 到下一句，Esc 回到播放鍵
+      await act(async () => line(1).focus());
+      await key(line(1), "ArrowDown");
+      expect(document.activeElement).toBe(line(2));
+      await key(line(2), "Escape");
+      expect(container.textContent).not.toContain("改字中");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }, 20000);
+
   it("舊的 #/exactsub 網址：直接用 Claude Opus 斷句加校對，再對齊時間", async () => {
     const text = "今天我们去吉隆坡吃饭然后回家";
     const words = elevenWords(text);
