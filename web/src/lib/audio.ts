@@ -99,37 +99,67 @@ export class StreamResampler {
 
 type Progress = (fraction: number) => void;
 
+/** 從檔案開頭的位元組判斷容器格式（不看副檔名），用在錯誤訊息和判斷要走哪條路 */
+export async function sniffContainer(file: Blob): Promise<string> {
+  const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  const ascii = (from: number, len: number) => String.fromCharCode(...head.slice(from, from + len));
+  if (ascii(4, 4) === "ftyp") {
+    const brand = ascii(8, 4).trim();
+    return brand === "qt" ? "QuickTime（mov）" : `MP4／MOV（${brand}）`;
+  }
+  if (["moov", "mdat", "wide", "free", "skip"].includes(ascii(4, 4))) return "MOV／MP4（沒有 ftyp）";
+  if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return "Matroska／WebM";
+  if (ascii(0, 4) === "RIFF") return ascii(8, 4) === "AVI " ? "AVI" : "WAV";
+  if (ascii(0, 3) === "ID3" || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return "MP3／AAC";
+  if (ascii(0, 4) === "OggS") return "Ogg";
+  if (ascii(0, 4) === "fLaC") return "FLAC";
+  if (head[0] === 0x47 && head[188 % 64] !== undefined) return "MPEG-TS（可能）";
+  if (ascii(0, 4) === "FORM") return "AIFF";
+  return "認不出來";
+}
+
+function extOf(file: Blob): string {
+  const name = (file as File).name ?? "";
+  const m = name.match(/\.([^.]+)$/);
+  return m ? m[1].toLowerCase() : "沒有副檔名";
+}
+
 /**
  * 讀檔並解碼成 16kHz 單聲道的取樣資料。
- * mp4、mov、mkv、webm、mp3、wav 等會邊讀邊解，只取音軌，所以幾 GB 的影片也不會把記憶體吃光。
- * 其他格式退回瀏覽器內建的解碼（要整個檔案讀進記憶體，只適合 1.5 GB 以下）。
+ * 先邊讀邊解（只取音軌，幾 GB 的影片也不會把記憶體吃光）；認不得或讀取失敗時，
+ * 換一種讀法再試，最後退回瀏覽器內建的整檔解碼（大檔案有些瀏覽器做不到）。
+ * 格式一律看檔案內容判斷，不看副檔名。
  */
 export async function decodeToMono16k(file: Blob, onProgress?: Progress): Promise<Float32Array> {
-  let streamError: unknown;
-  try {
-    const pcm = await decodeStreaming(file, onProgress);
-    if (pcm) return pcm;
-  } catch (e) {
-    if (e instanceof AudioReadError) throw e;
-    streamError = e;
-  }
-  if (file.size > WHOLE_FILE_LIMIT) {
-    throw new AudioReadError(
-      `這個檔案有 ${formatSize(file.size)}，格式又不是能邊讀邊解的 mp4、mov、mkv、webm，瀏覽器沒辦法整個載入。請在剪接軟體匯出 mp4（H.264＋AAC），或只匯出聲音（m4a、mp3、wav）。`,
-    );
+  const errors: string[] = [];
+  for (const useStreamReader of [true, false]) {
+    try {
+      const pcm = await decodeStreaming(file, onProgress, useStreamReader);
+      if (pcm) return pcm;
+      break; // 格式認不得，換讀法也沒用
+    } catch (e) {
+      if (e instanceof AudioReadError) throw e;
+      errors.push(String((e as Error)?.message ?? e));
+    }
   }
   try {
     return await decodeWholeFile(file);
-  } catch {
-    const why = streamError instanceof Error && streamError.message ? `（${streamError.message}）` : "";
-    throw new AudioReadError(`這個瀏覽器解不開這個檔案的聲音${why}。請改用 Chrome 或 Edge 最新版，或在剪接軟體只匯出聲音（m4a、mp3、wav）。`);
+  } catch (e) {
+    errors.push(String((e as Error)?.message ?? e));
   }
+  const kind = await sniffContainer(file).catch(() => "讀不到檔頭");
+  const detail = `（檔案內容：${kind}，副檔名：${extOf(file)}，大小：${formatSize(file.size)}${errors.length ? `，錯誤：${errors[0].slice(0, 120)}` : ""}）`;
+  throw new AudioReadError(
+    file.size > WHOLE_FILE_LIMIT
+      ? `這支影片讀不到聲音${detail}。可以先用剪接軟體只匯出聲音（m4a、mp3、wav）再上傳，影片預覽仍可用原本的影片。請把括號裡的資訊告訴我們。`
+      : `這個瀏覽器解不開這個檔案的聲音${detail}。請改用 Chrome 或 Edge 最新版，或在剪接軟體只匯出聲音（m4a、mp3、wav）。`,
+  );
 }
 
 /** 回傳 null 代表格式不認得，交給舊的做法。 */
-async function decodeStreaming(file: Blob, onProgress?: Progress): Promise<Float32Array | null> {
+async function decodeStreaming(file: Blob, onProgress: Progress | undefined, useStreamReader: boolean): Promise<Float32Array | null> {
   const mb = await import("mediabunny");
-  const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
+  const input = new mb.Input({ source: new mb.BlobSource(file, { useStreamReader }), formats: mb.ALL_FORMATS });
   try {
     try {
       await input.getFormat();
@@ -140,13 +170,9 @@ async function decodeStreaming(file: Blob, onProgress?: Progress): Promise<Float
     const track = await input.getPrimaryAudioTrack();
     if (!track) throw new AudioReadError("這個檔案裡找不到聲音。請確認匯出時有包含音訊。");
     if (!(await track.canDecode())) {
-      if (typeof AudioDecoder === "undefined" && file.size <= WHOLE_FILE_LIMIT) return null;
+      if (typeof AudioDecoder === "undefined") return null;
       const codec = (await track.getCodec()) ?? "未知格式";
-      throw new AudioReadError(
-        typeof AudioDecoder === "undefined"
-          ? "這個瀏覽器不支援邊讀邊解聲音（WebCodecs），大檔案請改用 Chrome 或 Edge 最新版。"
-          : `這個瀏覽器解不開這支影片的聲音格式（${codec}）。請在剪接軟體把聲音改成 AAC 再匯出，或只匯出聲音（m4a、mp3、wav）。`,
-      );
+      throw new AudioReadError(`這個瀏覽器解不開這支影片的聲音格式（${codec}）。請在剪接軟體把聲音改成 AAC 再匯出，或只匯出聲音（m4a、mp3、wav）。`);
     }
     const duration = Math.max(0.1, await track.computeDuration());
     const rate = await track.getSampleRate();
