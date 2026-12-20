@@ -257,6 +257,23 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       await key(line(1), "z", { ctrlKey: true });
       await key(line(1), "z", { ctrlKey: true });
       expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡", "吃飯", "然後回家"]);
+      // 行首按 ← 到上一句的行尾；行尾按 → 到下一句的行首；中間按 ← 不跳行
+      el = line(2);
+      await act(async () => el.focus());
+      el.setSelectionRange(0, 0);
+      await key(el, "ArrowLeft");
+      expect(document.activeElement).toBe(line(1));
+      expect(line(1).selectionStart).toBe(line(1).value.length);
+      await key(line(1), "ArrowRight");
+      expect(document.activeElement).toBe(line(2));
+      expect(line(2).selectionStart).toBe(0);
+      line(2).setSelectionRange(1, 1);
+      await key(line(2), "ArrowLeft");
+      expect(document.activeElement).toBe(line(2));
+      // 輸入法選字中不跳行
+      line(2).setSelectionRange(0, 0);
+      await key(line(2), "ArrowLeft", { isComposing: true } as KeyboardEventInit);
+      expect(document.activeElement).toBe(line(2));
       // ↓ 到下一句，Esc 回到播放鍵
       await act(async () => line(1).focus());
       await key(line(1), "ArrowDown");
