@@ -69,9 +69,25 @@ export function formatUsd(n: number): string {
   return `US$${n.toFixed(2)}`;
 }
 
+// ---------- 這集的腳本 ----------
+
+/** 送給模型整理的腳本最多這麼多字，超過只送前面（摘要只需要題目和流程） */
+export const SCRIPT_MODEL_MAX_CHARS = 60_000;
+
+/**
+ * 整理一份腳本（便宜模型，一次做完名詞分類和摘要）：
+ * 送出：提示詞約 900 token＋腳本（最多 6 萬字，每字約 1.3 token）＋程式抽到的候選詞約 400 token。
+ * 回傳：名詞清單約 60 個加 400 字摘要，加上思考，抓 3,500 token。
+ * 只做一次，之後每段 Opus 校對只帶摘要，不帶整份腳本。
+ */
+export function scriptCost(model: string, chars: number): number | null {
+  const sent = Math.min(chars, SCRIPT_MODEL_MAX_CHARS);
+  return llmCost(model, 900 + sent * 1.3 + 400, 3500);
+}
+
 export type CostLine = { total: number; parts: { label: string; usd: number | null }[]; unknown: string[] };
 
-export function estimate(o: { minutes: number; main: { id: ProviderId; model: string; label: string }; second?: { id: ProviderId; model: string; label: string } | null; opus: boolean; mixed?: boolean }): CostLine {
+export function estimate(o: { minutes: number; main: { id: ProviderId; model: string; label: string }; second?: { id: ProviderId; model: string; label: string } | null; opus: boolean; mixed?: boolean; script?: { model: string; label: string; chars: number } | null }): CostLine {
   const parts: CostLine["parts"] = [];
   const unknown: string[] = [];
   const add = (label: string, usd: number | null) => {
@@ -81,6 +97,7 @@ export function estimate(o: { minutes: number; main: { id: ProviderId; model: st
   add(o.main.label, sttCost(o.main.id, o.main.model, o.minutes));
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes));
   if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
+  if (o.script) add(o.script.label, scriptCost(o.script.model, o.script.chars));
   return { total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), parts, unknown };
 }
 
