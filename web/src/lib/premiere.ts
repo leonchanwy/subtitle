@@ -26,6 +26,7 @@ import {
   type VarietyType,
   type Violation,
 } from "./cards";
+import { type ShortLook, cardLook } from "./shortStyle";
 import { type FrameRate, type RateInfo, framesToTimecode, rateInfo, secondsToFrames } from "./timecode";
 import { cuesToSrt } from "./transcribe";
 import { type ZipEntry, makeZip } from "./zip";
@@ -149,8 +150,47 @@ export function styleKeyOf(card: Card): string {
   return card.kind;
 }
 
-/** 依文件規格算出一張卡的樣式；roles 表示這支片用了角色分色（底框加深到 50%） */
-export function styleOf(card: Card, roles = false): CardStyle {
+const SHOW_FONTS = {
+  sans: { family: "Noto Sans TC", style: "Black", postScript: "NotoSansTC-Black" },
+  serif: { family: "Noto Serif TC", style: "Black", postScript: "NotoSerifTC-Black" },
+} as const;
+
+/**
+ * 依字幕台的短影片風格（shortStyle.ts）算樣式：使用者在第 2 步改過的字級、位置都會帶過來。
+ * 節目短片用思源黑體／宋體的 Google 版名稱（Noto Sans TC、Noto Serif TC），是看畫面推測的。
+ */
+function styleFromLook(card: Card, roles: boolean, look: ShortLook): CardStyle {
+  const l = cardLook(card, look, { roles });
+  const show = look.style === "show";
+  const font = show ? SHOW_FONTS[l.font] : { family: FONTS.family, style: l.fontWeight >= 900 ? FONTS.heavy.style : FONTS.bold.style, postScript: l.fontWeight >= 900 ? FONTS.heavy.postScript : FONTS.bold.postScript };
+  const key = styleKeyOf(card).replace(/-(host|second|third|other)$/, "");
+  const effects: string[] = [];
+  if (l.shadow === "soft") effects.push("深色柔邊陰影");
+  if (l.shadow === "hard") effects.push("黑色硬陰影");
+  if (l.stroke) effects.push(`黑色描邊 ${l.stroke}px`);
+  if (l.box) effects.push(`${l.box.color.toUpperCase() === COLORS.white ? "白" : "黑"}色${l.box.radius ? "圓角" : ""}底框 ${Math.round(l.box.opacity * 100)}%`);
+  if (l.letterSpacing) effects.push("字距拉開");
+  const st: CardStyle = {
+    template: `${show ? "subtitle-show" : "subtitle"}-${key}`,
+    fontFamily: font.family,
+    fontStyle: font.style,
+    postScriptName: font.postScript,
+    fontWeight: l.fontWeight,
+    fontSize: Math.round(l.fontSize),
+    color: l.color,
+    effect: effects.join("，") || "無",
+    angle: l.angle,
+    position: { x: l.x, y: l.y },
+  };
+  if (l.shadow) st.shadow = { kind: l.shadow, color: COLORS.black };
+  if (l.stroke) st.stroke = { color: COLORS.black, width: l.stroke };
+  if (l.box) st.box = { color: l.box.color, opacity: l.box.opacity, rounded: l.box.radius > 0 };
+  return st;
+}
+
+/** 依文件規格算出一張卡的樣式；roles 表示這支片用了角色分色（底框加深到 50%）。給了 look 就照字幕台的短影片風格 */
+export function styleOf(card: Card, roles = false, look?: ShortLook): CardStyle {
+  if (look) return styleFromLook(card, roles, look);
   const isInner = card.kind === "variety" && card.varietyType === "inner";
   const font = isInner ? INNER_SPEC.font : SPEC[card.kind].font;
   const base = {
@@ -192,6 +232,8 @@ export function dialogPositions(cards: Card[]): Map<string, Position> {
 
 export type XmlExportOptions = {
   frameRate: FrameRate;
+  /** 短影片風格（字級、位置、底框）；不給就照《短影片字幕標準》 */
+  look?: ShortLook;
   sequenceName?: string;
   width?: number;
   height?: number;
@@ -228,7 +270,7 @@ export function exportFcpXml(input: Card[], opt: XmlExportOptions): string {
   const sy = H / CANVAS.height;
   const cards = sortCards(input);
   const roles = hasMultipleRoles(cards);
-  const twoLine = dialogPositions(cards);
+  const twoLine = opt.look?.style === "show" ? new Map<string, Position>() : dialogPositions(cards);
   const layers = buildLayers(cards, opt.splitRoles ?? roles);
   const toF = (s: number) => secondsToFrames(s, opt.frameRate);
   const seqEnd = Math.max(0, ...cards.map((c) => toF(c.end)));
@@ -240,7 +282,7 @@ export function exportFcpXml(input: Card[], opt: XmlExportOptions): string {
     layer.tracks.forEach((track, ti) => {
       const items = track.map((c) => {
         clipNo++;
-        const st = styleOf(c, roles);
+        const st = styleOf(c, roles, opt.look);
         const pos = c.position ?? twoLine.get(c.id) ?? st.position;
         const start = toF(c.start);
         const end = Math.max(start + 1, toF(c.end));
@@ -386,13 +428,14 @@ export type PanelDoc = {
   checks: Violation[];
 };
 
-export type PanelExportOptions = { frameRate: FrameRate; splitRoles?: boolean };
+export type PanelExportOptions = { frameRate: FrameRate; splitRoles?: boolean; look?: ShortLook };
 
 export function exportPanelJson(input: Card[], opt: PanelExportOptions): PanelDoc {
   const r = rateInfo(opt.frameRate);
   const cards = sortCards(input);
   const roles = hasMultipleRoles(cards);
-  const twoLine = dialogPositions(cards);
+  const look = opt.look;
+  const twoLine = look?.style === "show" ? new Map<string, Position>() : dialogPositions(cards);
   const layers = buildLayers(cards, opt.splitRoles ?? roles);
   const tracks: PanelDoc["tracks"] = [];
   const trackOf = new Map<string, number>();
@@ -406,9 +449,9 @@ export function exportPanelJson(input: Card[], opt: PanelExportOptions): PanelDo
   const styles: Record<string, CardStyle> = {};
   const out: PanelCard[] = cards.map((c) => {
     const key = styleKeyOf(c);
-    const base = styleOf({ ...c, color: undefined, position: undefined, angle: undefined }, roles);
+    const base = styleOf({ ...c, color: undefined, position: undefined, angle: undefined }, roles, look);
     if (!styles[key]) styles[key] = base;
-    const st = styleOf(c, roles);
+    const st = styleOf(c, roles, look);
     const position = c.position ?? twoLine.get(c.id) ?? st.position;
     const startFrame = secondsToFrames(c.start, opt.frameRate);
     const endFrame = Math.max(startFrame + 1, secondsToFrames(c.end, opt.frameRate));
@@ -446,7 +489,7 @@ export function exportPanelJson(input: Card[], opt: PanelExportOptions): PanelDo
     tracks,
     styles,
     cards: out,
-    checks: checkCards(cards),
+    checks: checkCards(cards, look ? { style: look.style, dialogPosition: { x: CANVAS.width / 2, y: look.dialogY } } : {}),
   };
 }
 
@@ -483,7 +526,7 @@ export function validatePanelDoc(doc: unknown): string[] {
 
 // ---- 打包 ----
 
-export type BundleOptions = { frameRate: FrameRate; baseName?: string; splitRoles?: boolean };
+export type BundleOptions = { frameRate: FrameRate; baseName?: string; splitRoles?: boolean; look?: ShortLook };
 
 /** 給 zip 裡附的說明 */
 function readme(fr: FrameRate): string {
@@ -505,8 +548,8 @@ function readme(fr: FrameRate): string {
 export function buildPremiereFiles(cards: Card[], opt: BundleOptions): OutputFile[] {
   return [
     ...exportLayerSrts(cards, { baseName: opt.baseName, splitRoles: opt.splitRoles }),
-    { name: `${safeBase(opt.baseName)}cards.xml`, content: exportFcpXml(cards, { frameRate: opt.frameRate, sequenceName: opt.baseName, splitRoles: opt.splitRoles }) },
-    { name: `${safeBase(opt.baseName)}cards.json`, content: JSON.stringify(exportPanelJson(cards, { frameRate: opt.frameRate, splitRoles: opt.splitRoles }), null, 2) + "\n" },
+    { name: `${safeBase(opt.baseName)}cards.xml`, content: exportFcpXml(cards, { frameRate: opt.frameRate, sequenceName: opt.baseName, splitRoles: opt.splitRoles, look: opt.look }) },
+    { name: `${safeBase(opt.baseName)}cards.json`, content: JSON.stringify(exportPanelJson(cards, { frameRate: opt.frameRate, splitRoles: opt.splitRoles, look: opt.look }), null, 2) + "\n" },
     { name: "README.txt", content: readme(opt.frameRate) },
   ];
 }

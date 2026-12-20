@@ -1415,6 +1415,23 @@ table.cues th:nth-child(3) {
   color: #fff;
   background: rgba(0, 0, 0, 0.72);
 }
+/* 短影片預覽：9:16 的框，字級用框寬的百分比 */
+.short-canvas {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  height: 100%;
+  aspect-ratio: 9 / 16;
+  max-width: 100%;
+  transform: translateX(-50%);
+  container-type: size;
+  pointer-events: none;
+  overflow: hidden;
+}
+.short-card {
+  display: inline-block;
+}
 .safe-area {
   position: absolute;
   left: 0;
@@ -2345,4 +2362,99 @@ button.check-item:hover {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* 字卡步驟 */
+.cards-layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 300px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 760px) {
+  .cards-layout {
+    grid-template-columns: 1fr;
+  }
+}
+.cards-stage {
+  max-height: 560px;
+}
+.cards-time {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.cards-time input[type="range"] {
+  flex: 1;
+}
+.card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.card-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+.card-row.active {
+  border-color: var(--accent, #6b6bff);
+}
+.card-row.suggestion {
+  border-style: dashed;
+}
+.card-row-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.card-row-line input[type="text"],
+.card-row-line textarea {
+  flex: 1;
+  min-width: 120px;
+}
+.card-row-line input[type="number"] {
+  width: 5.5em;
+}
+.card-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid rgba(0, 0, 0, 0.3);
+  vertical-align: middle;
+}
+.card-checks {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+.card-checks li.error {
+  color: var(--danger, #c0392b);
+}
+.card-checks button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+.premiere-export {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.premiere-export ol {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
 }

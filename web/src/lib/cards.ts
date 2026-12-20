@@ -37,6 +37,8 @@ export type Card = {
   position?: Position;
   /** 花字傾斜角度（度），正數是順時針 */
   angle?: number;
+  /** 大字用：出現時把同一時間的小字收起（開場標題、情緒句預設收起） */
+  hideDialog?: boolean;
 };
 
 // ---- 規格常數 ----
@@ -267,7 +269,7 @@ const FULLWIDTH_PUNCT = /[，。、；：！？「」『』（）【】《》〈
 const ANY_PUNCT = /[\p{P}\p{S}]/u;
 const EMPHASIS_PUNCT_ONLY = /^[!?]+$/;
 
-function textChecks(card: Card, out: Violation[]) {
+function textChecks(card: Card, out: Violation[], style: CheckStyle) {
   const v = (rule: string, severity: Severity, message: string) => out.push({ rule, severity, message, cardIds: [card.id], at: card.start });
   const t = card.text;
   if (!t.trim()) v("empty", "error", `${KIND_LABELS[card.kind]}沒有文字。`);
@@ -275,15 +277,33 @@ function textChecks(card: Card, out: Violation[]) {
     if (WRONG_CHARS[ch]) v("simplified", "error", `「${ch}」要寫成「${WRONG_CHARS[ch]}」：${t}`);
     else if (MAYBE_WRONG_CHARS[ch]) v("maybe-simplified", "warn", `「${ch}」如果是「以後、過後」的意思要寫成「${MAYBE_WRONG_CHARS[ch]}」：${t}`);
   }
+  if (style === "show") {
+    // 節目短片：問號、驚嘆號用全形，中英文之間空一格
+    if (/[?!]/.test(t)) v("halfwidth-punct", "warn", `節目短片的問號、驚嘆號用全形：${t}`);
+    if (FULLWIDTH_PUNCT.test(t.replace(/[？！]/g, ""))) v("fullwidth-punct", "error", `節目短片只用全形問號（標題可以加驚嘆號）：${t}`);
+    if (/[\u3400-\u9fff][A-Za-z]|[A-Za-z][\u3400-\u9fff]/.test(t)) v("cjk-latin-space", "warn", `中英文之間空一個半形空格：${t}`);
+    return;
+  }
   if (FULLWIDTH_PUNCT.test(t)) v("fullwidth-punct", "error", `標點要用半形：${t}`);
   if (/[\u3400-\u9fff] +[A-Za-z0-9]|[A-Za-z0-9] +[\u3400-\u9fff]/.test(t)) v("cjk-latin-space", "warn", `中英文之間不加空格：${t}`);
 }
+
+/** 檢查照哪一種短影片：creative 創作短片（《短影片字幕標準》），show 節目短片（Leon 量的節目短片風格） */
+export type CheckStyle = "creative" | "show";
+export type CheckOptions = {
+  style?: CheckStyle;
+  /** 小字固定的位置；沒給就用標準文件的 y 1400 */
+  dialogPosition?: Position;
+};
 
 /**
  * 依《短影片字幕標準》檢查字卡，回傳違規清單（error 是一定要改的，warn 是請人看一下）。
  * 只檢查看得出來的規則；字幕有沒有蓋住人臉、大字有沒有提早露出答案，要人自己看。
  */
-export function checkCards(input: Card[]): Violation[] {
+export function checkCards(input: Card[], opts: CheckOptions = {}): Violation[] {
+  const style: CheckStyle = opts.style ?? "creative";
+  const show = style === "show";
+  const dialogPos = opts.dialogPosition ?? SPEC.dialog.position;
   const cards = sortCards(input);
   const out: Violation[] = [];
   const dialogs = cards.filter((c) => c.kind === "dialog");
@@ -295,7 +315,7 @@ export function checkCards(input: Card[]): Violation[] {
 
   for (const c of cards) {
     if (!(c.end > c.start)) add("bad-time", "error", `結束時間要比開始時間晚：${c.text}`, [c]);
-    textChecks(c, out);
+    textChecks(c, out, style);
   }
 
   // 小字對白
@@ -303,13 +323,38 @@ export function checkCards(input: Card[]): Violation[] {
     const n = charCount(c.text);
     if (/\n/.test(c.text)) add("dialog-one-line", "error", `小字只能一行：${c.text}`, [c]);
     if (n > SPEC.dialog.chars.max) add("dialog-too-long", "error", `小字 ${n} 字，上限 12 字，請拆成兩句：${c.text}`, [c]);
-    else if (n > 0 && n < SPEC.dialog.chars.min) add("dialog-too-short", "warn", `小字只有 ${n} 字：${c.text}`, [c]);
-    if (ANY_PUNCT.test(c.text.replace(/[()]/g, ""))) add("dialog-punct", "error", `小字不用標點：${c.text}`, [c]);
-    if (c.end - c.start < RULES.dialogMinDuration) add("dialog-too-short-time", "error", `小字最短要停留 0.6 秒：${c.text}`, [c]);
-    if (c.position && (c.position.y !== SPEC.dialog.position.y || c.position.x !== SPEC.dialog.position.x)) {
-      const twoLine = c.position.y === RULES.twoLineUpperY && dialogs.some((d) => d !== c && overlaps(d, c));
+    else if (!show && n > 0 && n < SPEC.dialog.chars.min) add("dialog-too-short", "warn", `小字只有 ${n} 字：${c.text}`, [c]);
+    if (show) {
+      if (ANY_PUNCT.test(c.text.replace(/[？?]/g, ""))) add("dialog-punct", "error", `節目短片的字幕只用全形問號，停頓靠換行：${c.text}`, [c]);
+    } else if (ANY_PUNCT.test(c.text.replace(/[()]/g, ""))) add("dialog-punct", "error", `小字不用標點：${c.text}`, [c]);
+    if (c.end - c.start < RULES.dialogMinDuration)
+      add("dialog-too-short-time", show ? "warn" : "error", show ? `這行只停 ${(c.end - c.start).toFixed(2)} 秒，可能看不清楚：${c.text}` : `小字最短要停留 0.6 秒：${c.text}`, [c]);
+    if (c.position && (c.position.y !== dialogPos.y || c.position.x !== dialogPos.x)) {
+      const twoLine = !show && c.position.y === RULES.twoLineUpperY && dialogs.some((d) => d !== c && overlaps(d, c));
       if (!twoLine) add("dialog-moved", "error", `小字位置全片不動，這句被移開了：${c.text}`, [c]);
     }
+  }
+
+  // 節目短片：只有一層對白字幕，加上開場標題和少量重點字
+  if (show) {
+    for (const c of bigs) {
+      if (c.bigUse === "title") {
+        const lines = c.text.split(/\n/).filter((l) => l.trim());
+        if (lines.length > 2) add("title-lines", "error", `開場標題最多兩行：${c.text}`, [c]);
+        const long = lines.find((l) => charCount(l.replace(/[！？!?]/g, "")) > SPEC.dialog.chars.max);
+        if (long) add("title-too-long", "warn", `開場標題一行建議不超過 12 字：${long}`, [c]);
+        if (c.start > 1) add("title-late", "warn", `開場標題放在影片一開始：${c.text}`, [c]);
+      } else {
+        const n = charCount(c.text.replace(/[！？!?]/g, ""));
+        if (n > SPEC.big.chars.max) add("big-too-long", "warn", `重點字 ${n} 字，建議不超過 7 字：${c.text}`, [c]);
+      }
+    }
+    for (const c of [...labels, ...varieties]) add("show-no-kind", "warn", `節目短片沒有${KIND_LABELS[c.kind]}，要用的話請改成創作短片：${c.text}`, [c]);
+    for (const d of dialogs) {
+      const atStart = dialogs.filter((x) => x.start <= d.start && d.start < x.end);
+      if (atStart.length > 1) add("dialog-too-many-lines", "error", `節目短片一個畫面只放一行字幕：${d.text}`, atStart);
+    }
+    return out.sort((a, b) => a.at - b.at);
   }
 
   // 黃色大字

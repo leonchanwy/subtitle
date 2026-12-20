@@ -5,7 +5,7 @@
 // - 「| 馬來文」：翻譯和交片前檢查會照這個馬來文寫法；沒寫就不指定。
 // 名單檔（JSON、CSV）的格式說明在 web/docs/glossary-format.md。
 import { parseKeywordRules } from "./exactsub";
-import type { PresetId } from "./presets";
+import { type PresetId, migrateLegacyKey } from "./presets";
 
 export type GlossaryGroup = "people" | "brands" | "malaysia" | "other";
 export type Glossary = Record<GlossaryGroup, string>;
@@ -96,7 +96,7 @@ export const entryKey = (zh: string) => zh.trim().toLowerCase();
 
 // ---------- 存在瀏覽器 ----------
 
-const key = (id: PresetId) => `atsub.glossary.${id}`;
+const key = (id: string) => `atsub.glossary.${id}`;
 const STORE_VERSION = 2;
 
 // 舊版的預設內容，用來判斷使用者有沒有改過
@@ -145,6 +145,8 @@ export function migrateGlossary(id: PresetId, saved: Record<string, unknown>): G
 }
 
 export function loadGlossary(id: PresetId): Glossary {
+  // 舊版「短影片」（short）的名單搬到節目短片
+  migrateLegacyKey(id, key);
   try {
     const v = localStorage.getItem(key(id));
     if (v) {
