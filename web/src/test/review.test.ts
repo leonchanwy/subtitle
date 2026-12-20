@@ -62,7 +62,7 @@ describe("applyChanges", () => {
     expect(out[1].review).toBeUndefined(); // 只補問號不算要確認的修改
     expect(out[3]).toMatchObject({ start: 4, end: 5 });
   });
-  it("不確定的改字保留原文；對不上的切點不切", () => {
+  it("不確定的改字也先套用、標成要確認；對不上的切點不切", () => {
     const out = applyChanges(
       base,
       [
@@ -72,8 +72,8 @@ describe("applyChanges", () => {
       ],
       "ccy",
     );
-    expect(out.map((c) => c.text)).toEqual(base.map((c) => c.text));
-    expect(out[1].review).toMatchObject({ status: "unsure", suggestion: "吃飯然後回去好不好" });
+    expect(out.map((c) => c.text)).toEqual([base[0].text, "吃飯然後回去好不好", ...base.slice(2).map((c) => c.text)]);
+    expect(out[1].review).toMatchObject({ status: "unsure", suggestion: "吃飯然後回去好不好", original: base[1].text });
   });
 });
 
@@ -129,7 +129,7 @@ describe("opusReview", () => {
     expect(content).toContain("b：今天我们去吉隆坡");
     expect(String(body.system)).toContain("吉隆坡");
     expect(out.edits).toBe(2);
-    expect(out.cues.map((c) => c.text)).toEqual(["今天我們去吉隆坡", "吃飯然後回家"]);
+    expect(out.cues.map((c) => c.text)).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);
     expect(out.cues[0].review).toMatchObject({ status: "fixed", alt: "今天我们去吉隆坡" });
     expect(out.cues[1].review).toMatchObject({ status: "unsure", suggestion: "吃飯然後回去" });
   });

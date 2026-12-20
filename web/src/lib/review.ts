@@ -207,7 +207,8 @@ export function applyChanges(cues: Cue[], changes: Change[], punct: PunctMode): 
       continue;
     }
     const review: ReviewFlag = { status: ch.status, suggestion, original, alt: "", reason: ch.reason.trim().slice(0, 40) };
-    out[i] = { ...c, text: ch.status === "fixed" ? suggestion : original, review };
+    // 沒把握的也先套用 AI 的寫法，標成要確認，使用者可以一鍵改回原文
+    out[i] = { ...c, text: suggestion, review };
   }
   // 再調整斷點：從後面往前做，前面的編號才不會跑掉
   const structural = changes.filter((ch) => (ch.op === "join" || ch.op === "split") && ch.status === "fixed").sort((a, b) => b.id - a.id);
@@ -242,7 +243,7 @@ export type OpusResult = { cues: ReviewedCue[]; edits: number; breaks: number };
 
 /**
  * 請 Claude Opus 校對依停頓斷好的字幕：只回傳要改的行（改字、合併、切開），前端再套用。
- * fixed 直接套用（原文留著可以還原）；unsure 保留原文，等使用者決定。
+ * 改字都先套用（原文留著可以還原）；unsure 另外標成要確認。
  */
 export async function opusReview(
   base: Cue[],

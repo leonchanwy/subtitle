@@ -387,15 +387,18 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(seen.some((u) => u.includes("api.elevenlabs.io"))).toBe(true);
       expect(seen.some((u) => u.includes("googleapis"))).toBe(true);
       expect(sent).toContain("吉隆坡"); // 第二家的字有送給 Claude
-      expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回家"]);
-      expect(container.textContent).toContain("Claude 改了 1 句，有 1 句要你確認");
+      expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);
+      expect(container.textContent).toContain("Claude 改了 2 句，都已經先套用，其中 1 句它沒把握");
       expect(container.textContent).toContain("AI 改過");
       expect(container.textContent).toContain("要確認");
-      expect(button("下一步（還有 1 句沒確認）")).toBeTruthy();
-      // 不確定的句子：用建議
-      await clickText("用建議");
+      // 不確定的句子：已經先套用建議，可以改回原文，也可以按沒問題
       expect(cueTexts()[1]).toBe("吃飯然後回去");
       expect(button("下一步：下載")).toBeTruthy();
+      await clickText("改回原文");
+      expect(cueTexts()[1]).toBe("吃飯然後回家");
+      await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyZ", key: "z", ctrlKey: true, bubbles: true })));
+      expect(cueTexts()[1]).toBe("吃飯然後回去");
+      await clickText("沒問題");
       // AI 改過的句子：還原
       await clickText("還原");
       expect(cueTexts()[0]).toBe("今天我們去吉隆波");

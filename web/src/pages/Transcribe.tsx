@@ -409,7 +409,7 @@ export default function Transcribe() {
   const overCount = cues.filter((c) => displayLength(c.text) > segOpt.maxChars).length;
   const pending = cues.filter(needsCheck).length;
   const aiStale = mode === "opus" && !!ai && (ai.maxChars !== segOpt.maxChars || ai.presetId !== presetId);
-  const reviewNote = mode === "opus" && ai && !aiStale ? `Claude 改了 ${ai.fixed} 句，有 ${ai.unsure} 句要你確認。` : null;
+  const reviewNote = mode === "opus" && ai && !aiStale ? `Claude 改了 ${ai.fixed + ai.unsure} 句，都已經先套用${ai.unsure ? `，其中 ${ai.unsure} 句它沒把握，標成「要確認」` : ""}。` : null;
   const cost = minutes
     ? estimate({
         minutes,
@@ -738,7 +738,7 @@ export default function Transcribe() {
               華馬混講：每句前面的「華／馬」是這句講的語言，黃色的是沒把握的，按一下確認或切換。翻譯時，講的那個語言保留原話，只補另一種語言。
             </Alert>
           )}
-          {reviewNote && <Alert kind={pending ? "warn" : "info"}>{pending ? `${reviewNote}按「只看要確認的」一句一句看。` : reviewNote}</Alert>}
+          {reviewNote && <Alert kind={pending ? "warn" : "info"}>{pending ? `${reviewNote}可以按「只看要確認的」一句一句看，覺得不對就改回原文；不看也可以直接下一步。` : reviewNote}</Alert>}
           {aiStale && (
             <Alert kind="info">
               你改了斷句設定，要重新交給 Claude 才會照新的設定斷句。
@@ -788,7 +788,7 @@ export default function Transcribe() {
               上一步
             </button>
             <button className="btn primary" onClick={() => go(5)}>
-              {pending ? `下一步（還有 ${pending} 句沒確認）` : "下一步：下載"}
+              下一步：下載
             </button>
           </div>
         </section>
