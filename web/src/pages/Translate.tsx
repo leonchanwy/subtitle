@@ -21,7 +21,8 @@ import { glossaryEntries, glossaryPairs, loadGlossary } from "../lib/glossary";
 import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs } from "../lib/presets";
 import { type TranslateFlag, type ZhMsSetup, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
-import { type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText, takeHandoff } from "../lib/srt";
+import { type Handoff, type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText, takeHandoff } from "../lib/srt";
+import TranslateEpisode from "./TranslateEpisode";
 import {
   type BatchStatus,
   LANGUAGE_OPTIONS,
@@ -73,6 +74,26 @@ const failed = (v?: string) => !v || v.startsWith("[翻譯失敗]") || v.startsW
 const ICONS: Record<BatchStatus["status"], string> = { pending: "⏳", running: "🔄", success: "✅", failed: "❌" };
 
 export default function Translate() {
+  const [handoff] = useState(() => takeHandoff());
+  // 從「紀錄」打開：帶回上次的翻譯結果
+  const [reopen] = useState(() => takePendingOpen("translate"));
+  // 從影音轉字幕帶來每句一筆的資料（新框架）：照鎖定的原文翻，三種輸出都從同一份資料產生
+  const episode = handoff?.episode ?? reopen?.data.episode;
+  if (episode) {
+    return (
+      <TranslateEpisode
+        episode={episode}
+        name={handoff?.episode ? handoff.file.name : (reopen?.sourceName ?? "subtitle.srt")}
+        preset={handoff?.episode ? handoff.preset : reopen?.preset}
+        initial={handoff?.episode ? undefined : { target: reopen?.data.target, zhRow: reopen?.data.zhRow, reopenedAt: reopen?.updatedAt }}
+      />
+    );
+  }
+  return <SrtTranslate handoff={handoff} reopen={reopen} />;
+}
+
+/** 使用者上傳 SRT（或從錯字修正、舊流程接過來）時的翻譯 */
+function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: ReturnType<typeof takePendingOpen<"translate">> }) {
   const { keys } = useKeys();
   const [provider, setProvider] = useState<ApiProvider>("Claude");
   const apiKey = provider === "OpenAI" ? keys.openai : provider === "Gemini" ? keys.google : keys.anthropic;
@@ -80,9 +101,6 @@ export default function Translate() {
   const [openaiModels, setOpenaiModels] = useState<string[]>(OPENAI_SUGGESTED_MODELS);
   const [model, setModel] = useState(DEFAULT_TRANSLATE_MODEL);
   // 從影音轉字幕（CCY 長影片）接過來時，預設翻成馬來文、下載 CCY 雙語格式
-  const [handoff] = useState(() => takeHandoff());
-  // 從「紀錄」打開：帶回上次的翻譯結果
-  const [reopen] = useState(() => takePendingOpen("translate"));
   const ccy = handoff?.preset === "ccy-long";
   // 華馬混講：講的那個語言保留原話，只翻另一種語言
   const [mixed, setMixed] = useState(!!handoff?.langs);

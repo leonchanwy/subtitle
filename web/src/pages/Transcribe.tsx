@@ -780,7 +780,7 @@ export default function Transcribe() {
   /** 交給翻譯頁：帶 SRT（原話版）、每句的語言和每句一筆資料 */
   function handToTranslate() {
     const lines = lockAll();
-    handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, newFlow && episode ? { ...episode, lines } : undefined);
+    handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, newFlow && episode ? { episode: { ...episode, lines } } : undefined);
   }
   /** 結果檔（測試模式下載的、整集也可以下載）：各家候選、對齊、分歧、第三家、Opus 的選擇和理由、最後原文、用量。不含任何 key */
   function downloadRunResult() {

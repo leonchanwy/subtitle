@@ -20,11 +20,14 @@ export function unlockLines(lines: LineRecord[], ids?: string[]): LineRecord[] {
   return lines.map((l) => (want && !want.has(l.id) ? l : { ...l, locked: false }));
 }
 
-/** 講的語言那一行等於原文（華文句的 zh、馬來文句的 ms） */
-function syncSpokenRow(l: LineRecord): LineRecord {
+/**
+ * 講的語言那一行等於原文（華文句的 zh、馬來文句的 ms）。
+ * keepStale：那一行原本是模型寫的（例如全中文版把華文句裡夾雜的外語詞寫成中文），改原文後標成要更新。
+ */
+function syncSpokenRow(l: LineRecord, keepStale = false): LineRecord {
   const lang = l.lang ?? "zh";
-  if (lang === "zh") return { ...l, zh: { text: l.source } };
-  if (lang === "ms") return { ...l, ms: { text: l.source } };
+  if (lang === "zh") return { ...l, zh: { text: l.source, ...(keepStale && l.zh?.model ? { stale: true } : {}) } };
+  if (lang === "ms") return { ...l, ms: { text: l.source, ...(keepStale && l.ms?.model ? { stale: true } : {}) } };
   return l;
 }
 
@@ -51,7 +54,7 @@ export function editSource(l: LineRecord, text: string, o: { lang?: LineRecord["
   if (!l.locked) return out;
   const stale = (t: TranslatedLine | null | undefined): TranslatedLine | null | undefined => (t ? { ...t, stale: true } : t);
   out = { ...out, zh: stale(out.zh), ms: stale(out.ms) };
-  return syncSpokenRow(out);
+  return syncSpokenRow(out, true);
 }
 
 /** 一批句子裡有哪些翻譯要更新（id 和哪一行） */
@@ -61,9 +64,11 @@ export function staleRows(lines: LineRecord[]): { id: string; row: "zh" | "ms" }
 
 /**
  * 寫入翻譯。原文沒鎖定的句子不收（回傳原本的句子），講的語言那一行也不收（那一行等於原文）。
+ * o.spoken：講的語言那一行也收，只給翻譯階段用：全中文版把華文句裡夾雜的外語詞寫成中文、
+ * 馬來文句的原話整理標點和大小寫。原話版一律照 source，不受影響。
  */
-export function setTranslation(l: LineRecord, row: "zh" | "ms", t: TranslatedLine): LineRecord {
-  if (!canTranslate(l) || (l.lang ?? "zh") === row) return l;
+export function setTranslation(l: LineRecord, row: "zh" | "ms", t: TranslatedLine, o: { spoken?: boolean } = {}): LineRecord {
+  if (!canTranslate(l) || ((l.lang ?? "zh") === row && !o.spoken)) return l;
   return { ...l, [row]: { ...t, stale: false } };
 }
 
@@ -90,24 +95,36 @@ function srtTime(sec: number): string {
   return `${p(h)}:${p(m)}:${p(s)},${p(r, 3)}`;
 }
 
+export type SrtOptions = {
+  /**
+   * 雙語的中文行用哪一版：zh 全中文（預設，華文句裡夾雜的外語詞也寫成中文，CCY 長影片的定稿就是這樣）、
+   * source 原話（華文句照實際講的話，外語句才用中文意思）。全中文版（mode zh）一律用全中文。
+   */
+  zhRow?: "zh" | "source";
+};
+
+/** 講的語言那一行：有整理過、沒過期的版本就用，不然用原文 */
+const spoken = (t: TranslatedLine | null | undefined, source: string) => (t?.text?.trim() && !t.stale ? t.text : source);
+
 /** 一句在某種輸出裡的文字（一行或兩行） */
-export function lineText(l: LineRecord, mode: SrtMode): string[] {
+export function lineText(l: LineRecord, mode: SrtMode, o: SrtOptions = {}): string[] {
   const lang = l.lang ?? "zh";
   if (mode === "source") return [l.source];
-  const zh = lang === "zh" ? l.source : l.zh?.text?.trim() ? l.zh.text : `${MISSING}${l.source}`;
+  const zhRow = mode === "zh" ? "zh" : (o.zhRow ?? "zh");
+  const zh = lang === "zh" ? (zhRow === "source" ? l.source : spoken(l.zh, l.source)) : l.zh?.text?.trim() ? l.zh.text : `${MISSING}${l.source}`;
   if (mode === "zh") return [zh];
-  const ms = lang === "ms" ? l.source : l.ms?.text?.trim() ? l.ms.text : MISSING;
+  const ms = lang === "ms" ? spoken(l.ms, l.source) : l.ms?.text?.trim() ? l.ms.text : MISSING;
   return [zh, ms];
 }
 
 /** 產生 SRT。原文是空的句子不輸出；說話者不寫進字幕；時間照 LineRecord，不另外調整。 */
-export function linesToSrt(lines: LineRecord[], mode: SrtMode): string {
+export function linesToSrt(lines: LineRecord[], mode: SrtMode, o: SrtOptions = {}): string {
   const out: string[] = [];
   let n = 0;
   for (const l of lines) {
     if (!l.source.trim()) continue;
     n++;
-    out.push(`${n}\n${srtTime(l.start)} --> ${srtTime(l.end)}\n${lineText(l, mode).join("\n")}\n`);
+    out.push(`${n}\n${srtTime(l.start)} --> ${srtTime(l.end)}\n${lineText(l, mode, o).join("\n")}\n`);
   }
   return out.join("\n");
 }
@@ -119,7 +136,8 @@ export function exportIssues(lines: LineRecord[], mode: SrtMode): { unlocked: nu
   return {
     unlocked: live.filter((l) => !l.locked).length,
     missing: mode === "source" ? 0 : live.filter((l) => (["zh", "ms"] as const).some((r) => needsRow(l, r) && !l[r]?.text?.trim())).length,
-    stale: mode === "source" ? 0 : live.filter((l) => (["zh", "ms"] as const).some((r) => needsRow(l, r) && l[r]?.stale)).length,
+    // 講的語言那一行原本是模型寫的（全中文版的華文句）、改原文後也算要更新
+    stale: mode === "source" ? 0 : live.filter((l) => (["zh", "ms"] as const).some((r) => (mode === "bilingual" || r === "zh") && l[r]?.stale)).length,
     needsReview: live.filter((l) => l.status === "needs_review").length,
   };
 }
