@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 
 # 常量
 DEFAULT_OPENAI_MODEL = "gpt-5.2"
-DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5"
+# claude-sonnet-4-5 已於 2026-11-30 停用，改用目前的 Sonnet
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 MAX_TOKENS = 4000
 TEMPERATURE = 0.1
 BATCH_SIZE = 30
@@ -42,10 +43,12 @@ MISSING_MARKER_EN = "[Translation missing]"
 
 # Claude 可用模型
 CLAUDE_MODELS = [
-    "claude-sonnet-4-5",
-    "claude-opus-4-5",
-    "claude-haiku-4-5",
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
+    "claude-haiku-5-5",
 ]
+# Claude 目前的模型會先思考再回答，思考也算在 max_tokens 裡，給多一點空間避免 JSON 被截斷
+CLAUDE_MAX_TOKENS = 16000
 
 class SubtitleProcessor:
     # 常見字幕編碼 (依優先順序)
@@ -384,14 +387,16 @@ JSON 結構必須為：
 
     def _call_claude_api(self, system_prompt: str, messages: List[Dict], model: str, client: anthropic.Anthropic,
                          temperature: float = TEMPERATURE) -> str:
+        # anthropic SDK 2.x（API 版本 2026-10-21）已移除 temperature，目前的 Claude 模型也只接受預設取樣，
+        # 所以 Claude 不送 temperature（介面上的 Temperature 只對 OpenAI 有效）
         response = client.messages.create(
             model=model,
-            max_tokens=MAX_TOKENS,
-            temperature=temperature,
+            max_tokens=CLAUDE_MAX_TOKENS,
             system=system_prompt,
             messages=messages
         )
-        return response.content[0].text
+        # 回應可能先有 thinking 區塊，只取文字區塊
+        return "".join(block.text for block in response.content if getattr(block, "type", None) == "text")
 
     def _extract_json(self, text: str) -> str:
         text = text.strip()
