@@ -497,12 +497,14 @@ const LATIN_PHRASE_GAP = 1;
  * 每個斷點不該斷的程度（扣分）：兩個英文或馬來文單字之間（例如 "where should we" ／ "go for dinner"）、
  * 或專有名詞（人名、站名、節目名）的中間。0 是可以斷。
  */
-export function lockedBoundaries(toks: { text: string; start: number; end: number }[], protect: string[] = []): number[] {
+export function lockedBoundaries(toks: { text: string; start: number; end: number; speaker?: string }[], protect: string[] = []): number[] {
   const lock = toks.map(() => 0);
   lock.push(0);
+  // 兩個字的說話者不同：一定不是同一個片語或名字，這裡不鎖
+  const speakerChange = (i: number) => !!toks[i].speaker && !!toks[i - 1].speaker && toks[i].speaker !== toks[i - 1].speaker;
   for (let i = 1; i < toks.length; i++) {
     const gap = toks[i].start - toks[i - 1].end;
-    if (LATIN_END.test(toks[i - 1].text) && LATIN_START.test(toks[i].text) && gap < LATIN_PHRASE_GAP) lock[i] = 8;
+    if (LATIN_END.test(toks[i - 1].text) && LATIN_START.test(toks[i].text) && gap < LATIN_PHRASE_GAP && !speakerChange(i)) lock[i] = 8;
   }
   const norm = (t: string) => t.replace(/\s+/g, "").toLowerCase();
   const offs: number[] = [];
@@ -513,7 +515,7 @@ export function lockedBoundaries(toks: { text: string; start: number; end: numbe
   }
   for (const term of new Set(protect.map(norm).filter((t) => t.length >= 2))) {
     for (let at = joined.indexOf(term); at !== -1; at = joined.indexOf(term, at + 1)) {
-      for (let i = 1; i < toks.length; i++) if (offs[i] > at && offs[i] < at + term.length) lock[i] = Math.max(lock[i], 10);
+      for (let i = 1; i < toks.length; i++) if (offs[i] > at && offs[i] < at + term.length && !speakerChange(i)) lock[i] = Math.max(lock[i], 10);
     }
   }
   return lock;
@@ -587,7 +589,9 @@ function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number[] 
  */
 export function segmentWords(words: Word[], o: SegmentOptions, protect: string[] = []): Cue[] {
   const toks: Tok[] = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start) })).filter((w) => w.text);
-  const lock = lockedBoundaries(toks, protect);
+  // 說話者只拿來決定哪裡不鎖（換人的地方一定可以斷），斷句本身照舊看停頓和文字
+  const spk = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start), speaker: (w as { speaker?: string }).speaker })).filter((w) => w.text);
+  const lock = lockedBoundaries(spk, protect);
   const phrases: { toks: Tok[]; lock: number[] }[] = [];
   let cur: Tok[] = [];
   let curLock: number[] = [0];

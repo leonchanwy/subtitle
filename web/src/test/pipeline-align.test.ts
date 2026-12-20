@@ -35,6 +35,13 @@ describe("用主稿斷句產生每句一筆", () => {
     expect(lines.every((l) => !l.flags.includes("speaker-change"))).toBe(true);
   });
 
+  it("自我介紹的英文名字後面換人講馬來文：在換人的地方切開，不把兩個人黏成一句", () => {
+    const w = [...words("大家好我是", 0, 1.0, "S1"), { text: "Amira", start: 1.0, end: 1.4, speaker: "S1" }, { text: "kau", start: 2.1, end: 2.3, speaker: "S2" }, { text: "nak", start: 2.3, end: 2.5, speaker: "S2" }, { text: "makan", start: 2.5, end: 2.8, speaker: "S2" }, { text: "apa", start: 2.8, end: 3.1, speaker: "S2" }];
+    const lines = buildLines(main(w), { segment: seg });
+    expect(lines.map((l) => l.speaker)).toEqual(["S1", "S2"]);
+    expect(lines[0].source).toContain("Amira");
+    expect(lines[1].source.startsWith("kau")).toBe(true);
+  });
   it("換人的地方只有一個字又很短：不硬切，加 speaker-change 旗標", () => {
     const w = [...words("我覺得這樣不錯", 0, 1.2, "S1"), { text: "對", start: 1.22, end: 1.4, speaker: "S2" }];
     const lines = buildLines(main(w), { segment: seg });
