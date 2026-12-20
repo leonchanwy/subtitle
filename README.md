@@ -19,17 +19,18 @@
 
 ### 影音轉字幕
 
-一頁走完五個步驟：
+一次一個畫面，五個步驟：
 
 1. **上傳影片或音檔**：檔案先在你的電腦上轉成 16 kHz 音訊、在停頓處自動切段，只送到你選的轉錄服務。
 2. **影片類型和斷句風格**：
    - 長影片：**CCY 長影片**（訪談、節目正片）或**一般長影片**（YouTube、課程）
    - 短影片：**短影片**（Reels、Shorts、TikTok）
-3. **轉錄和斷句**：
-   - 轉錄服務六選一：Groq（Whisper large-v3）、ElevenLabs Scribe v3、Google Gemini Transcribe 1、xAI Grok Voice Transcribe 2.0、Microsoft MAI-Transcribe-2.5、OpenAI whisper-1（2027/2/26 停用）
-   - 斷句方式：**依停頓斷句**（免費、即時）或 **AI 語意斷句 Beta**（原本的 ExactSub：OpenAI 依意思斷句，再對回每個字的時間）
-   - 進階：詞彙表（取代或保留人名）、OpenCC 轉繁體、AI 斷句模型
-4. **預覽和調整斷點**：影片上直接顯示字幕，可以調大小、位置、樣式（白字黑邊、白字黑底、黃字黑邊），短影片可以顯示平台按鈕遮擋區。逐句清單：點一句跳到那裡、直接改字、合併、拆開、刪除，超過字數的會標紅。改每句字數或秒數會馬上重新斷句。
+3. **轉錄**：
+   - 轉錄服務：推薦 ElevenLabs Scribe v3、Google Gemini Transcribe 1、Groq（Whisper large-v3）；另有 xAI Grok Voice Transcribe 2.0、Microsoft MAI-Transcribe-2.5、OpenAI whisper-1（2027/2/26 停用）
+   - 斷句和校對：**依停頓**（免費、即時，不用 Claude key）或 **Claude Opus**（Claude Opus 5.5 一次做完斷句和校對，聽錯的字直接改、不確定的標出來）。選 Claude Opus 時可以再請一家轉錄當參考，兩家說法不同的地方更容易抓到。
+   - 按下開始前會顯示這次大概要花多少錢（依影片長度和選的服務估算，價格查於 2026-12-20）
+   - 進階：轉錄模型、詞彙表（取代或保留人名）、OpenCC 轉繁體、給 Claude 的額外指令
+4. **在影片上校對**：影片上直接顯示字幕。點一句就能改字，像文字編輯器一樣：Enter 從游標處切成下一句，在句首按刪除併到上一句，句尾按 Enter 到下一句並播出來，Tab 播這一句，Esc 回到播放鍵。可以用 Premiere 的快捷鍵（上傳 .kys，沒上傳就用 Premiere 預設鍵）播放、跳上下一句、切開、合併、設起訖點、復原。Claude 改過的句子可以還原，要確認的句子可以只看它們、一句一句處理。字幕大小、位置、樣式和短影片遮擋區收在「字幕樣式」。瀏覽器播不了影片畫面時（例如 HEVC 或 ProRes 的 .mov），會說明原因並改播聲音。
 5. **下載**：SRT、純文字，或接著到「錯字修正」「雙語字幕翻譯」（字幕會自動帶過去）。
 
 ### CCY 長影片的字幕規則
@@ -61,7 +62,10 @@ npm run build    # 輸出到 web/dist
 | `web/src/pages/` | 每個工具一頁；`Transcribe.tsx` 是影音轉字幕，`SubtitlePreview.tsx` 是影片預覽 |
 | `web/src/lib/transcribe.ts` | 六家轉錄服務的請求和回應格式 |
 | `web/src/lib/presets.ts` | 斷句風格（CCY 長影片、一般長影片、短影片）和依停頓斷句 |
-| `web/src/lib/exactsub.ts` | AI 語意斷句和逐字對齊 |
+| `web/src/lib/review.ts` | Claude Opus 斷句加校對 |
+| `web/src/lib/exactsub.ts` | 逐字對齊、詞彙表 |
+| `web/src/lib/shortcuts.ts` | Premiere 快捷鍵（.kys） |
+| `web/src/lib/cost.ts` | 成本估算和各家價格 |
 | `web/src/lib/translator.ts` | 雙語翻譯 |
 | `web/src/test/` | 測試 |
 
@@ -93,7 +97,7 @@ npm run deploy
 |------|------|
 | subtitle.streamlit.app | 搬家提示，指向 subtitle.leonc.jp（這個 repo 根目錄的 `app.py`） |
 | subtitlex.streamlit.app | Streamlit 備用版（[leonchanwy/SubtitleX](https://github.com/leonchanwy/SubtitleX)），之後會關閉 |
-| exactsub.streamlit.app | 搬家提示；ExactSub 已經併進「影音轉字幕」的 AI 語意斷句 |
+| exactsub.streamlit.app | 搬家提示；ExactSub 已經併進「影音轉字幕」的 Claude Opus 斷句 |
 
 原本的 Python／Streamlit 程式都留在 git 歷史裡。
 

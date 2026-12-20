@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Segmented } from "../components";
 import { displayLength, mergeCues, splitCue } from "../lib/presets";
 import type { ReviewedCue } from "../lib/review";
@@ -92,6 +92,7 @@ export default function SubtitlePreview({
   onLook,
   kind,
   maxChars,
+  fallbackAudio,
 }: {
   file: File;
   cues: ReviewedCue[];
@@ -100,21 +101,53 @@ export default function SubtitlePreview({
   onLook: (l: PreviewLook) => void;
   kind: "long" | "short";
   maxChars: number;
+  /** 影片播不了時，改播轉錄時解出的聲音 */
+  fallbackAudio?: () => Blob | null;
 }) {
-  const url = useMemo(() => {
+  const [fallback, setFallback] = useState<Blob | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const source: Blob = fallback ?? file;
+  // 在 effect 裡建立和釋放網址，React 開發模式重跑 effect 時也不會拿到已經釋放的網址
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    let u = "";
     try {
-      return URL.createObjectURL(file);
+      u = URL.createObjectURL(source);
     } catch {
-      return "";
+      u = "";
     }
-  }, [file]);
-  useEffect(
-    () => () => {
-      if (url) URL.revokeObjectURL(url);
-    },
-    [url],
-  );
-  const video = isVideoFile(file);
+    setUrl(u);
+    setLoaded(false);
+    return () => {
+      if (u) URL.revokeObjectURL(u);
+    };
+  }, [source]);
+  const video = !fallback && isVideoFile(file);
+  function onMediaError() {
+    if (fallback) {
+      setMediaError("這個檔案的聲音也播不了。字幕還是可以改，但沒辦法邊聽邊校對。");
+      return;
+    }
+    const audio = fallbackAudio?.() ?? null;
+    const what = video ? "這支影片的畫面" : "這個音檔";
+    const why = video ? "常見原因是影片用了 HEVC（H.265）或 ProRes 編碼，例如 iPhone 或剪接軟體匯出的 .mov。" : "可能是格式瀏覽器不支援。";
+    if (audio) {
+      setFallback(audio);
+      setMediaError(`瀏覽器播不了${what}。${why}我改播轉錄時解出的聲音，一樣可以邊聽邊校對。想看畫面，請先轉成 H.264 的 mp4。`);
+    } else {
+      setMediaError(`瀏覽器播不了${what}。${why}字幕還是可以改；想邊看邊校對，請先轉成 H.264 的 mp4。`);
+    }
+  }
+  // 有些格式瀏覽器不會報錯，只是一直讀不出來：8 秒還沒讀到長度就當作播不了
+  useEffect(() => {
+    if (!url || loaded) return;
+    const t = window.setTimeout(() => {
+      const m = media.current;
+      if (m && m.readyState === 0) onMediaError();
+    }, 8000);
+    return () => window.clearTimeout(t);
+  }, [url, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [time, setTime] = useState(0);
@@ -126,6 +159,11 @@ export default function SubtitlePreview({
   const [kysError, setKysError] = useState<string | null>(null);
   const bindings: Bindings = stored?.bindings ?? DEFAULT_BINDINGS;
   const caret = useRef<{ i: number; pos: number } | null>(null);
+  /** 正在打字的那一句；null = 瀏覽（用快捷鍵） */
+  const [typing, setTyping] = useState<number | null>(null);
+  /** 切開或合併之後，下一次畫面更新要把游標放到哪裡 */
+  const pendingFocus = useRef<{ i: number; pos: number } | null>(null);
+  const lastSnap = useRef(0);
   const history = useRef<{ undo: ReviewedCue[][]; redo: ReviewedCue[][] }>({ undo: [], redo: [] });
   const cuesRef = useRef(cues);
   cuesRef.current = cues;
@@ -166,6 +204,13 @@ export default function SubtitlePreview({
     };
   }, [url]);
 
+  useEffect(() => {
+    const f = pendingFocus.current;
+    if (!f) return;
+    pendingFocus.current = null;
+    focusLine(f.i, f.pos);
+  });
+
   const active = findCue(cues, time);
   const shown = active >= 0 ? cues[active] : null;
   const flagged = cues.map((c, i) => (needsCheck(c) ? i : -1)).filter((i) => i >= 0);
@@ -173,7 +218,7 @@ export default function SubtitlePreview({
 
   // 選到的那一句捲到清單可見範圍（只捲清單，不捲整頁）
   useEffect(() => {
-    const target = active >= 0 ? active : selected;
+    const target = typing !== null ? typing : active >= 0 ? active : selected;
     if (!list.current) return;
     const row = list.current.querySelector<HTMLElement>(`[data-i="${target}"]`);
     if (!row) return;
@@ -181,7 +226,7 @@ export default function SubtitlePreview({
     if (row.offsetTop < box.scrollTop || row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight) {
       box.scrollTop = row.offsetTop - box.clientHeight / 3;
     }
-  }, [active, selected]);
+  }, [active, selected, typing]);
 
   const seekTo = (t: number) => {
     const el = media.current;
@@ -198,9 +243,135 @@ export default function SubtitlePreview({
   const target = () => (selected >= 0 && selected < cues.length ? selected : current());
 
   function edit(i: number, text: string) {
+    // 打字時每停一下（超過 1 秒）存一次，復原可以一段一段回去
+    const now = Date.now();
+    if (now - lastSnap.current > 1000) snapshot();
+    lastSnap.current = now;
+    media.current?.pause();
     const next = cues.slice();
     next[i] = { ...next[i], text };
-    onChange(next); // 打字不逐字記錄，開始改的時候已經存過一次
+    onChange(next);
+  }
+  /** 只播這一句，播完停下 */
+  function playCue(i: number) {
+    const el = media.current;
+    const c = cues[i];
+    if (!c || !el) return;
+    seekTo(c.start + 0.01);
+    el.playbackRate = 1;
+    void el.play().catch(() => {});
+    const stopAt = c.end;
+    const onTime = () => {
+      if (el.currentTime >= stopAt || el.paused) {
+        if (el.currentTime >= stopAt) el.pause();
+        el.removeEventListener("timeupdate", onTime);
+      }
+    };
+    el.addEventListener("timeupdate", onTime);
+  }
+  function snapshot() {
+    history.current.undo.push(cuesRef.current);
+    if (history.current.undo.length > 200) history.current.undo.shift();
+    history.current.redo = [];
+  }
+  function focusLine(i: number, pos: number | "end" = 0) {
+    const input = list.current?.querySelector<HTMLInputElement>(`[data-i="${i}"] .cue-text`);
+    if (!input) return;
+    input.focus();
+    const chars = [...input.value];
+    const p = pos === "end" ? chars.length : Math.min(pos, chars.length);
+    const u = chars.slice(0, p).join("").length; // 換成 UTF-16 位置
+    input.setSelectionRange(u, u);
+  }
+  /** 像文字編輯器：Enter 從游標處切成下一句 */
+  function splitAt(i: number, pos: number) {
+    const c = cues[i];
+    const r = splitCue(c, pos);
+    if (!r) return false;
+    const next = cues.slice();
+    // AI 的標記留在前半句
+    next.splice(i, 1, { ...c, ...r[0] }, { start: r[1].start, end: r[1].end, text: r[1].text });
+    commit(next);
+    setSelected(i + 1);
+    pendingFocus.current = { i: i + 1, pos: 0 };
+    return true;
+  }
+  /** 在一句的開頭按刪除：併到上一句，游標停在接縫 */
+  function joinWithPrev(i: number) {
+    if (i <= 0) return false;
+    const a = cues[i - 1];
+    const b = cues[i];
+    const m = mergeCues(a, b);
+    const next = cues.slice();
+    next.splice(i - 1, 2, { ...m, review: a.review ?? b.review });
+    commit(next);
+    setSelected(i - 1);
+    pendingFocus.current = { i: i - 1, pos: [...m.text].length - [...b.text].length };
+    return true;
+  }
+  function onLineKey(e: React.KeyboardEvent<HTMLInputElement>, i: number) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 中文輸入法選字中
+    const input = e.currentTarget;
+    const start = input.selectionStart ?? 0;
+    const end = input.selectionEnd ?? 0;
+    const pos = [...input.value.slice(0, start)].length;
+    const len = [...input.value].length;
+    const mod = e.metaKey || e.ctrlKey;
+    if (e.key === "Enter" && mod) {
+      e.preventDefault();
+      if (cues[i]?.review && !cues[i].review!.resolved) resolve(i, "accepted");
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      if (start === end && pos > 0 && pos < len) splitAt(i, pos);
+      else if (i + 1 < cues.length) {
+        // 在句尾按 Enter：這句改好了，到下一句，並播出來給你聽
+        setSelected(i + 1);
+        focusLine(i + 1, "end");
+        playCue(i + 1);
+      }
+      return;
+    }
+    if (e.key === "Tab" && !e.shiftKey && !mod) {
+      e.preventDefault();
+      playCue(i);
+      return;
+    }
+    if (e.key === "Backspace" && !mod && start === 0 && end === 0) {
+      if (joinWithPrev(i)) e.preventDefault();
+      return;
+    }
+    if (e.key === "Delete" && start === end && pos === len && i + 1 < cues.length) {
+      e.preventDefault();
+      joinWithPrev(i + 1);
+      return;
+    }
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !mod && !e.altKey) {
+      const to = e.key === "ArrowUp" ? i - 1 : i + 1;
+      if (to < 0 || to >= cues.length) return;
+      e.preventDefault();
+      setSelected(to);
+      seekTo(cues[to].start + 0.01);
+      focusLine(to, pos);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      input.blur();
+      return;
+    }
+    if (mod && (e.key === "z" || e.key === "Z")) {
+      e.preventDefault();
+      run(e.shiftKey ? "redo" : "undo");
+      pendingFocus.current = { i: Math.min(i, cuesRef.current.length - 1), pos };
+      return;
+    }
+    if (mod && e.key === "y") {
+      e.preventDefault();
+      run("redo");
+      return;
+    }
   }
   function merge(i: number) {
     if (i < 0 || i >= cues.length - 1) return;
@@ -336,27 +507,12 @@ export default function SubtitlePreview({
       case "editText": {
         const i = target();
         el?.pause();
-        const input = list.current?.querySelector<HTMLInputElement>(`[data-i="${i}"] .cue-text`);
-        input?.focus();
-        input?.setSelectionRange(input.value.length, input.value.length);
+        focusLine(i, "end");
         break;
       }
-      case "playCue": {
-        const c = cues[target()];
-        if (!c || !el) break;
-        seekTo(c.start + 0.01);
-        el.playbackRate = 1;
-        void el.play().catch(() => {});
-        const stopAt = c.end;
-        const onTime = () => {
-          if (el.currentTime >= stopAt) {
-            el.pause();
-            el.removeEventListener("timeupdate", onTime);
-          }
-        };
-        el.addEventListener("timeupdate", onTime);
+      case "playCue":
+        playCue(target());
         break;
-      }
       case "undo": {
         const prev = history.current.undo.pop();
         if (prev) {
@@ -388,14 +544,8 @@ export default function SubtitlePreview({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
-      if (typing) {
-        if (t!.classList.contains("cue-text") && (e.key === "Escape" || e.key === "Enter") && !e.isComposing) {
-          e.preventDefault();
-          t!.blur();
-        }
-        return;
-      }
+      const typingNow = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+      if (typingNow) return; // 打字中：每一句的輸入框自己處理按鍵
       if (document.querySelector(".drawer")) return; // API key 面板開著
       const a = actionFor(e, bindings);
       if (!a) return;
@@ -425,23 +575,32 @@ export default function SubtitlePreview({
   return (
     <div className={`preview-wrap ${aspect < 1 ? "vertical" : ""}`}>
       <div className="preview-main">
+        {mediaError && (
+          <div className="alert warn media-error" role="status">
+            {mediaError}
+          </div>
+        )}
         <div className={`stage ${video ? "" : "audio-only"}`} style={{ aspectRatio: String(aspect) }}>
           {video ? (
             <video
               ref={media}
-              src={url}
+              src={url || undefined}
               controls
               playsInline
               preload="metadata"
+              onError={onMediaError}
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
+                setLoaded(true);
+                // 只有聲音、沒有畫面能解碼時，videoWidth 會是 0
                 if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
+                else onMediaError();
               }}
             />
           ) : (
             <>
-              <div className="audio-note">只有聲音的檔案：邊聽邊看斷點</div>
-              <audio ref={media} src={url} controls preload="metadata" />
+              <div className="audio-note">{fallback ? "只播聲音：邊聽邊看斷點" : "只有聲音的檔案：邊聽邊看斷點"}</div>
+              <audio ref={media} src={url || undefined} controls preload="metadata" onError={onMediaError} onLoadedMetadata={() => setLoaded(true)} />
             </>
           )}
           {look.safeArea && (
@@ -456,19 +615,43 @@ export default function SubtitlePreview({
           )}
         </div>
         <div className="key-hints" aria-label="常用快捷鍵">
-          <span>
-            <kbd>{keyOf("togglePlay")}</kbd> 播放
-          </span>
-          <span>
-            <kbd>{keyOf("prevCue")}</kbd>
-            <kbd>{keyOf("nextCue")}</kbd> 上／下一句
-          </span>
-          <span>
-            <kbd>{keyOf("editText")}</kbd> 改字
-          </span>
-          <span>
-            <kbd>{keyOf("split")}</kbd> 切開
-          </span>
+          {typing !== null ? (
+            <>
+              <span className="mode-tag">改字中</span>
+              <span>
+                <kbd>↩</kbd> 從游標切開
+              </span>
+              <span>
+                開頭按 <kbd>⌫</kbd> 併到上一句
+              </span>
+              <span>
+                <kbd>↑</kbd>
+                <kbd>↓</kbd> 上／下一句
+              </span>
+              <span>
+                <kbd>Tab</kbd> 播這一句
+              </span>
+              <span>
+                <kbd>Esc</kbd> 回到播放鍵
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                <kbd>{keyOf("togglePlay")}</kbd> 播放
+              </span>
+              <span>
+                <kbd>{keyOf("prevCue")}</kbd>
+                <kbd>{keyOf("nextCue")}</kbd> 上／下一句
+              </span>
+              <span>
+                <kbd>{keyOf("editText")}</kbd> 改字
+              </span>
+              <span>
+                <kbd>{keyOf("split")}</kbd> 在播放點切開
+              </span>
+            </>
+          )}
           <span className="key-hints-actions">
             <button type="button" className={`chip-btn ${panel === "keys" ? "on" : ""}`} onClick={() => setPanel(panel === "keys" ? "none" : "keys")}>
               ⌨︎ 快捷鍵
@@ -577,14 +760,20 @@ export default function SubtitlePreview({
                     aria-label={`第 ${i + 1} 句`}
                     onFocus={() => {
                       setSelected(i);
-                      history.current.undo.push(cuesRef.current);
-                      history.current.redo = [];
+                      setTyping(i);
+                      lastSnap.current = 0;
                     }}
+                    onBlur={() => setTyping((t) => (t === i ? null : t))}
+                    onKeyDown={(e) => onLineKey(e, i)}
                     onChange={(e) => edit(i, e.target.value)}
                     onSelect={(e) => {
                       caret.current = { i, pos: [...e.currentTarget.value.slice(0, e.currentTarget.selectionStart ?? 0)].length };
                     }}
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      // 點字幕文字：影片跳到這一句，但不打斷正在播放的同一句
+                      if (i !== active) seekTo(cues[i].start + 0.01);
+                    }}
                   />
                   {r && !r.resolved && (
                     <div className={`review-note ${r.status}`}>

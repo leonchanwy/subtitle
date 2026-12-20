@@ -133,7 +133,7 @@ const pickProvider = async (name: string, group = "轉錄服務") => {
 };
 
 /** 一步一步走：上傳 → 風格（預設）→ 轉錄 → 校對 */
-async function uploadAndRun(hash: string, opts: { dualWith?: string } = {}) {
+async function uploadAndRun(hash: string, opts: { opus?: boolean; dualWith?: string } = {}) {
   await go(hash);
   await wait(() => !!container.querySelector("input[type=file]"));
   // 第一步只有上傳
@@ -149,8 +149,12 @@ async function uploadAndRun(hash: string, opts: { dualWith?: string } = {}) {
   await clickText("下一步");
   await wait(() => container.textContent!.includes("用哪一家轉錄？"));
   await pickProvider("ElevenLabs");
+  if (opts.opus) {
+    const card = Array.from(container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("Claude Opus"))!;
+    await act(async () => card.click());
+  }
   if (opts.dualWith) {
-    await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="AI 雙重校對"]')!.click());
+    await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="再請一家轉錄當參考"]')!.click());
     await pickProvider(opts.dualWith, "第二家轉錄服務");
   }
   await clickText("開始轉字幕");
@@ -204,7 +208,60 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     }
   }, 20000);
 
-  it("舊的 #/exactsub 網址：AI 語意斷句再對齊時間", async () => {
+  it("像文字編輯器一樣改斷點：Enter 從游標切開、開頭按刪除併到上一句、輸入法選字時不動", async () => {
+    const text = "對，今天我们去吉隆坡吃饭。然后回家";
+    const words = elevenWords(text, [0, 12]);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ text, words }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    const line = (i: number) => container.querySelectorAll<HTMLInputElement>(".cue-text")[i];
+    const key = async (el: HTMLInputElement, k: string, extra: KeyboardEventInit = {}) => {
+      await act(async () => {
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...extra }));
+      });
+    };
+    try {
+      setKey("elevenlabs", "el-test");
+      localStorage.removeItem("atsub.preset");
+      await uploadAndRun("#/transcribe");
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯", "然後回家"]);
+      // 第 2 句「吉隆坡」後面按 Enter：切成兩句，游標跑到新的一句開頭
+      let el = line(1);
+      await act(async () => el.focus());
+      expect(container.textContent).toContain("改字中");
+      el.setSelectionRange(8, 8);
+      await key(el, "Enter");
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡", "吃飯", "然後回家"]);
+      expect(document.activeElement).toBe(line(2));
+      expect(line(2).selectionStart).toBe(0);
+      // 輸入法選字中按 Enter 不切
+      await key(line(2), "Enter", { isComposing: true } as KeyboardEventInit);
+      expect(cueTexts()).toHaveLength(4);
+      // 「吃飯」開頭按刪除：併回上一句，游標停在接縫
+      await key(line(2), "Backspace");
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯", "然後回家"]);
+      expect(document.activeElement).toBe(line(1));
+      expect(line(1).selectionStart).toBe(8);
+      // 句尾按 Delete：把下一句併進來
+      el = line(1);
+      el.setSelectionRange(el.value.length, el.value.length);
+      await key(el, "Delete");
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯然後回家"]);
+      // 復原兩次回到原本
+      await key(line(1), "z", { ctrlKey: true });
+      await key(line(1), "z", { ctrlKey: true });
+      expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡", "吃飯", "然後回家"]);
+      // ↓ 到下一句，Esc 回到播放鍵
+      await act(async () => line(1).focus());
+      await key(line(1), "ArrowDown");
+      expect(document.activeElement).toBe(line(2));
+      await key(line(2), "Escape");
+      expect(container.textContent).not.toContain("改字中");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }, 20000);
+
+  it("舊的 #/exactsub 網址：直接用 Claude Opus 斷句加校對，再對齊時間", async () => {
     const text = "今天我们去吉隆坡吃饭然后回家";
     const words = elevenWords(text);
     const realFetch = globalThis.fetch;
@@ -213,29 +270,32 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       seen.push(String(input instanceof Request ? input.url : input));
       return new Response(JSON.stringify({ text, words }), { status: 200, headers: { "content-type": "application/json" } });
     }) as typeof fetch;
-    let sentPrompt = "";
+    let sent = "";
     setClientOverridesForTests({
       baseURL: "https://fake.test",
       fetch: async (input, init) => {
-        const url = String(input instanceof Request ? input.url : input);
-        seen.push(url);
-        sentPrompt = String(init?.body ?? "");
-        const out = JSON.stringify({ lines: ["今天我們去吉隆坡", "吃飯然後回家"] });
+        seen.push(String(input instanceof Request ? input.url : input));
+        sent = String(init?.body ?? "");
+        const lines = [
+          { orig: "今天我們去吉隆坡", text: "今天我們去吉隆坡", status: "ok", reason: "" },
+          { orig: "吃飯然後回家", text: "吃飯然後回家", status: "ok", reason: "" },
+        ];
         return new Response(
-          JSON.stringify({ id: "r", object: "response", created_at: 0, status: "completed", model: "gpt-4.1", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: out, annotations: [] }] }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } }),
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ lines }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
     });
     try {
-      setKey("openai", "sk-test");
+      setKey("anthropic", "sk-ant-test");
       setKey("elevenlabs", "el-test");
       localStorage.removeItem("atsub.preset");
       await uploadAndRun("#/exactsub");
-      expect(seen.some((u) => u.endsWith("/v1/responses"))).toBe(true);
-      expect(sentPrompt).toContain("問句在句尾加全形問號");
+      expect(seen.some((u) => u.endsWith("/v1/messages"))).toBe(true);
+      expect(sent).toContain("問句在句尾加全形問號");
+      expect(sent).not.toContain("另一家語音辨識");
       expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回家"]);
-      expect(container.textContent).toContain("AI 對齊 100%");
+      expect(container.textContent).toContain("Claude 校對過 · 對齊 100%");
       await toDownload();
       expect(srtText().split("\n").slice(0, 7)).toEqual(["1", "00:00:00,000 --> 00:00:02,000", "今天我們去吉隆坡", "", "2", "00:00:02,000 --> 00:00:03,500", "吃飯然後回家"]);
     } finally {
@@ -243,7 +303,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     }
   }, 20000);
 
-  it("AI 雙重校對：兩家同時轉錄，Claude 改過的可以還原，不確定的逐句確認；鍵盤可以切句", async () => {
+  it("Claude Opus 加第二家參考：改過的可以還原，不確定的逐句確認；鍵盤操作；顯示費用", async () => {
     const text = "今天我们去吉隆波吃饭然后回家";
     const words = elevenWords(text, [7]);
     const gWords = Array.from("今天我们去吉隆坡吃饭然后回去").map((c, i) => ({ type: "word_info", text: c, start_offset: i * 0.25 + (i > 7 ? 0.8 : 0), end_offset: i * 0.25 + 0.25 + (i > 7 ? 0.8 : 0) }));
@@ -260,12 +320,12 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       baseURL: "https://fake.test",
       fetch: async (_input, init) => {
         sent = String(init?.body ?? "");
-        const items = [
-          { id: 1, text: "今天我們去吉隆坡", status: "fixed", reason: "地名" },
-          { id: 2, text: "吃飯然後回去", status: "unsure", reason: "兩家聽到的不同" },
+        const lines = [
+          { orig: "今天我們去吉隆波", text: "今天我們去吉隆坡", status: "fixed", reason: "地名" },
+          { orig: "吃飯然後回家", text: "吃飯然後回去", status: "unsure", reason: "兩家聽到的不同" },
         ];
         return new Response(
-          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ items }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ lines }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
@@ -276,12 +336,12 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       setKey("anthropic", "sk-ant-test");
       localStorage.removeItem("atsub.preset");
       localStorage.removeItem("atsub.shortcuts");
-      await uploadAndRun("#/transcribe", { dualWith: "Gemini" });
+      await uploadAndRun("#/transcribe", { opus: true, dualWith: "Gemini" });
       expect(seen.some((u) => u.includes("api.elevenlabs.io"))).toBe(true);
       expect(seen.some((u) => u.includes("googleapis"))).toBe(true);
       expect(sent).toContain("吉隆坡"); // 第二家的字有送給 Claude
       expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回家"]);
-      expect(container.textContent).toContain("AI 改了 1 句，有 1 句要你確認");
+      expect(container.textContent).toContain("Claude 改了 1 句，有 1 句要你確認");
       expect(container.textContent).toContain("AI 改過");
       expect(container.textContent).toContain("要確認");
       expect(button("下一步（還有 1 句沒確認）")).toBeTruthy();
@@ -298,6 +358,17 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(container.querySelectorAll(".cue-row")[1].className).toContain("selected");
       await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyZ", key: "z", ctrlKey: true, bubbles: true })));
       expect(cueTexts()[0]).toBe("今天我們去吉隆坡");
+      // 影片播不了：說明原因，改播解出的聲音
+      await act(async () => container.querySelector("video")!.dispatchEvent(new Event("error")));
+      expect(container.textContent).toContain("瀏覽器播不了這支影片的畫面");
+      expect(container.querySelector("video")).toBeNull();
+      expect(container.querySelector("audio")).not.toBeNull();
+      // 回到轉錄步驟：顯示費用估算（7 秒的檔案）
+      await clickText("上一步");
+      await wait(() => container.textContent!.includes("這次大概"));
+      expect(container.textContent).toContain("ElevenLabs");
+      expect(container.textContent).toContain("價格查於 2026-12-20");
+      expect(container.textContent).toContain("Gemini Transcribe 1 的價格我還沒在 Google 官方頁確認");
     } finally {
       globalThis.fetch = realFetch;
     }
