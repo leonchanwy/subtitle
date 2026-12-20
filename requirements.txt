@@ -1,6 +1,6 @@
 streamlit>=1.40.0
 openai>=2.14.0
-anthropic>=2.0.0
+anthropic
 opencc>=1.1.8
 pandas
 requests>=2.32.5
