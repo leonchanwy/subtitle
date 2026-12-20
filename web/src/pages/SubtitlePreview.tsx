@@ -401,6 +401,18 @@ export default function SubtitlePreview({
       joinWithPrev(i + 1);
       return;
     }
+    // 像在 Word 裡：行首按 ← 到上一行的行尾，行尾按 → 到下一行的行首
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.shiftKey && !mod && !e.altKey && start === end) {
+      const back = e.key === "ArrowLeft";
+      if ((back && pos === 0 && i > 0) || (!back && pos === len && i + 1 < cues.length)) {
+        e.preventDefault();
+        const to = back ? i - 1 : i + 1;
+        setSelected(to);
+        seekTo(cues[to].start + 0.01);
+        focusLine(to, back ? "end" : 0);
+      }
+      return;
+    }
     if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !mod && !e.altKey) {
       const to = e.key === "ArrowUp" ? i - 1 : i + 1;
       if (to < 0 || to >= cues.length) return;
@@ -680,7 +692,7 @@ export default function SubtitlePreview({
               </span>
               <span>
                 <kbd>↑</kbd>
-                <kbd>↓</kbd> 上／下一句
+                <kbd>↓</kbd> 上／下一句（行首 ← 、行尾 → 也可以）
               </span>
               <span>
                 <kbd>Tab</kbd> 播這一句
