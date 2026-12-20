@@ -11,7 +11,11 @@ import {
   type PresetId,
   type SegmentOptions,
   type VideoKind,
+  type PresetEdits,
+  basePreset,
   buildPresetCues,
+  loadPresetEdits,
+  savePresetEdits,
   cleanText,
   displayLength,
   finishTimes,
@@ -129,7 +133,9 @@ export default function Transcribe() {
   const [file, setFile] = useState<File | null>(null);
   const initialPreset = stored<PresetId>(PRESET_KEY, (v) => ["ccy-long", "long", "short"].includes(v), "ccy-long");
   const [presetId, setPresetId] = useState<PresetId>(initialPreset);
-  const preset = getPreset(presetId);
+  const [presetVersion, setPresetVersion] = useState(0);
+  const preset = useMemo(() => getPreset(presetId), [presetId, presetVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [showRules, setShowRules] = useState(false);
   const kind: VideoKind = preset.kind;
   const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v), "elevenlabs"));
   const provider = getProvider(providerId);
@@ -222,6 +228,14 @@ export default function Transcribe() {
     setSegOpt(optionsFromPreset(p, result?.text ?? ""));
     if (p.kind !== kind) setLookState(loadLook(p.kind));
   }
+  /** 改斷句規則：存在瀏覽器，還沒改過字幕的話馬上照新規則重新斷句 */
+  function editPreset(patch: PresetEdits | null) {
+    const next = patch === null ? null : { ...loadPresetEdits(presetId), ...patch };
+    savePresetEdits(presetId, next);
+    setPresetVersion((v) => v + 1);
+    if (!edits) setSegOpt(optionsFromPreset(getPreset(presetId), result?.text ?? ""));
+  }
+
   function pickKind(k: VideoKind) {
     if (k === kind) return;
     pickPreset(presetsFor(k)[0].id);
@@ -438,6 +452,50 @@ export default function Transcribe() {
             <div className="preset-pick">
               <Segmented label="斷句風格" value={presetId} onChange={pickPreset} options={presetsFor(kind).map((p) => ({ value: p.id, label: p.id === "ccy-long" ? "CCY 風格" : "一般" }))} />
               <span className="preset-sub">{preset.desc}</span>
+            </div>
+          )}
+          <button type="button" className="link-btn" onClick={() => setShowRules(!showRules)} aria-expanded={showRules}>
+            斷句規則（每句最多 {preset.maxChars} 字、{preset.maxDuration} 秒）{showRules ? "▴" : "▾"}
+          </button>
+          {showRules && (
+            <div className="glossary-panel rules-panel">
+              <p className="hint">改了會存在這台電腦的瀏覽器，下次打開還在。</p>
+              <div className="seg-controls">
+                <label className="mini">
+                  <span>每句最多 {preset.maxChars} 字</span>
+                  <input type="range" min={4} max={30} value={preset.maxChars} onChange={(e) => editPreset({ maxChars: +e.target.value })} aria-label="規則：每句最多字數" />
+                </label>
+                <label className="mini">
+                  <span>每句最長 {preset.maxDuration} 秒</span>
+                  <input type="range" min={1} max={8} step={0.5} value={preset.maxDuration} onChange={(e) => editPreset({ maxDuration: +e.target.value })} aria-label="規則：每句最長秒數" />
+                </label>
+                <label className="mini">
+                  <span>每句最短 {preset.minDuration} 秒</span>
+                  <input type="range" min={0.1} max={1.5} step={0.05} value={preset.minDuration} onChange={(e) => editPreset({ minDuration: +e.target.value })} aria-label="規則：每句最短秒數" />
+                </label>
+                <label className="mini">
+                  <span>停頓 {preset.hardGap} 秒以上一定斷句</span>
+                  <input type="range" min={0.2} max={2} step={0.1} value={preset.hardGap} onChange={(e) => editPreset({ hardGap: +e.target.value })} aria-label="規則：停頓多久一定斷句" />
+                </label>
+                <label className="mini">
+                  <span>{preset.fillGap > 0 ? `停頓不到 ${preset.fillGap} 秒就一句接一句` : "句子之間保留停頓"}</span>
+                  <input type="range" min={0} max={1.5} step={0.1} value={preset.fillGap} onChange={(e) => editPreset({ fillGap: +e.target.value })} aria-label="規則：一句接一句" />
+                </label>
+                <label className="mini">
+                  <span>標點</span>
+                  <select value={preset.punct} onChange={(e) => editPreset({ punct: e.target.value as PresetEdits["punct"] })} aria-label="規則：標點">
+                    <option value="ccy">逗號換空格、問句留全形？、英文前後空格</option>
+                    <option value="basic">拿掉句尾標點</option>
+                    <option value="keep">保留標點</option>
+                  </select>
+                </label>
+              </div>
+              <Field label="給 Claude 的字幕風格說明" hint="一行一條。Claude 校對時會照這些規則。">
+                <textarea rows={6} value={(loadPresetEdits(presetId).aiRules ?? preset.aiRules).join("\n")} onChange={(e) => editPreset({ aiRules: e.target.value.split("\n") })} aria-label="規則：給 Claude 的風格說明" />
+              </Field>
+              <button type="button" className="btn small" onClick={() => editPreset(null)} disabled={!Object.keys(loadPresetEdits(presetId)).length}>
+                恢復 {basePreset(presetId).label} 的預設規則
+              </button>
             </div>
           )}
           <button type="button" className="link-btn" onClick={() => setShowGlossary(!showGlossary)} aria-expanded={showGlossary}>
