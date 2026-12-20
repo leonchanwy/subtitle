@@ -122,3 +122,18 @@ describe("CCY 雙語下載", () => {
     expect(takeHandoff()).toBeNull();
   });
 });
+
+describe("可以編輯的斷句規則", () => {
+  it("改了會存起來、套用到斷句，恢復預設就回到內建值", async () => {
+    const { getPreset, basePreset, savePresetEdits, optionsFromPreset } = await import("../lib/presets");
+    savePresetEdits("ccy-long", { maxChars: 20, aiRules: ["規則一", "", "規則二"] });
+    const p = getPreset("ccy-long");
+    expect(p.maxChars).toBe(20);
+    expect(p.idealChars).toBeGreaterThan(basePreset("ccy-long").idealChars);
+    expect(p.aiRules).toEqual(["規則一", "規則二"]);
+    expect(optionsFromPreset(p).maxChars).toBe(20);
+    expect(p.rules[0]).toBe("每句最多 20 字");
+    savePresetEdits("ccy-long", null);
+    expect(getPreset("ccy-long")).toEqual(basePreset("ccy-long"));
+  });
+});

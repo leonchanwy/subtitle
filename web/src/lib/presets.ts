@@ -107,8 +107,54 @@ export const PRESETS: Preset[] = [
   },
 ];
 
-export function getPreset(id: PresetId): Preset {
+/** 內建的預設值（沒有使用者的修改） */
+export function basePreset(id: PresetId): Preset {
   return PRESETS.find((p) => p.id === id) ?? PRESETS[0];
+}
+
+/** 使用者可以在網頁上改的斷句規則 */
+export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules">>;
+
+const editKey = (id: PresetId) => `atsub.presetEdits.${id}`;
+
+export function loadPresetEdits(id: PresetId): PresetEdits {
+  try {
+    const v = JSON.parse(localStorage.getItem(editKey(id)) ?? "null") as PresetEdits | null;
+    if (v && typeof v === "object") return v;
+  } catch {
+    // 用預設值
+  }
+  return {};
+}
+
+export function savePresetEdits(id: PresetId, e: PresetEdits | null) {
+  try {
+    if (e && Object.keys(e).length) localStorage.setItem(editKey(id), JSON.stringify(e));
+    else localStorage.removeItem(editKey(id));
+  } catch {
+    // 存不了就算了
+  }
+}
+
+/** 斷句風格：內建的預設值加上使用者的修改 */
+export function getPreset(id: PresetId): Preset {
+  const base = basePreset(id);
+  const e = loadPresetEdits(id);
+  if (!Object.keys(e).length) return base;
+  const maxChars = e.maxChars ?? base.maxChars;
+  const p: Preset = {
+    ...base,
+    ...e,
+    aiRules: e.aiRules?.some((r) => r.trim()) ? e.aiRules.map((r) => r.trim()).filter(Boolean) : base.aiRules,
+    idealChars: e.maxChars ? Math.max(3, Math.round(maxChars * (base.idealChars / base.maxChars))) : base.idealChars,
+  };
+  p.rules = [
+    `每句最多 ${p.maxChars} 字`,
+    `每句最長 ${p.maxDuration} 秒`,
+    p.punct === "keep" ? "保留標點" : "逗號換空格，問句留全形？",
+    p.fillGap > 0 ? `停頓不到 ${p.fillGap} 秒就一句接一句` : "句子之間保留停頓",
+  ];
+  return p;
 }
 
 export const presetsFor = (kind: VideoKind) => PRESETS.filter((p) => p.kind === kind);
