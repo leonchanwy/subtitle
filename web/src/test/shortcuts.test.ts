@@ -1,6 +1,6 @@
 // 快捷鍵：讀 Premiere 的 .kys（這裡用自己寫的小範例，不是任何人的真檔案）
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BINDINGS, actionFor, formatBinding, parseKys, virtualKeyToCode } from "../lib/shortcuts";
+import { DEFAULT_BINDINGS, actionFor, bindingKey, formatBinding, loadShortcuts, parseKys, saveShortcuts, virtualKeyToCode } from "../lib/shortcuts";
 
 const ch = (c: string) => String(0x80000000 + c.charCodeAt(0));
 const item = (i: number, cmd: string, vk: string, mods: Record<string, boolean> = {}) =>
@@ -79,5 +79,31 @@ describe("讀 Premiere 的 .kys", () => {
   it("不是 .kys 會說清楚", () => {
     expect(() => parseKys("<hello/>")).toThrow("不是 Premiere");
     expect(() => parseKys("not xml")).toThrow();
+  });
+});
+
+describe("快速校對的鍵", () => {
+  it("預設鍵：A、S 上下句，M 標記，Shift+A／S 上下標記，< > 速度，D 聽前後，1／2／3 選版本，而且沒有兩個動作用同一個鍵", () => {
+    const sigs = Object.values(DEFAULT_BINDINGS).flatMap((bs) => bs.map(bindingKey));
+    expect(new Set(sigs).size).toBe(sigs.length);
+    expect(actionFor(press("KeyA"), DEFAULT_BINDINGS, false)).toBe("prevCuePlay");
+    expect(actionFor(press("KeyS"), DEFAULT_BINDINGS, false)).toBe("nextCuePlay");
+    expect(actionFor(press("KeyM"), DEFAULT_BINDINGS, false)).toBe("toggleMark");
+    expect(actionFor(press("KeyM", { alt: true }), DEFAULT_BINDINGS, false)).toBe("merge");
+    expect(actionFor(press("KeyS", { shift: true }), DEFAULT_BINDINGS, false)).toBe("nextMark");
+    expect(actionFor(press("Period", { shift: true }), DEFAULT_BINDINGS, false)).toBe("speedUp");
+    expect(actionFor(press("Digit3"), DEFAULT_BINDINGS, false)).toBe("pick3");
+  });
+
+  it("舊的 .kys 存檔沒有新動作：補預設鍵，但不搶存檔已經用掉的鍵", () => {
+    const { bindings, found } = parseKys(SAMPLE);
+    const old = Object.fromEntries(Object.entries(bindings).filter(([a]) => !["prevCuePlay", "nextCuePlay", "toggleMark", "prevMark", "nextMark", "speedDown", "speedUp", "playAround", "pick1", "pick2", "pick3"].includes(a)));
+    saveShortcuts({ name: "舊的.kys", bindings: old as typeof bindings, found });
+    const loaded = loadShortcuts()!;
+    // 存檔裡 A、S 是上一句、下一句，所以 A／S 並播放沒有鍵；M 沒被用掉，標記用 M
+    expect(loaded.bindings.prevCuePlay).toEqual([]);
+    expect(loaded.bindings.nextCuePlay).toEqual([]);
+    expect(loaded.bindings.toggleMark.map((b) => b.code)).toEqual(["KeyM"]);
+    saveShortcuts(null);
   });
 });

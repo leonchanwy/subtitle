@@ -20,6 +20,8 @@
   --err-bg: #fdecea;
   --info-bg: #eef4ff;
   --info: #1d4ed8;
+  --mark: #c2255c;
+  --mark-bg: #fdeef4;
   --radius: 14px;
   --radius-sm: 10px;
   --shadow: 0 1px 2px rgba(16, 16, 24, 0.04), 0 1px 3px rgba(16, 16, 24, 0.06);
@@ -45,6 +47,8 @@
     --ok-bg: #11271a;
     --warn: #f2c264;
     --warn-bg: #2b2210;
+    --mark: #f783ac;
+    --mark-bg: #3a1726;
     --err: #ff8f86;
     --err-bg: #34161a;
     --info-bg: #15203a;
@@ -2562,4 +2566,165 @@ button.check-item:hover {
   margin: 0;
   padding: 0;
   font-size: 12.5px;
+}
+
+/* ---------- 鍵盤快速校對：速度、時間軸標記、之後回來看、各家版本 ---------- */
+.play-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 10px;
+}
+.speed-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.speed-label {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.speed-group .chip-btn {
+  padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
+}
+.mark-timeline {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 160px;
+  height: 18px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.mark-timeline .tick {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  margin-left: -1px;
+  border-radius: 2px;
+  padding: 0;
+  border: 0;
+}
+.mark-timeline .tick.flag {
+  background: var(--warn);
+  opacity: 0.55;
+  top: 9px;
+}
+.mark-timeline .tick.mark {
+  background: var(--mark);
+  width: 5px;
+  margin-left: -2px;
+  cursor: pointer;
+}
+.mark-timeline .playhead {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.proof-msgs {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.proof-msg {
+  margin: 2px 0;
+}
+.proof-msg .link-btn {
+  margin-left: 8px;
+}
+.gloss-hint {
+  color: var(--text);
+}
+.cue-row.marked {
+  background: var(--mark-bg);
+}
+.cue-row.marked .cue-text {
+  font-weight: 500;
+}
+.mark-badge {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--mark);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+.speaker-tag {
+  color: var(--muted);
+  font-weight: 600;
+}
+.mark-btn.on {
+  color: var(--mark);
+}
+.mark-chip.on {
+  border-color: var(--mark);
+  background: var(--mark-bg);
+  color: var(--mark);
+}
+.speaker-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.versions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.version {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+.version:hover {
+  border-color: var(--border-strong);
+}
+.version.current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.version kbd {
+  font-size: 11px;
+}
+.version-label {
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.version-text {
+  overflow-wrap: anywhere;
+}
+.cue-panel-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
 }
