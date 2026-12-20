@@ -41,3 +41,6 @@ web/dist/
 .env.*.local
 *.run.json
 *.run.report.md
+
+# 依賴（包含 symlink）
+node_modules
