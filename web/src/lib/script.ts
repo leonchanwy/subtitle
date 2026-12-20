@@ -215,6 +215,8 @@ const cleanTerm = (s: string) =>
 
 function countIn(text: string, term: string): number {
   if (!term) return 0;
+  // 純英文的詞要整個字對上，「LINE」不能算到 online、deadline 裡
+  if (/^[A-Za-z][\w'’&. -]*$/.test(term)) return [...text.matchAll(new RegExp(`(?<![A-Za-z])${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z])`, "gi"))].length;
   const lower = /[A-Za-z]/.test(term);
   const hay = lower ? text.toLowerCase() : text;
   const needle = lower ? term.toLowerCase() : term;
@@ -225,6 +227,62 @@ function countIn(text: string, term: string): number {
     i = hay.indexOf(needle, i + needle.length);
   }
   return n;
+}
+
+/**
+ * 剪輯腳本常在開頭列一張代號表，後面每句用代號開頭，而且常常黏在一起：
+ *   K- kenji ／ Aw-小芳 ／ …… ／ K我覺得可以 ／ Kbazar 很遠
+ * 讀出代號表（代號 → 名字）。只認連續兩行以上、每個代號只定義一次、而且後面真的拿來當開頭的，免得把「A：好啊」這種對話當成代號表。
+ */
+export function speakerLegend(text: string): Map<string, string> {
+  const lines = text.split(/\n/).map((l) => l.trim()).filter(Boolean);
+  const parse = (l: string) => l.match(/^([A-Z][A-Za-z]{0,2})\s*[-–—:：=]\s*([\p{L}][\p{L}'’. ]{0,18})$/u);
+  // 表裡偶爾有一行漏打連接號（「D dina」）：前一行確定是代號表時才認
+  const loose = (l: string) => l.match(/^([A-Z][A-Za-z]{0,2})\s+([\p{Script=Latin}'’]{2,18}|[\p{Script=Han}]{2,4})$/u);
+  const seen = new Map<string, number>();
+  for (const l of lines) {
+    const code = l.match(/^([A-Z][A-Za-z]{0,2})\s*[-–—:：=]/)?.[1];
+    if (code) seen.set(code, (seen.get(code) ?? 0) + 1);
+  }
+  const out = new Map<string, string>();
+  for (let i = 0; i < lines.length; ) {
+    let j = i;
+    const block: [string, string][] = [];
+    for (let m = parse(lines[j] ?? ""); m && !block.some(([c]) => c === m![1]); m = parse(lines[++j] ?? "") ?? loose(lines[j] ?? "")) block.push([m[1], m[2].trim()]);
+    const strict = block.filter(([c]) => seen.get(c) === 1).length;
+    if (strict >= 2 && block.every(([c]) => (seen.get(c) ?? 0) <= 1) && new Set(block.map(([c]) => c)).size === block.length) {
+      const rest = lines.slice(j);
+      const used = block.filter(([c]) => rest.some((l) => l.startsWith(c) && !/^[a-z'’-]/.test(l.slice(c.length))));
+      if (used.length >= 2) for (const [c, n] of block) out.set(c, /^[a-z]/.test(n) ? n[0].toUpperCase() + n.slice(1) : n);
+    }
+    i = Math.max(j, i + 1);
+  }
+  return out;
+}
+
+/** 拿掉每行開頭的說話者代號，抽詞才不會抽到「Kbazar」這種黏在一起的假詞；代號表那幾行整行拿掉 */
+export function stripSpeakerCodes(text: string, legend: Map<string, string>): string {
+  if (!legend.size) return text;
+  const codes = [...legend.keys()].sort((a, b) => b.length - a.length);
+  const names = new Set([...legend.values()].map((n) => n.toLowerCase()));
+  const words = new Set<string>(names);
+  for (const m of text.matchAll(/(?<![A-Za-z])[A-Za-z]{3,}(?![A-Za-z])/g)) words.add(m[0].toLowerCase());
+  return text
+    .split("\n")
+    .map((raw) => {
+      const l = raw.trim();
+      for (const c of codes) {
+        if (!l.startsWith(c)) continue;
+        const rest = l.slice(c.length);
+        if (legend.get(c)!.toLowerCase() === rest.replace(/^\s*[-–—:：=]?\s*/, "").toLowerCase()) return "";
+        // 代號後面接空格、中文、數字：是代號。接英文字母時，剩下的要是別處也出現過的詞（K+bazar），整個字不能是人名（Kenji）
+        const glued = rest.match(/^[A-Za-z]+/)?.[0];
+        if (!glued) return rest.trim();
+        if (glued.length >= 3 && words.has(glued.toLowerCase()) && !names.has((c + glued).toLowerCase())) return rest.trim();
+      }
+      return raw;
+    })
+    .join("\n");
 }
 
 /** 名詞表的組別換成腳本抽詞的組別 */
@@ -238,16 +296,18 @@ function groupFromGlossary(g: GlossaryGroup, term: string): ScriptTermGroup {
 /**
  * 只用程式抽詞（不花錢）：
  * 1. 名詞表裡已有、腳本裡也出現的詞（有把握）
- * 2. 行首的說話者標籤「小胖：」出現兩次以上、和「來賓：甲、乙」名單（人名，有把握）
+ * 2. 行首的說話者標籤「小胖：」出現兩次以上、「來賓：甲、乙」名單、代號表「K- kenji」（人名，有把握）
  * 3. 稱謂加英文名，例如 Datuk Lee Chong Wei、Encik Ali（人名，有把握）
  * 4. 書名號《》〈〉裡的詞（節目、品牌，有把握）
  * 5. 引號「」“”『』裡的短詞（沒把握，預設不勾）
  * 6. 大寫開頭的拉丁字母詞串（有把握）；小寫的外語詞出現兩次以上才列（沒把握）
  */
-export function extractTerms(text: string, glossary?: Glossary): ScriptTerm[] {
+export function extractTerms(raw: string, glossary?: Glossary): ScriptTerm[] {
+  const legend = speakerLegend(raw);
+  const text = stripSpeakerCodes(raw, legend);
   const found = new Map<string, ScriptTerm>();
-  const add = (raw: string, group: ScriptTermGroup, sure: boolean, source: ScriptTermSource) => {
-    const t = cleanTerm(raw);
+  const add = (word: string, group: ScriptTermGroup, sure: boolean, source: ScriptTermSource) => {
+    const t = cleanTerm(word);
     if (!t || [...t].length > 40) return;
     if (/^[\d\s.,:：%$-]+$/.test(t)) return;
     const k = entryKey(t);
@@ -257,14 +317,14 @@ export function extractTerms(text: string, glossary?: Glossary): ScriptTerm[] {
       if (sure && !old.sure) found.set(k, { ...old, sure, group: old.source === "latin" || old.source === "quote" ? group : old.group, source });
       return;
     }
-    found.set(k, { text: t, group, sure, count: Math.max(1, countIn(text, t)), source });
+    found.set(k, { text: t, group, sure, count: Math.max(1, countIn(raw, t)), source });
   };
 
   // 1. 名詞表
   if (glossary) {
     for (const e of glossaryEntries(glossary)) {
       for (const w of [e.zh, e.ms, ...e.misheard].filter(Boolean)) {
-        if (countIn(text, w) > 0) {
+        if (countIn(raw, w) > 0) {
           add(e.zh, groupFromGlossary(e.group, e.zh), true, "glossary");
           break;
         }
@@ -279,7 +339,13 @@ export function extractTerms(text: string, glossary?: Glossary): ScriptTerm[] {
     if (!name || NOT_NAME_LABELS.has(name) || NOT_NAME_LABELS.has(name.toUpperCase()) || /^\d/.test(name) || /^(https?|www)$/i.test(name)) continue;
     labels.set(name, (labels.get(name) ?? 0) + 1);
   }
-  for (const [name, n] of labels) if (n >= 2) add(name, "people", true, "label");
+  for (const name of legend.values()) {
+    // 名詞表認得的別名（例如頻道主持人的英文拼法）寫成名詞表的寫法
+    const known = glossary && glossaryEntries(glossary).find((e) => [e.ms, ...e.misheard].some((w) => w.toLowerCase() === name.toLowerCase()));
+    add(known ? known.zh : name, "people", true, "label");
+  }
+  // 有代號表時，「消費：」這種標籤是段落標題，不是說話的人
+  if (!legend.size) for (const [name, n] of labels) if (n >= 2) add(name, "people", true, "label");
   for (const m of text.matchAll(ROLE_LIST)) {
     for (const part of m[1].split(/[、,，/／;；]|\s+和\s+|\s+and\s+/)) {
       const name = part.replace(/[（(][^）)]*[）)]/g, "").trim();

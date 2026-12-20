@@ -14,6 +14,8 @@ import {
   docxXmlToText,
   episodeScriptFields,
   extractTerms,
+  speakerLegend,
+  stripSpeakerCodes,
   mergeCandidates,
   mergeTerms,
   newScript,
@@ -176,6 +178,33 @@ describe("程式抽詞", () => {
     expect(appendNames("小美", ["阿傑", "小美"])).toBe("小美、阿傑");
     expect(appendNames("", ["阿傑"])).toBe("阿傑");
     expect(appendNames("小美 | Mei，", ["小美"])).toBe("小美 | Mei，");
+  });
+});
+
+describe("剪輯腳本的說話者代號", () => {
+  const CODED = ["剪輯腳本", "K- kenji", "P - 小芳", "Aw-amira", "D dina", "", "K我覺得可以", "Aw 你呢", "Kbazar 很遠", "P我也想去 bazar", "Kamira可以啊", "P5-8 塊可以吃什麼", "Kenji 呢", "午餐花費：", "Kok 很累", "午餐花費：借錢"].join("\n");
+
+  it("讀出代號表，名字第一個字母大寫", () => {
+    expect([...speakerLegend(CODED)]).toEqual([
+      ["K", "Kenji"],
+      ["P", "小芳"],
+      ["Aw", "Amira"],
+      ["D", "Dina"], // 漏打連接號
+    ]);
+  });
+
+  it("拿掉行首代號：不會抽到代號和字黏在一起的假詞；整個字就是人名的不拆；段落標題不當人名", () => {
+    const out = stripSpeakerCodes(CODED, speakerLegend(CODED)).split("\n");
+    expect(out).toEqual(["剪輯腳本", "", "", "", "", "", "我覺得可以", "你呢", "bazar 很遠", "我也想去 bazar", "amira可以啊", "5-8 塊可以吃什麼", "Kenji 呢", "午餐花費：", "Kok 很累", "午餐花費：借錢"]);
+    const terms = extractTerms(CODED);
+    expect(terms.filter((t) => t.group === "people").map((t) => t.text).sort()).toEqual(["Amira", "Dina", "Kenji", "小芳"]);
+    for (const t of terms) expect(["Kbazar", "Kamira", "P5-8", "Aw-amira", "午餐花費"]).not.toContain(t.text);
+  });
+
+  it("一般的對話和問答不會被當成代號表", () => {
+    expect(speakerLegend("A：好啊\nB：走吧\nA：去哪裡\nB：夜市").size).toBe(0);
+    expect(speakerLegend("Q: 你好\nA: 大家好\n今天去夜市").size).toBe(0);
+    expect(stripSpeakerCodes("Kenji 你好", new Map())).toBe("Kenji 你好");
   });
 });
 

@@ -149,7 +149,7 @@ describe("這集的腳本", () => {
     expect(container.textContent).toContain("加了 2 個人名");
 
     await click("開始轉字幕");
-    await wait(() => container.textContent!.includes("在影片上校對"), 15000);
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
 
     // 確認的名詞送給 ElevenLabs 當關鍵詞，取消的沒送
     const keyterms = elevenForms.flatMap((f) => f.getAll("keyterms").map(String));

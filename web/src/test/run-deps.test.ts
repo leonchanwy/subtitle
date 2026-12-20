@@ -6,7 +6,7 @@ import { type PipelineInput, runPipeline } from "../lib/pipeline/run";
 import { validateRunResult } from "../lib/pipeline/runResult";
 import { basePreset, optionsFromPreset } from "../lib/presets";
 import { TARGET_SAMPLE_RATE } from "../lib/audio";
-import { judgeCost, sttCost } from "../lib/cost";
+import { judgeCost, listenCost, sttCost } from "../lib/cost";
 import { fakeFetch, noSleep, type Said } from "./helpers/fakeServices";
 
 const KEYS = { elevenlabs: "el-secret-111111", google: "AIzaSecret222222", openai: "sk-proj-secret333333", anthropic: "sk-ant-secret444444" };
@@ -94,12 +94,29 @@ describe("跑之前的估算", () => {
     const d = createDeps(KEYS, { terms: ["阿明"] });
     const est = estimateRun({ duration: 3600, ranges: [{ start: 60, end: 180 }] }, d);
     expect(est.minutes).toBe(2);
-    expect(est.parts.map((p) => p.stage)).toEqual(["transcribe-main", "transcribe-second", "relisten", "judge"]);
+    // 兩個 relisten：第三家整段聽、GPT-6.3 Astra 重聽有疑問的句子
+    expect(est.parts.map((p) => p.stage)).toEqual(["transcribe-main", "transcribe-second", "relisten", "relisten", "judge"]);
     expect(est.parts[0].usd).toBeCloseTo(sttCost("elevenlabs", "scribe_v3", 2, { terms: true })!, 10);
     expect(est.parts[1].usd).toBeCloseTo(sttCost("gemini", "gemini-transcribe-1", 2)!, 10);
-    expect(est.parts[3].usd).toBeCloseTo(judgeCost(2, { second: true, third: true }), 10);
+    expect(est.parts[2].usd).toBeCloseTo(sttCost("openai", "gpt-transcribe", 2)!, 10);
+    expect(est.parts[3].usd).toBeCloseTo(listenCost(2, "gpt-6.3-astra")!, 10);
+    expect(est.parts[4].usd).toBeCloseTo(judgeCost(2, { second: true, third: true, thirdAll: true, listener: true }), 10);
     expect(est.total).toBeCloseTo(est.parts.reduce((s, p) => s + (p.usd ?? 0), 0), 10);
     expect(est.unknown).toEqual([]);
+  });
+
+  it("沿用結果檔：只有真的有結果的那幾步不算錢", () => {
+    const d = createDeps(KEYS);
+    const usd = (reuse: Parameters<typeof estimateRun>[0]["reuse"]) => estimateRun({ duration: 300, ranges: null, reuse }, d).parts.map((p) => (p.usd ?? 0) > 0);
+    expect(usd({ main: true, second: true, third: true, heard: true })).toEqual([false, false, false, false, true]);
+    expect(usd({ main: true, second: true, third: true })).toEqual([false, false, false, true, true]);
+  });
+
+  it("重聽：OpenAI 優先，也可以指定 Gemini 或關掉；沒有判斷就不重聽", () => {
+    expect(createDeps(KEYS).listener).toMatchObject({ provider: "openai", model: "gpt-6.3-astra" });
+    expect(createDeps(KEYS, { listener: "gemini" }).listener?.provider).toBe("gemini");
+    expect(createDeps(KEYS, { noListen: true }).listener ?? null).toBeNull();
+    expect(createDeps({ elevenlabs: "el-1", google: "g-1", anthropic: "a-1" }).listener?.provider).toBe("gemini");
   });
 
   it("沒有對照、第三家、判斷時只算主稿", () => {
@@ -117,7 +134,7 @@ describe("跑之前的估算", () => {
 
 describe("接上網站的 runPipeline", () => {
   it("四家都有 key：結果檔格式正確、有各家候選和判斷，不含任何 key；每把 key 只送到自己那家", async () => {
-    const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼", judge: () => ({ pick: "A" }) });
+    const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼", judge: () => ({ pick: "A" }), listen: () => ({ text: "你要吃什么" }) });
     const deps = createDeps(KEYS, { fetch: ff.fetch, sleep: noSleep, terms: ["阿明"] });
     const run = await runPipeline(input(), deps);
     const result = JSON.parse(JSON.stringify(run.result));
@@ -128,7 +145,8 @@ describe("接上網站的 runPipeline", () => {
     expect(lines.length).toBeGreaterThanOrEqual(3);
     expect(lines.some((l) => l.candidates.some((c) => c.source === "third"))).toBe(true);
     expect(lines.some((l) => l.decision?.by === "opus")).toBe(true);
-    expect(run.result.usage.map((u) => u.stage)).toEqual(["transcribe-main", "transcribe-second", "relisten", "judge"]);
+    expect(lines.some((l) => l.candidates.some((c) => c.source === "fourth" && c.model === "gpt-6.3-astra"))).toBe(true);
+    expect(run.result.usage.map((u) => u.stage)).toEqual(["transcribe-main", "transcribe-second", "relisten", "relisten", "judge"]);
     // 每把 key 只出現在送往自己那家的請求裡
     for (const [name, key] of Object.entries(KEYS) as [keyof typeof KEYS, string][]) {
       for (const c of ff.calls) {
@@ -174,6 +192,7 @@ function costDeps(thirdCost: number): RunDeps & { judged: () => number } {
   let judged = 0;
   return {
     ...real,
+    listener: null,
     third: {
       provider: "openai",
       model: "gpt-transcribe",

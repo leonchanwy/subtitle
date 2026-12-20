@@ -5,8 +5,8 @@
 /** 一句講的是什麼語言 */
 export type Lang = "zh" | "ms" | "en";
 
-/** 轉錄服務在這份資料裡的代號（main 主稿、second 對照、third 只聽分歧片段） */
-export type CandidateSource = "main" | "second" | "third";
+/** 各家在這份資料裡的代號（main 主稿、second 對照、third 第三家轉錄、fourth 看過前面幾家再重聽的模型，見 listen.ts） */
+export type CandidateSource = "main" | "second" | "third" | "fourth";
 
 /** 某一家在這句時間範圍內聽到的內容（按時間放進來，不按文字） */
 export type Candidate = {
@@ -25,9 +25,12 @@ export type Candidate = {
   speaker?: string;
   /**
    * 這份候選是怎麼放進這句的：word 用逐字時間、segment 用片段時間平均分給每個字、
-   * text-match 用文字比對分配（只有整段文字時）、proportional 照時間比例硬分（文字比對不起來時，最不可靠）
+   * text-match 用文字比對分配（只有整段文字時）、proportional 照時間比例硬分（文字比對不起來時，最不可靠）、
+   * line 是模型聽這段聲音、照句子編號回答的（listen.ts）
    */
-  timing?: "word" | "segment" | "text-match" | "proportional";
+  timing?: "word" | "segment" | "text-match" | "proportional" | "line";
+  /** 第三家整段都聽（不是只聽分歧片段） */
+  full?: boolean;
   /** 這份候選裡只出現在給它的提示（名詞、背景）、其他家都沒有的詞（統一後的寫法） */
   hintOnly?: string[];
 };

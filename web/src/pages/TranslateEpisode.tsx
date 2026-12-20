@@ -5,38 +5,23 @@ import { Alert, CopyButton, Field, NeedKeys, PageHeader, Progress, Result, RunBu
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
 import { PRICES_CHECKED, formatUsd, translateLinesCost } from "../lib/cost";
-import { glossaryEntries, glossaryPairs, loadGlossary } from "../lib/glossary";
+import { loadGlossary } from "../lib/glossary";
 import { recordTranslate } from "../lib/history";
 import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
 import { exportIssues, lineText, linesToSrt, lockLines } from "../lib/pipeline/lock";
 import { type LineTranslateFlag, type TranslateTarget, type ZhRowChoice, keepWords, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
-import { getPreset, registerOf, variantPairs } from "../lib/presets";
+import { translationSetup } from "../lib/pipeline/translateSetup";
+import { getPreset } from "../lib/presets";
 import { type Subtitle, type Translation, baseName, downloadText } from "../lib/srt";
-import { CCY_MALAY_STYLE } from "../lib/translator";
-import { type ZhMsSetup, lockedSystemPrompt } from "../lib/zhms";
+import { lockedSystemPrompt } from "../lib/zhms";
 
 const ZH = "繁體中文";
 const MS = "馬來語";
 
-/** CCY 長影片的馬來文規則、語體、對照表、這集人名（和翻譯頁套用 CCY 長影片標準時一樣） */
-export function lockedSetup(style = CCY_MALAY_STYLE): Omit<ZhMsSetup, "budgets" | "langs"> {
-  const preset = getPreset("ccy-long");
-  const malay = preset.malay!;
-  const glossary = loadGlossary("ccy-long");
-  const entries = glossaryEntries(glossary);
-  return {
-    rules: malay.rules,
-    register: registerOf(malay),
-    contLower: malay.contLower === true,
-    pairs: glossaryPairs(glossary),
-    misheard: entries.flatMap((e) => e.misheard.map((m) => [m, e.zh] as [string, string])),
-    variants: variantPairs(preset.variants),
-    style,
-    people: entries.filter((e) => e.group === "people").map((e) => (e.ms && e.ms !== e.zh ? `${e.zh} → ${e.ms}` : e.zh)),
-  };
-}
+/** CCY 長影片的馬來文規則、語體、對照表、這集人名（和翻譯頁套用 CCY 長影片標準時一樣；命令列也用同一份） */
+export const lockedSetup = (style?: string) => translationSetup(loadGlossary("ccy-long"), { style });
 
 const srtTime = (sec: number) => {
   const ms = Math.max(0, Math.round(sec * 1000));

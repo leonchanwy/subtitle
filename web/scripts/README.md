@@ -128,7 +128,7 @@ node web/scripts/score-srt.mjs 雙語產出.srt 定稿.srt --pairs 名單.csv --
 
 # 命令列版流程和結果檔評分
 
-字幕台的「測試模式」在網頁上選時間範圍、一鍵跑完三家轉錄（主稿 ElevenLabs Scribe v3、對照 Gemini Transcribe 1、分歧片段 GPT Transcribe）和 Claude Opus 判斷，下載一個結果檔。命令列版做一樣的事，在自己電腦上跑，輸出同樣格式的結果檔；評分工具吃結果檔加定稿 SRT，寫出看得懂的判斷。
+字幕台的「測試模式」在網頁上選時間範圍、一鍵跑完三家轉錄（主稿 ElevenLabs Scribe v3、對照 Gemini Transcribe 1、第三家 GPT Transcribe，三家都整段聽）、重聽（GPT-6.3 Astra 只聽有疑問的句子）和 Claude Opus 判斷，下載一個結果檔。命令列版做一樣的事，在自己電腦上跑，輸出同樣格式的結果檔；評分工具吃結果檔加定稿 SRT，寫出看得懂的判斷。
 
 流程的程式和網站共用：命令列和網站的「影音轉字幕」呼叫同一個 `runPipeline`（`web/src/lib/pipeline/run.ts`），結果檔格式也一樣。照 key 組出各家服務、缺 key 時退回、跑之前的費用估算在 `web/src/lib/pipeline/deps.ts`；讀參數、讀 key、解聲音、寫檔這些命令列才有的部分在 `web/src/cli/`。
 
@@ -173,8 +173,8 @@ export ANTHROPIC_API_KEY=你的key
 | 缺的 key | 會怎樣 |
 | --- | --- |
 | `ELEVENLABS_API_KEY` | 主稿沒辦法跑，不會開始。只有 Gemini 的 key 時可以加 `--main gemini` |
-| `GEMINI_API_KEY`（也接受 `GOOGLE_API_KEY`） | 沒有對照，只用主稿。有 OpenAI 的 key 時，和網站一樣改請 GPT Transcribe 重聽人名、數字、品牌、笑點這些要看的片段 |
-| `OPENAI_API_KEY` | 不請 GPT Transcribe 重聽，用兩家（或一家）加 Claude Opus |
+| `GEMINI_API_KEY`（也接受 `GOOGLE_API_KEY`） | 沒有對照，只用主稿。有 OpenAI 的 key 時，和網站一樣照樣請 GPT Transcribe 整段聽一次 |
+| `OPENAI_API_KEY` | 沒有第三家（GPT Transcribe），用兩家（或一家）加 Claude Opus；重聽改用 Gemini 3.8 Flash |
 | `ANTHROPIC_API_KEY` | 不判斷：用主稿定案，各家不一致的句子標成要確認 |
 
 這些說明也會寫進結果檔的 `settings.notes`。
@@ -213,11 +213,18 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `--preset` | 斷句風格，預設 `ccy-long` |
 | `--language` | `zh+ms`（華馬混講，預設）、`zh`、`ms`、`en` |
 | `--main` | 主稿用 `elevenlabs`（預設）或 `gemini` |
-| `--no-second`、`--no-third`、`--no-judge` | 關掉對照、第三家、Opus 判斷 |
+| `--no-second`、`--no-third`、`--no-listen`、`--no-judge` | 關掉對照、第三家、重聽、Opus 判斷 |
+| `--third-diverge` | 第三家只聽有分歧的片段（舊的做法，便宜一點、比較不準） |
+| `--listener` | 重聽用 `openai`（GPT-6.3 Astra，預設）或 `gemini`（Gemini 3.8 Flash） |
+| `--translate` | 判斷完接著做全中文版（`zh`）或雙語（`bilingual`），一起評分。規則和網站翻譯頁同一份（`pipeline/translateSetup.ts`） |
+| `--reuse` | 用之前結果檔裡存的主稿和對照，不再付這兩家的轉錄費；第三家、重聽、判斷會重跑 |
+| `--rejudge` | 和 `--reuse` 一起用：第三家和重聽的結果也沿用，只重新判斷（調整判斷規則時用） |
+| `--keep` | 和 `--reuse`、`--translate` 一起用：句子照結果檔，只翻譯和評分 |
+| `--listen-thinking`、`--judge-effort` | 實驗用：重聽的思考程度、Opus 的用力程度（`low`、`medium`、`high`）。2026-12-21 實測調高都沒有比較準，維持預設 |
 
 ### AI 整理腳本（`--organize-script`）
 
-沒開時，腳本只用程式抽詞（拉丁字母詞、引號和書名號裡的詞、說話者標籤），摘要是程式擷取的標題和段落。程式抽詞容易抓到雜訊，例如腳本用「K- kenji」「A dina呢」這種寫法標說話者時，會抽出「Kdina」這種黏了說話者代號的詞，小寫的人名也只當成沒把握的外語詞。
+沒開時，腳本只用程式抽詞（拉丁字母詞、引號和書名號裡的詞、說話者標籤），摘要是程式擷取的標題和段落。腳本開頭有說話者代號表（「K- kenji」「A - 小芳」，後面每句用代號開頭）時，程式會照表認出人名，並拿掉句首的代號，不會抽出「Kdina」這種黏了代號的假詞；沒有代號表時，小寫的人名只當成沒把握的外語詞。
 
 開了以後，跑之前先把腳本和程式抽到的候選送給 Claude Haiku（沒有 Claude 的 key 時用 Gemini Flash-Lite），請它分類名詞、寫一份 400 字內的摘要，結果照網站的規則合併（`applyScriptAi`，網站和命令列共用）：
 
@@ -229,7 +236,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 
 `--score` 評分時，人名名單只用 `--names` 和名詞檔裡的人名，不含腳本找到的，所以開不開這個選項都用同一份名單比。
 
-費用是照官方價格估的（`web/src/lib/cost.ts`，和網站畫面上的估算用同一組函式），實際以各家帳單為準。Opus 判斷的預估照分鐘數算，實際照要判斷的句數算；跑到判斷之前會用句數再估一次，放不下就停。第三家的預估假設重聽一成五的時間，實際照服務回報的秒數算。
+費用是照官方價格估的（`web/src/lib/cost.ts`，和網站畫面上的估算用同一組函式），實際以各家帳單為準。Opus 判斷的預估照分鐘數算，實際照要判斷的句數算；跑到判斷之前會用句數再估一次，放不下就停。第三家照整段時間算，重聽和全中文版照 2026-12-21 實測的每分鐘用量估。整集 27 分鐘大約 US$3.6，加全中文版再加 US$0.5 左右，會超過預設上限 US$3，要整集跑時自己把 `--budget` 調到 5。
 
 結果檔的 `settings` 裡：`services` 是這次用了哪幾家（`{ provider, model }`），`estimate` 是開始前的預估，`costUsd` 是實際累計，`warnings` 是沒有擋住流程、但要讓人知道的事（例如對照失敗、第三家有幾段沒聽、Claude 有幾句沒判斷完），`stopped` 是因為預算停下的原因。
 
@@ -257,7 +264,7 @@ node scripts/judge-run.mjs 第12集.run.json 第12集定稿.srt --names 名單.c
 | 重點 | 一眼看完的結論 |
 | 原話版聽得準不準 | 先依時間分段（大多一句對一句），講華語的段落比定稿中文行，只比中文字和數字（夾雜的英文、馬來文詞定稿會翻成中文，不能算聽錯，另外列出「沒有夾雜外語詞的段落」）；講馬來文的段落比定稿馬來文行；英文定稿沒有，不算 |
 | 全中文版、馬來文 | 結果檔有中文翻譯、馬來文行時才有 |
-| 三家各自的表現 | 每家只算它有聽到的段落；第三家只聽分歧片段，所以另外列「同一批段落上各家的差異率」，和「主稿錯的時候誰比較常寫對」，用來看 Gemini 和 GPT 誰適合當第二家 |
+| 三家各自的表現 | 每家只算它有聽到的段落；第三家只聽分歧片段時另外列「同一批段落上各家的差異率」，和「主稿錯的時候誰比較常寫對」，用來看 Gemini 和 GPT 誰適合當第二家 |
 | 分歧抓到多少真正的錯 | 準確率：標出的段落裡主稿真的錯的比例；抓到率：主稿錯的段落裡被標出來的比例 |
 | Opus 判斷 | 選的是不是幾家裡最接近定稿的、比主稿好還是差、自己寫的字（novel）和只出現在提示裡的詞（hint-only）實際對不對、信心和對錯 |
 | 要人看的句子準不準 | 標成要人看的段落有多少真的錯；自動定案卻錯的段落（校對最容易漏看） |

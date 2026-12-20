@@ -1,5 +1,5 @@
 // 影音轉字幕的新流程（Claude 模式）：主稿、對照、第三家、Opus 判斷一次跑完；只跑一段的測試模式和結果檔；
-// 校對改字寫回每句一筆資料；指定說話者；自動存檔還原；三種下載。全部用假的 API，句子和名字都是編的。
+// 校對改字寫回每句一筆資料；自動存檔還原；三種下載。全部用假的 API，句子和名字都是編的。
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import { setClientOverridesForTests } from "../lib/llm";
 import { clearWork, keepFile, loadWork, workSaved } from "../lib/work";
 import { validateRunResult } from "../lib/pipeline/runResult";
 import type { RunResult } from "../lib/pipeline/types";
+import { listenReply } from "./helpers/fakeServices";
 
 // jsdom 沒有 Web Audio：解碼改成直接給 12 秒的靜音
 vi.mock("../lib/audio", async (importOriginal) => {
@@ -93,11 +94,11 @@ function gemini(parts: [string, number, number][]) {
   });
 }
 
-type Calls = { eleven: FormData[]; gemini: number; openai: FormData[]; judge: { system: string; user: string }[] };
+type Calls = { eleven: FormData[]; gemini: number; openai: FormData[]; listen: unknown[]; judge: { system: string; user: string }[] };
 
-/** 攔截三家轉錄和 Claude：第二句主稿寫馬來文、對照寫諧音中文（分歧），第三家聽到馬來文，Opus 選 C */
+/** 攔截三家轉錄和 Claude：第二句主稿寫馬來文、對照寫諧音中文（分歧），第三家和重聽都聽到馬來文，Opus 選 C */
 function mockApis(): Calls {
-  const calls: Calls = { eleven: [], gemini: 0, openai: [] , judge: [] };
+  const calls: Calls = { eleven: [], gemini: 0, openai: [], listen: [], judge: [] };
   const elWords = eleven([
     ["大家好我是Amira", 0, 1.5, "speaker_0"],
     ["kau nak makan apa", 2.5, 4, "speaker_1"],
@@ -119,6 +120,11 @@ function mockApis(): Calls {
       calls.gemini++;
       return json({ outputs: [{ type: "transcription", content: gWords }] });
     }
+    if (url.endsWith("api.openai.com/v1/responses")) {
+      const body = JSON.parse(String(init!.body));
+      calls.listen.push(body);
+      return json(listenReply(body, (n) => (n === 2 ? { text: "kau nak makan apa", lang: "ms" } : null)));
+    }
     if (url.includes("api.openai.com")) {
       calls.openai.push(init!.body as FormData);
       return json({ text: "kau nak makan apa", usage: { type: "duration", seconds: 6 } });
@@ -127,7 +133,9 @@ function mockApis(): Calls {
   }) as typeof fetch;
   setClientOverridesForTests({
     baseURL: "https://fake.test",
-    fetch: async (_input, init) => {
+    fetch: async (input, init) => {
+      // 重聽（OpenAI）也走這個注入的 fetch，轉給上面的假服務
+      if (String(input instanceof Request ? input.url : input).includes("api.openai.com")) return globalThis.fetch(input, init);
       const body = JSON.parse(String(init?.body ?? "{}"));
       calls.judge.push({ system: (body.system ?? []).map((b: { text: string }) => b.text).join("\n"), user: String(body.messages?.[0]?.content ?? "") });
       const ids: string[] = body.output_config.format.schema.properties.lines.items.properties.id.enum;
@@ -161,7 +169,7 @@ async function toStep3(o: { ranges?: string; third?: boolean } = {}) {
   await clickText("下一步");
   await wait(() => container.textContent!.includes("用哪一家轉錄？"));
   await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, "Amira, Kenji");
-  if (o.third === false) await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="有分歧的片段請第三家再聽一次"]')!.click());
+  if (o.third === false) await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="再請 GPT Transcribe 聽一次"]')!.click());
   if (o.ranges) await setValue(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="只跑這幾段的時間範圍"]')!, o.ranges);
 }
 
@@ -175,22 +183,27 @@ describe("影音轉字幕：新流程（Claude 模式）", () => {
     await toStep3({ ranges: "0:01–0:08" });
     expect(container.textContent).toContain("這是測試模式");
     await clickText("開始測試這幾段");
-    await wait(() => container.textContent!.includes("在影片上校對"), 15000);
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
 
     // 只送 1–8 秒（7 秒的 16kHz WAV），各家只送一次
     expect(calls.eleven).toHaveLength(1);
     expect((calls.eleven[0].get("file") as Blob).size).toBe(7 * 16000 * 2 + 44);
     expect(calls.gemini).toBe(1);
-    // 第三家只重聽分歧的片段，提示帶這集人名
+    // 第三家也整段聽一次，提示帶這集人名
     expect(calls.openai).toHaveLength(1);
     expect(String(calls.openai[0].get("prompt"))).toContain("Amira");
     expect(calls.openai[0].getAll("keywords[]").map(String)).toContain("Amira");
-    // Opus 看到三家的版本，從裡面選
+    // GPT-6.3 Astra 只重聽有疑問的句子，看得到各家的寫法
+    expect(calls.listen).toHaveLength(1);
+    expect(JSON.stringify(calls.listen[0])).toContain("gpt-6.3-astra");
+    expect(JSON.stringify(calls.listen[0])).toContain("高那嗎看阿爸");
+    // Opus 看到四個版本，從裡面選
     expect(calls.judge).toHaveLength(1);
     expect(calls.judge[0].user).toContain("C：kau nak makan apa");
     expect(calls.judge[0].user).toContain("B：高那嗎看阿爸");
+    expect(calls.judge[0].user).toContain("D：kau nak makan apa");
     expect(cueTexts()).toEqual(["大家好我是 Amira", "kau nak makan apa", "今天我們去夜市"]); // CCY 風格：英文前後空格
-    expect(container.textContent).toContain("Claude 判斷過");
+    expect(container.textContent).toContain("AI 已經處理好 3 句");
     expect(container.textContent).toContain("只跑了 0:01–0:08");
 
     await clickText("下載測試結果檔");
@@ -202,13 +215,13 @@ describe("影音轉字幕：新流程（Claude 模式）", () => {
     expect(r.appVersion).toMatch(/\S/);
     expect(r.episode.terms.slice(0, 2)).toEqual(["Amira", "Kenji"]);
     const l2 = r.episode.lines[1];
-    expect(l2.candidates.map((c) => c.source)).toEqual(["main", "second", "third"]);
+    expect(l2.candidates.map((c) => c.source)).toEqual(["main", "second", "third", "fourth"]);
     expect(l2.flags).toContain("diverge");
     expect(l2.decision).toMatchObject({ by: "opus", picked: "third", reason: "A 和 C 都是馬來文" });
-    expect(r.usage.map((u) => u.stage)).toEqual(["transcribe-main", "transcribe-second", "relisten", "judge"]);
+    expect(r.usage.map((u) => u.stage)).toEqual(["transcribe-main", "transcribe-second", "relisten", "relisten", "judge"]);
     expect(r.usage.every((u) => typeof u.costUsd === "number")).toBe(true);
     const s = r.settings as Record<string, unknown>;
-    expect((s.thirdClips as { targetIds: string[]; text: string }[])[0]).toMatchObject({ targetIds: ["l0002"], text: "kau nak makan apa" });
+    expect((s.thirdClips as { targetIds: string[]; text: string }[])[0].targetIds).toEqual(["l0001", "l0002", "l0003"]);
     expect((s.services as { main: { provider: string } }).main.provider).toBe("elevenlabs");
     expect((s.estimate as { totalUsd: number }).totalUsd).toBeGreaterThan(0);
     expect(s.rangesText).toBe("0:01–0:08");
@@ -221,15 +234,18 @@ describe("影音轉字幕：新流程（Claude 模式）", () => {
     expect(loadWork()!.episode!.lines[1].decision?.picked).toBe("third");
   }, 30000);
 
-  it("第三家關掉就不呼叫；校對改字寫回每句一筆資料；指定說話者是誰同編號一起套用；自動存檔可以還原", async () => {
+  it("第三家關掉就不呼叫；校對改字寫回每句一筆資料；自動存檔可以還原", async () => {
     const calls = mockApis();
     await toStep3({ third: false });
     expect(container.querySelector('[aria-label="這次的分工"]')!.textContent).not.toContain("第三家");
     await clickText("開始轉字幕");
-    await wait(() => container.textContent!.includes("在影片上校對"), 15000);
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
     expect(calls.openai).toHaveLength(0);
-    // 沒有第三家，Opus 不能選 C：照「選了沒有的候選」處理，標成要確認
-    expect(container.textContent).toContain("要確認");
+    // 沒有第三家，Opus 不能選 C：照「選了沒有的候選」處理，標成要確認；校對頁一打開只列這一句
+    expect(container.textContent).toContain("3 句，1 句要你確認");
+    expect(cueTexts()).toHaveLength(1);
+    const showAll = () => act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".view-tab")).find((b) => b.textContent!.startsWith("全部"))!.click());
+    await showAll();
 
     // 改第三句的字：寫回 LineRecord，記成人改的
     const third = container.querySelectorAll<HTMLInputElement>(".cue-text")[2];
@@ -238,22 +254,7 @@ describe("影音轉字幕：新流程（Claude 模式）", () => {
     await wait(() => loadWork()?.episode?.lines[2].source === "今天我們去夜市吧", 3000);
     expect(loadWork()!.episode!.lines[2]).toMatchObject({ decision: { by: "human" }, status: "reviewed", before: "今天我們去夜市" });
 
-    // 說話者：第一句和第三句是同一個人（說話者 1），指定成 Amira
-    const tag = container.querySelector<HTMLButtonElement>("button.speaker-tag")!;
-    expect(tag.textContent).toBe("說話者 1");
-    await act(async () => tag.click());
-    const pick = container.querySelector<HTMLSelectElement>('select[aria-label="說話者 1是誰"]')!;
-    expect(Array.from(pick.options).map((o) => o.value)).toEqual(expect.arrayContaining(["Amira", "Kenji"]));
-    await act(async () => {
-      pick.value = "Amira";
-      pick.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    const tags = Array.from(container.querySelectorAll(".speaker-tag")).map((t) => t.textContent);
-    expect(tags).toEqual(["Amira", "說話者 2", "Amira"]);
-    await wait(() => loadWork()?.episode?.lines[0].speakerName === "Amira", 3000);
-    expect(loadWork()!.episode!.lines.map((l) => l.speakerName)).toEqual(["Amira", undefined, "Amira"]);
-
-    // 重新打開（影片要重新選）：接著上次的工作，改過的字和說話者都在，結果檔也還能下載
+    // 重新打開（影片要重新選）：接著上次的工作，改過的字還在，結果檔也還能下載
     await workSaved();
     act(() => root.unmount());
     keepFile(null);
@@ -266,15 +267,16 @@ describe("影音轉字幕：新流程（Claude 模式）", () => {
       Object.defineProperty(again, "files", { value: [new File(["x"], "ep.mp4", { type: "video/mp4", lastModified: 5 })], configurable: true });
       again.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await wait(() => container.textContent!.includes("在影片上校對"));
+    await wait(() => !!container.querySelector(".cue-list"));
+    await showAll();
     expect(cueTexts()[2]).toBe("今天我們去夜市吧");
-    expect(Array.from(container.querySelectorAll(".speaker-tag")).map((t) => t.textContent)).toEqual(["Amira", "說話者 2", "Amira"]);
+    expect(container.textContent).not.toContain("說話者 1");
     await clickText("下一步：下載");
     await wait(() => container.textContent!.includes("下載字幕"));
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("下載結果檔"))!.click());
     const r = JSON.parse(await lastBlobText()) as RunResult;
     expect(r.episode.lines[2].source).toBe("今天我們去夜市吧");
-    expect(r.episode.lines[0].speakerName).toBe("Amira");
+    expect(r.episode.lines[0].speaker).toBe("speaker_0");
     expect((r.settings.services as { third: unknown }).third).toBeNull();
   }, 30000);
 
@@ -282,7 +284,7 @@ describe("影音轉字幕：新流程（Claude 模式）", () => {
     mockApis();
     await toStep3();
     await clickText("開始轉字幕");
-    await wait(() => container.textContent!.includes("在影片上校對"), 15000);
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
     await clickText("下一步：下載");
     await wait(() => container.textContent!.includes("下載字幕"));
 

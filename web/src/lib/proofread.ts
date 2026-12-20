@@ -1,6 +1,6 @@
-// 校對頁的鍵盤校對：播放速度、跳句、「之後回來看」標記、各家版本、人手修正紀錄和名詞表提示。
+// 校對頁的邏輯：要人確認的句子和信心、播放速度、跳句、「之後回來看」標記、人手修正紀錄和名詞表提示。
 // 這裡只放不碰畫面的邏輯，校對畫面（pages/SubtitlePreview.tsx）和測試都用這裡的函式。
-import type { Candidate, CandidateSource, LineFlag } from "./pipeline/types";
+import type { Candidate, CandidateSource, Confidence, LineFlag } from "./pipeline/types";
 import type { ReviewedCue } from "./review";
 import { type Glossary, type GlossaryGroup, entryKey, glossaryEntries } from "./glossary";
 import { kvGet, kvList, kvSet } from "./store";
@@ -8,14 +8,16 @@ import { kvGet, kvList, kvSet } from "./store";
 /**
  * 校對頁的一句。除了 ReviewedCue 的欄位，還可以帶：
  * - marked：使用者按 M 標記「之後回來看」（和 AI 的「要確認」是兩回事），跟著自動存檔一起存
- * - speaker：說話者編號（轉錄服務給的，之後才會有）
+ * - speaker：說話者編號（轉錄服務給的；畫面上不顯示，斷句和寫回 LineRecord 時用）
+ * - confidence：AI 對這句寫法的信心；人確認過或改過就拿掉
  * - candidates：各家在這句時間範圍聽到的內容（核心型別 LineRecord.candidates）
  * - id：對應的 LineRecord 編號（新流程才有）；校對頁改字、切開、合併後用它寫回 LineRecord（見 lineCues.ts）
- * - speakerName：使用者指定「這是誰」的名字（同一個說話者編號的句子一起套用）
- * - flags、flagNotes：LineRecord 的旗標和白話原因（校對頁用來篩選高風險句）
+ * - speakerName：舊版存檔裡指定的說話者名字，照樣保留
+ * - flags、flagNotes：LineRecord 的旗標和白話原因
  */
 export type ProofCue = ReviewedCue & {
   marked?: boolean;
+  confidence?: Confidence;
   speaker?: string;
   speakerName?: string;
   candidates?: Candidate[];
@@ -95,49 +97,49 @@ export function toggleMark(cues: ProofCue[], i: number, on = !cues[i]?.marked): 
   return next;
 }
 
-// ---------- 各家版本 ----------
+// ---------- 要人確認的句子 ----------
 
-export type Version = {
-  /** 按哪個數字鍵（1、2、3） */
-  n: 1 | 2 | 3;
-  kind: CandidateSource | "ai";
-  label: string;
-  text: string;
-};
+export const CONFIDENCE_LABEL: Record<Confidence, string> = { high: "高", medium: "中", low: "低" };
+const CONF_ORDER: Confidence[] = ["low", "medium", "high"];
 
-const SOURCE_LABEL: Record<CandidateSource, string> = { main: "主稿", second: "對照", third: "第三家" };
-const SLOT: Record<CandidateSource, 1 | 2 | 3> = { main: 1, second: 2, third: 3 };
+/** AI 覺得要人聽的句子（AI 的寫法已經套用；確認過或改過就不算） */
+export const needsCheck = (c: ReviewedCue) => (!!c.review && !c.review.resolved && c.review.status === "unsure") || !!c.langUnsure;
 
-/**
- * 這句可以選的各家版本，數字鍵固定對同一家：
- * - 有 candidates（之後的 LineRecord）：1 主稿、2 對照、3 第三家
- * - 只有現在的 AI 校對資料：1 主稿（AI 改之前的原文）、2 對照（第二家聽到的）、3 AI 的建議
- * 沒有的版本不列；文字是空的也不列。
- */
-export function versionsOf(c: ProofCue): Version[] {
-  if (c.candidates?.length) {
-    const out: Version[] = [];
-    for (const cand of c.candidates) {
-      const n = SLOT[cand.source];
-      if (!n || !cand.text.trim() || out.some((v) => v.n === n)) continue;
-      out.push({ n, kind: cand.source, label: cand.provider ? `${SOURCE_LABEL[cand.source]}（${cand.provider}）` : SOURCE_LABEL[cand.source], text: cand.text.trim() });
-    }
-    return out.sort((a, b) => a.n - b.n);
-  }
-  const r = c.review;
-  if (!r) return [];
-  const out: Version[] = [];
-  if (r.original.trim()) out.push({ n: 1, kind: "main", label: "主稿", text: r.original });
-  if (r.alt?.trim()) out.push({ n: 2, kind: "second", label: "對照", text: r.alt.trim() });
-  if (r.suggestion.trim()) out.push({ n: 3, kind: "ai", label: "AI 建議", text: r.suggestion });
-  return out;
+/** 畫面上標的信心：要確認的至少標到「中」；沒有資料的舊存檔，要確認的當「低」 */
+export function levelOf(c: ProofCue): Confidence | undefined {
+  if (!needsCheck(c)) return c.confidence;
+  return !c.confidence ? "low" : c.confidence === "high" ? "medium" : c.confidence;
 }
 
-/** 用某個版本取代這句文字；AI 校對還沒處理的，選了就算處理過（選 AI 建議算採用，其他算人決定保留） */
-export function applyVersion(c: ProofCue, v: Version): ProofCue {
-  const next: ProofCue = { ...c, text: v.text };
-  if (c.review && !c.review.resolved) next.review = { ...c.review, resolved: v.kind === "ai" ? "accepted" : "kept" };
-  return next;
+/** 信心中等、AI 沒有要求人聽的句子：想看仔細一點時用 */
+export const isMedium = (c: ProofCue) => !needsCheck(c) && c.confidence === "medium";
+
+/** 人聽過了：留著現在的字，拿掉要確認、語言沒把握和信心 */
+export function confirmCue(c: ProofCue): ProofCue {
+  const { confidence: _drop, ...rest } = c;
+  return { ...rest, ...(c.review ? { review: { ...c.review, resolved: "accepted" as const } } : {}), ...(c.langUnsure ? { langUnsure: false } : {}) };
+}
+
+/** 兩句合併時信心取比較低的那個 */
+export function lowerConfidence(a?: Confidence, b?: Confidence): Confidence | undefined {
+  if (!a || !b) return a ?? b;
+  return CONF_ORDER[Math.min(CONF_ORDER.indexOf(a), CONF_ORDER.indexOf(b))];
+}
+
+const bare = (t: string) => t.replace(/[\s\p{P}\p{S}]+/gu, "").toLowerCase();
+
+/** 這句還有哪些不一樣的聽法（只給人參考，不用選）：去掉和現在的字一樣的、彼此重複的 */
+export function otherHearings(c: ProofCue, max = 3): string[] {
+  const texts = c.candidates?.length ? c.candidates.map((x) => x.text) : c.review ? [c.review.original, c.review.alt, c.review.suggestion] : [];
+  const seen = new Set([bare(c.text)]);
+  const out: string[] = [];
+  for (const t of texts) {
+    const k = bare(t ?? "");
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(t.trim());
+  }
+  return out.slice(0, max);
 }
 
 // ---------- 人手修正 ----------
@@ -151,7 +153,7 @@ export type Correction = {
   start: number;
   from: string;
   to: string;
-  /** typed 自己打字；picked 選了某一家的版本 */
+  /** typed 自己打字；picked 舊版選了某一家的版本（現在只有舊紀錄會有） */
   how: "typed" | "picked";
   /** 選版本時，選的是哪一家 */
   pick?: CandidateSource | "ai";
@@ -189,6 +191,7 @@ export async function loadCorrections(): Promise<Correction[]> {
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 
+const SOURCE_LABEL: Record<CandidateSource, string> = { main: "主稿", second: "對照", third: "第三家", fourth: "重聽" };
 const csvCell = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
 /** 匯出成 CSV（Excel 打得開，開頭加 BOM 免得中文變亂碼） */

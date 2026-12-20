@@ -63,6 +63,10 @@ export type Preset = {
   punct: PunctMode;
   /** 給 AI 斷句的風格說明 */
   aiRules: string[];
+  /** 新流程定案原文時的寫法規則（給 Opus 判斷用）：只放和「照原話寫」不衝突的，翻成中文、斷句這些不放 */
+  judgeRules?: string[];
+  /** 收尾時由程式把連講兩三次的詞留一次（「對對對」→「對」） */
+  collapseRepeats?: boolean;
   aiExample: { input: string; output: string[] };
   aiStyle: "youtube" | "tiktok";
   rules: string[];
@@ -154,6 +158,12 @@ export const PRESETS: Preset[] = [
       "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
       "中文的行裡夾的英文或馬來文一般詞語，寫成中文意思（例如 weekend 寫「週末」、parking 寫「停車場」）；人名、品牌、節目名、LRT、OK 和 RM 金額照原文。",
     ],
+    judgeRules: [
+      "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
+      "口吃、講到一半改口再重講的（例如「因為我的 我的朋友」「其實有 我有 我有試過」），只寫最後講完整的那一次。",
+      "保留口語和語助詞，例如「啦、耶、叻、咩、咯」，不要改成書面語。",
+    ],
+    collapseRepeats: true,
     aiExample: {
       input: "對而且好熱我們馬來人就不介意曬黑又怎樣你最喜歡哪一站我們一起搭LRT過去好不好",
       output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
@@ -493,8 +503,30 @@ function boundaryScore(toks: Tok[], i: number): number {
 /** 兩個拉丁字母單字之間停頓不到這麼久，算同一個英文或馬來文片語，不在中間斷 */
 const LATIN_PHRASE_GAP = 1;
 
+let segmenter: Intl.Segmenter | null | undefined;
+/** 哪些位置（第 i 個和前一個之間）在中文詞的中間 */
+function insideWords(texts: string[]): number[] {
+  if (segmenter === undefined) segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter("zh-Hant", { granularity: "word" }) : null;
+  if (!segmenter) return [];
+  const startOf = new Map<number, number>();
+  let joined = "";
+  texts.forEach((t, i) => {
+    startOf.set(joined.length, i);
+    joined += t;
+  });
+  const out: number[] = [];
+  for (const w of segmenter.segment(joined)) {
+    if (w.segment.length < 2 || !/^[\u3400-\u9fff]+$/.test(w.segment)) continue;
+    for (let k = 1; k < w.segment.length; k++) {
+      const i = startOf.get(w.index + k);
+      if (i !== undefined && i > 0) out.push(i);
+    }
+  }
+  return out;
+}
+
 /**
- * 每個斷點不該斷的程度（扣分）：兩個英文或馬來文單字之間（例如 "where should we" ／ "go for dinner"）、
+ * 每個斷點不該斷的程度（扣分）：中文詞的中間、兩個英文或馬來文單字之間（例如 "where should we" ／ "go for dinner"）、
  * 或專有名詞（人名、站名、節目名）的中間。0 是可以斷。
  */
 export function lockedBoundaries(toks: { text: string; start: number; end: number; speaker?: string }[], protect: string[] = []): number[] {
@@ -506,6 +538,8 @@ export function lockedBoundaries(toks: { text: string; start: number; end: numbe
     const gap = toks[i].start - toks[i - 1].end;
     if (LATIN_END.test(toks[i - 1].text) && LATIN_START.test(toks[i].text) && gap < LATIN_PHRASE_GAP && !speakerChange(i)) lock[i] = 8;
   }
+  // 中文詞的中間（「馬來｜人」「你｜們」「不回｜來」）：用瀏覽器內建的斷詞找；沒有這個功能的環境就不鎖
+  for (const i of insideWords(toks.map((t) => t.text))) if (!speakerChange(i)) lock[i] = Math.max(lock[i], 6);
   const norm = (t: string) => t.replace(/\s+/g, "").toLowerCase();
   const offs: number[] = [];
   let joined = "";

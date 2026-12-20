@@ -3,18 +3,20 @@
 // 這個檔案不碰畫面：各家轉錄、第三家、判斷都由呼叫的人注入（deps），網站（Transcribe.tsx）和命令列用同一個函式。
 // 鎖定原文和翻譯不在這裡：人看過、改完之後才鎖定（lock.ts），鎖定後才翻譯。
 import type { CandidateSource, ClipTranscript, Episode, LineRecord, RunResult, SourceTranscript, StageName } from "./types";
-import { attachClip, attachTranscript, buildLines } from "./align";
-import { type ClipOptions as PickOptions, type ThirdClip, markDivergence, pickThirdClips } from "./diverge";
+import { attachClip, attachHeard, attachTranscript, buildLines } from "./align";
+import { type ClipOptions as PickOptions, type ThirdClip, coverWindows, markDivergence, pickThirdClips } from "./diverge";
 import { computeFlags, isHighRisk } from "./flags";
 import { applyGlossary } from "./glossaryLayer";
 import { DEFAULT_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
 import type { NormalizeOptions } from "./normalize";
+import { collapseRepeats, collapseWords, convertWords, tidyWords } from "./words";
+import type { PipelineListener } from "./listen";
 import { type StageInputs, computeStageHashes, markStage } from "./stages";
 import { buildRunResult } from "./runResult";
 import { type SegmentOptions, applyVariants } from "../presets";
 import { cleanForLang } from "../lang";
 import { type TimeRange, rangesSeconds } from "../ranges";
-import { type ChunkResult, type ProviderDef, type ProviderId, type TranscribeOptions, chunksFor, isMostlyCjk, transcribeChunks } from "../transcribe";
+import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyCjk, transcribeChunks } from "../transcribe";
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
 import { judgeCostFor, sttCost } from "../cost";
 import { TARGET_SAMPLE_RATE } from "../audio";
@@ -41,6 +43,8 @@ export type PipelineThird = {
   model: string;
   label?: string;
   run(clips: Clip[], ctx: ClipContext, hooks: Hooks): Promise<ClipsOutcome>;
+  /** all：整段都聽（當獨立的第三家交叉比對）；沒給就只聽有分歧的片段 */
+  coverage?: "all" | "diverge";
 };
 
 /** Opus 判斷 */
@@ -48,7 +52,7 @@ export type PipelineJudge = {
   model: string;
   run(
     lines: LineRecord[],
-    o: { terms: string[]; scriptSummary?: string; background: string; replacements: [string, string][]; punct: SegmentOptions["punct"]; normalize: NormalizeOptions; signal?: AbortSignal; onProgress?: (done: number, total: number) => void },
+    o: { terms: string[]; scriptSummary?: string; background: string; style?: string[]; listened?: boolean; replacements: [string, string][]; punct: SegmentOptions["punct"]; normalize: NormalizeOptions; signal?: AbortSignal; onProgress?: (done: number, total: number) => void },
   ): Promise<JudgeOutcome>;
 };
 
@@ -58,10 +62,14 @@ export type PipelineDeps = {
   second?: PipelineTranscriber | null;
   /** 第三家；沒有就跳過重聽 */
   third?: PipelineThird | null;
+  /** 重聽：看過各家寫法再聽一次（第四個候選）；沒有就跳過 */
+  listener?: PipelineListener | null;
   /** Opus 判斷；沒有就全部用主稿，要判斷的句子標成要確認 */
   judge?: PipelineJudge | null;
   /** 簡體轉繁體（瀏覽器用 checks.ts 的 loadToTraditional，Node 可以用 normalize.ts 的 simpleToTraditional） */
   toTraditional?: (s: string) => string;
+  /** 轉錄結果專用的簡轉繁（看整句上下文，zhConvert.ts 的 loadTranscriptTraditional）；沒給就用 toTraditional */
+  transcriptTraditional?: (s: string) => string;
   /** 切第三家的片段，預設 thirdListen.ts 的 buildClips（測試可以換掉） */
   cutClips?: (pcm: Float32Array, windows: TimeRange[], sampleRate: number) => Clip[];
 };
@@ -89,6 +97,10 @@ export type PipelineInput = {
   replacements?: [string, string][];
   /** 用字表（什麽=什麼），收尾時套用，馬來文句不套 */
   variants?: [string, string][];
+  /** 給 Opus 的字幕寫法規則（Preset.judgeRules） */
+  style?: string[];
+  /** 收尾時把連講兩三次的詞留一次（Preset.collapseRepeats） */
+  collapseRepeats?: boolean;
   /** 腳本摘要（只放摘要，不放整份腳本） */
   scriptSummary?: string;
   show?: string;
@@ -125,7 +137,12 @@ export type PipelineOptions = {
   onProgress?: (p: PipelineProgress) => void;
   signal?: AbortSignal;
   /** 重用已經轉錄好的結果（例如改了斷句設定重新判斷），就不再呼叫那一家 */
-  reuse?: { main?: ChunkResult | null; second?: ChunkResult | null };
+  reuse?: {
+    main?: ChunkResult | null;
+    second?: ChunkResult | null;
+    /** 上次跑完的句子：斷句完全一樣時，沿用裡面第三家和重聽的候選，只重新判斷 */
+    heard?: LineRecord[] | null;
+  };
   /** 挑第三家片段的參數（diverge.ts 的 pickThirdClips） */
   clipOptions?: PickOptions;
   /** 開始前估算的費用（記進結果檔對照實際用量） */
@@ -164,6 +181,25 @@ function compactTranscript(t: ChunkResult | null, p?: { provider: string; model:
   };
 }
 
+/** 讀回 compactTranscript 存的轉錄結果（結果檔的 settings.transcripts），格式不對回傳 null */
+export function expandTranscript(x: unknown): (ChunkResult & { provider?: string; model?: string }) | null {
+  const t = x as { provider?: unknown; model?: unknown; text?: unknown; words?: unknown; segments?: unknown; events?: unknown } | null;
+  if (!t || typeof t !== "object" || !Array.isArray(t.words)) return null;
+  const rows = (v: unknown) => (Array.isArray(v) ? (v as unknown[][]).filter((r) => Array.isArray(r) && typeof r[0] === "string" && Number.isFinite(r[1]) && Number.isFinite(r[2])) : []);
+  const words = rows(t.words).map((r) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number, ...(typeof r[3] === "string" ? { speaker: r[3] } : {}) }));
+  const segments = rows(t.segments).map((r) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number }));
+  if (!words.length && !segments.length) return null;
+  const events = rows(t.events).map((r) => ({ type: r[0] as string, text: "", start: r[1] as number, end: r[2] as number }) as SoundEvent);
+  return {
+    words,
+    segments,
+    text: typeof t.text === "string" ? t.text : "",
+    ...(events.length ? { events } : {}),
+    ...(typeof t.provider === "string" ? { provider: t.provider } : {}),
+    ...(typeof t.model === "string" ? { model: t.model } : {}),
+  };
+}
+
 function toSource(t: ChunkResult, source: CandidateSource, spec: { provider: string; model: string }): SourceTranscript {
   return {
     source,
@@ -177,8 +213,13 @@ function toSource(t: ChunkResult, source: CandidateSource, spec: { provider: str
 
 /** 轉錄結果的中文轉繁體（逐字、片段、全文） */
 function traditional(t: ChunkResult, conv: (s: string) => string): ChunkResult {
-  return { ...t, words: t.words.map((w) => ({ ...w, text: conv(w.text) })), segments: t.segments.map((s) => ({ ...s, text: conv(s.text) })), text: conv(t.text) };
+  return { ...t, words: convertWords(t.words, conv), segments: t.segments.map((s) => ({ ...s, text: conv(s.text) })), text: conv(t.text) };
 }
+
+/** 拆開黏在一起的字（見 words.ts 的 tidyWords） */
+const tidy = (t: ChunkResult): ChunkResult => ({ ...t, words: tidyWords(t.words) });
+/** 連講兩三次的詞先留一次（CCY），斷句和比對都用收過的；結果檔照樣存原本的 */
+const once = (t: ChunkResult): ChunkResult => ({ ...t, words: collapseWords(t.words) });
 
 /** 節目背景：預設背景加上節目名、這集在講什麼、使用者的額外說明 */
 export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt">): string {
@@ -188,14 +229,15 @@ export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extra
 }
 
 /**
- * 收尾（純程式）：混講時照每句的語言清理標點（馬來文、英文句用半形），再套用字表（馬來文句不套）。
+ * 收尾（純程式）：混講時照每句的語言清理標點（馬來文、英文句用半形），連講的詞留一次（collapse），再套用字表（馬來文句不套）。
  * 人改過的句子不動；只改原文，不改判斷紀錄。
  */
-export function finishLines(lines: LineRecord[], o: { punct: SegmentOptions["punct"]; mixed?: boolean; variants?: [string, string][] }): LineRecord[] {
+export function finishLines(lines: LineRecord[], o: { punct: SegmentOptions["punct"]; mixed?: boolean; collapse?: boolean; variants?: [string, string][] }): LineRecord[] {
   return lines.map((l) => {
     if (l.decision?.by === "human") return l;
     let t = l.source;
     if (o.mixed) t = cleanForLang(t, o.punct, l.lang);
+    if (o.collapse) t = collapseRepeats(t);
     if (o.variants?.length && l.lang !== "ms") t = applyVariants(t, o.variants);
     return t === l.source ? l : { ...l, source: t };
   });
@@ -240,7 +282,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   };
   const replacements = input.replacements ?? [];
   const norm: NormalizeOptions = { toTraditional: deps.toTraditional, replacements };
-  const conv = input.toTraditional && deps.toTraditional ? deps.toTraditional : null;
+  const conv = input.toTraditional ? (deps.transcriptTraditional ?? deps.toTraditional ?? null) : null;
   const limits = () => ({ maxChars: input.limits?.maxChars ?? segment.maxChars, minDuration: input.limits?.minDuration ?? segment.minDuration, msMaxChars: input.limits?.msMaxChars });
   const flagCtx = () => ({ names: input.names ?? [], brands: input.brands ?? [], limits: limits(), normalize: norm });
   const clipCtx: ClipContext = { show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
@@ -256,10 +298,11 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
     second: deps.second ? { provider: deps.second.provider, model: deps.second.model } : null,
     segment,
     replacements,
-    third: deps.third ? { provider: deps.third.provider, model: deps.third.model, clip: opts.clipOptions ?? null, hints } : null,
+    third: deps.third ? { provider: deps.third.provider, model: deps.third.model, clip: opts.clipOptions ?? null, hints, ...(deps.third.coverage === "all" ? { all: true } : {}) } : null,
+    ...(deps.listener ? { listener: { provider: deps.listener.provider, model: deps.listener.model } } : {}),
     terms: input.terms,
     scriptSummary: input.scriptSummary ?? "",
-    judge: deps.judge ? { model: deps.judge.model, background } : null,
+    judge: deps.judge ? { model: deps.judge.model, background, ...(input.style?.length ? { style: input.style } : {}) } : null,
   });
   let hashes: Record<StageName, string> | null = null;
   let episode: Episode = { v: 1, ranges, lines: [], terms: input.terms, ...(input.scriptSummary?.trim() ? { scriptSummary: input.scriptSummary.trim() } : {}) };
@@ -303,8 +346,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const sample = mainRaw0.text || mainRaw0.words.map((w) => w.text).join("");
   if (typeof input.segment === "function") segment = input.segment(sample);
   const toTrad = conv && (isMostlyCjk(sample) || input.mixed);
-  const mainRaw = toTrad ? traditional(mainRaw0, conv) : mainRaw0;
-  const secondRaw = secondRaw0 && toTrad ? traditional(secondRaw0, conv) : secondRaw0;
+  const mainRaw = toTrad ? traditional(tidy(mainRaw0), conv) : tidy(mainRaw0);
+  const secondRaw = secondRaw0 && (toTrad ? traditional(tidy(secondRaw0), conv) : tidy(secondRaw0));
   if (!reuseMain) usage.push({ provider: deps.main.provider, model: deps.main.model, stage: "transcribe-main", seconds: Math.round(seconds * 10) / 10, costUsd: sttEst(deps.main) });
   done("transcribe-main");
   const secondUsed = secondRaw ? (reuseSecond ? (deps.second ?? secondSpec) : secondSpec) : null;
@@ -315,8 +358,10 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
 
   // ---------- 2. 對齊、名詞表、分歧、旗標 ----------
   progress("align", "按時間對齊各家、找分歧…", 0);
-  let lines = buildLines(toSource(mainRaw, "main", deps.main), { segment, protect: input.terms });
-  if (secondRaw && secondUsed) lines = attachTranscript(lines, toSource(secondRaw, "second", secondUsed), norm);
+  const mainCut = input.collapseRepeats ? once(mainRaw) : mainRaw;
+  const secondCut = secondRaw && input.collapseRepeats ? once(secondRaw) : secondRaw;
+  let lines = buildLines(toSource(mainCut, "main", deps.main), { segment, protect: input.terms });
+  if (secondCut && secondUsed) lines = attachTranscript(lines, toSource(secondCut, "second", secondUsed), norm, toSource(mainCut, "main", deps.main));
   done("align");
   lines = applyGlossary(lines, replacements, { toTraditional: deps.toTraditional });
   done("glossary");
@@ -324,12 +369,27 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   lines = computeFlags(lines, flagCtx());
   progress("align", "按時間對齊各家、找分歧…", 1);
 
+  // 沿用上次第三家和重聽的候選（每句主稿的字要一樣才行；時間存檔時取過整數，邊界差一點沒關係）
+  const heard = opts.reuse?.heard ?? null;
+  const mainText = (l: LineRecord) => l.candidates.find((c) => c.source === "main")?.text ?? "";
+  const sameCut = !!heard && heard.length === lines.length && heard.every((h, i) => h.id === lines[i].id && (Math.abs(h.start - lines[i].start) < 0.01 || mainText(h) === mainText(lines[i])));
+  if (heard && !sameCut) warnings.push("斷句和上次不一樣，沒辦法沿用第三家和重聽的結果，重新聽一次。");
+  let listened = false;
+  if (heard && sameCut) {
+    lines = lines.map((l, i) => ({ ...l, candidates: [...l.candidates, ...heard[i].candidates.filter((c) => c.source === "third" || c.source === "fourth").map(({ hintOnly: _h, norm: _n, ...c }) => c)] }));
+    listened = lines.some((l) => l.candidates.some((c) => c.source === "fourth"));
+    lines = markHintOnly(lines, hints, norm);
+    lines = computeFlags(lines, flagCtx());
+  }
+
   // ---------- 3. 第三家 ----------
   const thirdClips: { start: number; end: number; targetIds: string[]; text?: string; error?: string }[] = [];
-  if (deps.third) {
+  const hadThird = sameCut && lines.some((l) => l.candidates.some((c) => c.source === "third"));
+  if (deps.third && !hadThird) {
     check();
     const single = !secondRaw;
-    const clips: ThirdClip[] = pickThirdClips(lines, {
+    const all = deps.third.coverage === "all";
+    const clips: ThirdClip[] = all ? coverWindows(lines) : pickThirdClips(lines, {
       duration: input.pcm.length / rate,
       // 有對照：分歧之外，也重聽有人名旗標的句子（各家寫的名字不一樣）；只有一家：重聽人名、數字、品牌、笑點
       extra: single ? isHighRisk : (l) => l.flags.includes("name"),
@@ -341,14 +401,15 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
       if (!fits(est)) stop("relisten", `第三家重聽 ${clips.length} 段`, est);
       else {
         const label = deps.third.label ?? deps.third.provider;
-        progress("relisten", `${label} 重聽 ${clips.length} 段${single ? "要看的" : "有分歧的"}片段…`, 0);
-        const cut = deps.cutClips ?? ((pcm: Float32Array, w: TimeRange[], sr: number) => buildClips(pcm, w, { padSec: 0.25, minSec: 5, maxSec: 12, sampleRate: sr }));
+        const what = all ? `${label} 整段再聽一次（${clips.length} 段）…` : `${label} 重聽 ${clips.length} 段${single ? "要看的" : "有分歧的"}片段…`;
+        progress("relisten", what, 0);
+        const cut = deps.cutClips ?? ((pcm: Float32Array, w: TimeRange[], sr: number) => buildClips(pcm, w, all ? { padSec: 0.25, minSec: 2, maxSec: 60, sampleRate: sr } : { padSec: 0.25, minSec: 5, maxSec: 12, sampleRate: sr }));
         // 一個時間窗可能被切成幾段（太長時）；記下每段屬於哪個窗
         const pieces: { clip: Clip; from: number }[] = clips.flatMap((c, k) => cut(input.pcm, [{ start: c.start, end: c.end }], rate).map((clip) => ({ clip, from: k })));
         const out = await deps.third.run(
           pieces.map((p) => p.clip),
           clipCtx,
-          { signal, onProgress: (f) => progress("relisten", `${label} 重聽 ${clips.length} 段${single ? "要看的" : "有分歧的"}片段…`, f) },
+          { signal, onProgress: (f) => progress("relisten", what, f) },
         );
         check();
         const byClip = new Map<number, string[]>();
@@ -356,8 +417,9 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
           const k = pieces[r.index]?.from;
           if (k === undefined) continue;
           const piece = pieces[r.index].clip;
-          const ct: ClipTranscript = { start: piece.start, end: piece.end, text: r.text, hints };
-          lines = attachClip(lines, { source: "third", provider: deps.third.provider, model: deps.third.model }, ct, norm);
+          const heardText = toTrad ? conv!(r.text) : r.text;
+          const ct: ClipTranscript = { start: piece.start, end: piece.end, text: input.collapseRepeats ? collapseRepeats(heardText) : heardText, hints };
+          lines = attachClip(lines, { source: "third", provider: deps.third.provider, model: deps.third.model }, ct, norm, all ? clips[k].targetIds : undefined);
           byClip.set(k, [...(byClip.get(k) ?? []), r.text]);
         }
         const failedBy = new Map<number, string>();
@@ -378,11 +440,42 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
     }
   }
 
+  // ---------- 重聽：看過各家寫法再聽一次 ----------
+  if (deps.listener && !stopped && !listened) {
+    check();
+    const listener = deps.listener;
+    const ids = lines.filter((l) => needsJudge(l, { normalize: norm })).map((l) => l.id);
+    const est = listener.estimate(lines, ids);
+    if (ids.length && !fits(est)) stop("relisten", `重聽 ${ids.length} 句`, est);
+    else if (ids.length) {
+      const label = `${listener.label ?? listener.provider} 聽著聲音比對 ${ids.length} 句有疑問的句子…`;
+      progress("relisten", label, 0);
+      try {
+        const out = await listener.listen(
+          { pcm: input.pcm, sampleRate: rate, lines, ids, names: input.names ?? [], terms: input.terms, show: input.show, topic: input.topic, summary: input.scriptSummary },
+          { signal, onProgress: (f) => progress("relisten", label, f) },
+        );
+        check();
+        lines = attachHeard(lines, { source: "fourth", provider: listener.provider, model: listener.model }, toTrad ? out.results.map((r) => (r.lang === "zh" ? { ...r, text: conv!(r.text) } : r)) : out.results);
+        listened = out.results.length > 0;
+        const failed = out.failures.reduce((n, f) => n + f.ids.length, 0);
+        if (failed) warnings.push(`有 ${failed} 句沒有重聽，那幾句由其他家和 Claude 決定：${out.failures[0].message}`);
+        lines = markHintOnly(lines, hints, norm);
+        lines = computeFlags(lines, flagCtx());
+        usage.push({ provider: listener.provider, model: listener.model, stage: "relisten", seconds: Math.round(out.seconds * 10) / 10, inputTokens: out.inputTokens, outputTokens: out.outputTokens, costUsd: out.costUsd });
+        done("relisten");
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError" || signal?.aborted) throw e;
+        warnings.push(`重聽沒有完成，由其他家和 Claude 決定：${String((e as Error)?.message ?? e).slice(0, 200)}`);
+      }
+    }
+  }
+
   // ---------- 4. Opus 判斷 ----------
   if (deps.judge && !stopped) {
     check();
     const asked = lines.filter((l) => needsJudge(l, { normalize: norm })).length;
-    const perLine = 1 + (secondRaw ? 1 : 0) + (thirdClips.length ? 0.4 : 0);
+    const perLine = 1 + (secondRaw ? 1 : 0) + (thirdClips.length ? (deps.third?.coverage === "all" ? 1 : 0.4) : 0) + (listened ? 1 : 0);
     const est = judgeCostFor(asked, perLine, deps.judge.model);
     if (!fits(est)) stop("judge", `Claude Opus 判斷 ${asked} 句`, est);
     else {
@@ -392,6 +485,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
           terms: input.terms,
           scriptSummary: input.scriptSummary,
           background,
+          ...(input.style?.length ? { style: input.style } : {}),
+          ...(listened ? { listened: true } : {}),
           replacements,
           punct: segment.punct,
           normalize: norm,
@@ -411,7 +506,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   if (!lines.every((l) => l.decision)) lines = decideWithoutJudge(lines, norm);
 
   // ---------- 5. 收尾 ----------
-  lines = finishLines(lines, { punct: segment.punct, mixed: input.mixed, variants: input.variants });
+  lines = finishLines(lines, { punct: segment.punct, mixed: input.mixed, collapse: input.collapseRepeats, variants: input.variants });
   return finish(mainRaw, secondRaw, lines, thirdClips, secondUsed);
 
   function finish(m: ChunkResult | null, s: ChunkResult | null, ls: LineRecord[], clips: typeof thirdClips = [], secondUsed: PipelineTranscriber | null = null): PipelineRun {
@@ -430,6 +525,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
           main: { provider: deps.main.provider, model: deps.main.model },
           second: secondUsed ? { provider: secondUsed.provider, model: secondUsed.model } : null,
           third: deps.third ? { provider: deps.third.provider, model: deps.third.model } : null,
+          ...(deps.listener ? { listener: { provider: deps.listener.provider, model: deps.listener.model } } : {}),
           judge: deps.judge ? { model: deps.judge.model } : null,
         },
         segment,
@@ -470,12 +566,13 @@ export function providerTranscriber(def: ProviderDef, o: TranscribeOptions, x: {
 }
 
 /** OpenAI GPT Transcribe 當第三家 */
-export function gptThird(apiKey: string, x: { model?: string; fetchImpl?: typeof fetch; concurrency?: number; sleep?: (ms: number) => Promise<void> } = {}): PipelineThird {
+export function gptThird(apiKey: string, x: { model?: string; coverage?: "all" | "diverge"; fetchImpl?: typeof fetch; concurrency?: number; sleep?: (ms: number) => Promise<void> } = {}): PipelineThird {
   const model = x.model ?? GPT_TRANSCRIBE_MODEL;
   return {
     provider: "openai",
     model,
     label: "GPT Transcribe",
+    ...(x.coverage ? { coverage: x.coverage } : {}),
     run: (clips, ctx, hooks) => transcribeClips(apiKey, clips, { ...ctx, model }, { signal: hooks.signal, fetchImpl: x.fetchImpl, concurrency: x.concurrency, ...(x.sleep ? { sleep: x.sleep } : {}), onProgress: (d, t) => hooks.onProgress?.(t ? d / t : 1) }),
   };
 }

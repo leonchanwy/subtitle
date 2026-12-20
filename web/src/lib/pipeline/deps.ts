@@ -2,11 +2,13 @@
 // 命令列版（src/cli/runCli.ts）用這個檔案；流程本身一律走網站的 runPipeline（run.ts），這裡只負責「接線」：
 // 用 run.ts 的 providerTranscriber、gptThird、claudeJudge 包好各家，缺 key 時照網站的規則退回並寫一行說明。
 // 這個檔案不碰瀏覽器也不碰 Node 專屬的東西，網站和命令列都能載入。key 只交給各家服務，不會寫進結果檔。
-import { THIRD_SHARE, judgeCost, judgeCostFor, sttCost } from "../cost";
+import { THIRD_SHARE, judgeCost, judgeCostFor, listenCost, sttCost } from "../cost";
 import { setClientOverridesForTests } from "../llm";
 import { type TimeRange, rangesSeconds } from "../ranges";
 import { type ProviderId, getProvider } from "../transcribe";
+import type { RelistenProvider } from "../relisten";
 import { JUDGE_MODEL } from "./judge";
+import { type PipelineListener, audioListener, listenerFor } from "./listen";
 import { type PipelineDeps, type PipelineJudge, type PipelineThird, type PipelineTranscriber, claudeJudge, gptThird, providerTranscriber } from "./run";
 import type { StageName } from "./types";
 
@@ -23,6 +25,15 @@ export type DepsChoice = {
   noSecond?: boolean;
   noThird?: boolean;
   noJudge?: boolean;
+  /** 第三家只聽有分歧的片段；沒開就整段都聽（當獨立的一家交叉比對，準很多，一小時多不到 US$0.3） */
+  thirdDiverge?: boolean;
+  /** 關掉重聽（看過各家寫法再聽一次） */
+  noListen?: boolean;
+  /** 重聽用哪一家；沒給就照有哪把 key，OpenAI（GPT-6.3 Astra）優先 */
+  listener?: RelistenProvider;
+  /** 重聽、Opus 判斷的思考程度 */
+  listenThinking?: "low" | "medium" | "high";
+  judgeEffort?: "low" | "medium" | "high";
   /** 轉錄語言：zh+ms 是華馬混講（預設），其他照 transcribe.ts 的 LANGUAGES */
   language?: string;
   /** 送給轉錄服務的專有名詞（只有收名詞清單的服務會送） */
@@ -40,6 +51,7 @@ export type RunDeps = PipelineDeps & {
   main: PipelineTranscriber;
   second: PipelineTranscriber | null;
   third: PipelineThird | null;
+  listener: PipelineListener | null;
   judge: PipelineJudge | null;
   notes: string[];
 };
@@ -73,7 +85,7 @@ function transcriber(id: MainChoice, apiKey: string, c: DepsChoice): PipelineTra
  * 照有哪些 key 組出各家服務，缺 key 時照網站（Transcribe.tsx）的規則退回並寫一行說明：
  * - 主稿的 key 沒有：不能跑（丟 MissingKeyError，說明要設哪一個）；
  * - 對照的 key 沒有：換另一家有 key 的；都沒有就只用主稿；
- * - 沒有 OpenAI key：不請第三家重聽（有對照時重聽分歧片段，只有一家時重聽人名、數字這些要看的片段）；
+ * - 沒有 OpenAI key：沒有第三家；重聽改用 Gemini，也沒有 Gemini 的 key 就不重聽；
  * - 沒有 Claude key：不判斷。runPipeline 沒有 judge 時用主稿定案，要判斷的句子標成要確認（decideWithoutJudge）。
  */
 export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
@@ -92,20 +104,38 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
 
   let third: PipelineThird | null = null;
   if (!c.noThird) {
-    if (keys.openai) third = gptThird(keys.openai, { fetchImpl: c.fetch, sleep: c.sleep });
+    if (keys.openai) third = gptThird(keys.openai, { fetchImpl: c.fetch, sleep: c.sleep, coverage: c.thirdDiverge ? "diverge" : "all" });
     else
       notes.push(
         second
-          ? "還沒有 OpenAI 的 key，這次用兩家加 Claude Opus，不請 GPT Transcribe 重聽分歧片段。"
-          : "還沒有 OpenAI 的 key，這次不請 GPT Transcribe 重聽人名、數字這些要看的片段。",
+          ? "還沒有 OpenAI 的 key，這次用兩家加 Claude Opus，不請 GPT Transcribe 當第三家。"
+          : "還沒有 OpenAI 的 key，這次不請 GPT Transcribe 當第三家。",
       );
+  }
+
+  let listener: PipelineListener | null = null;
+  const listenBy = listenerFor(keys, c.listener);
+  if (!c.noListen && listenBy) {
+    const inner = audioListener(listenBy, keys[listenBy === "openai" ? "openai" : "google"]!, { thinkingLevel: c.listenThinking, sleep: c.sleep });
+    listener = {
+      ...inner,
+      listen: async (q, hooks) => {
+        // relisten.ts 用 llm.ts 的 fetch 設定；給了自己的 fetch（測試）時暫時換掉，跑完換回來
+        if (c.fetch) setClientOverridesForTests({ fetch: c.fetch });
+        try {
+          return await inner.listen(q, hooks);
+        } finally {
+          if (c.fetch) setClientOverridesForTests({});
+        }
+      },
+    };
   }
 
   let judge: PipelineJudge | null = null;
   if (!c.noJudge) {
     const k = keys.anthropic;
     if (k) {
-      const inner = claudeJudge(k);
+      const inner = claudeJudge(k, { effort: c.judgeEffort });
       judge = {
         model: inner.model,
         run: async (lines, o) => {
@@ -121,7 +151,7 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
     } else notes.push("還沒有 Claude 的 key，這次不判斷：用主稿定案，各家不一致的句子標成要確認。");
   }
 
-  return { main: transcriber(mainId, mainKey, c), second, third, judge, notes };
+  return { main: transcriber(mainId, mainKey, c), second, third, listener, judge, notes };
 }
 
 // ---------- 費用估算 ----------
@@ -138,24 +168,26 @@ export type RunEstimate = {
 /**
  * 跑之前的總預估，用的是網站畫面估算（cost.ts 的 estimate）同一組函式：
  * 主稿、對照照送出的分鐘數算（有送專有名詞的 ElevenLabs 加價，和 runPipeline 記用量的算法一樣）；
- * 第三家照 THIRD_SHARE 的比例；Opus 只判斷有疑問的句子（judgeCost）。
+ * 第三家整段聽就照全部時間，只聽分歧片段照 THIRD_SHARE 的比例；重聽和 Opus 只處理有疑問的句子（listenCost、judgeCost）。
  */
 export function estimateRun(
-  input: { duration: number; ranges: TimeRange[] | null },
-  deps: Pick<RunDeps, "main" | "second" | "third" | "judge">,
+  input: { duration: number; ranges: TimeRange[] | null; /** 重用已經有的結果：那一步不算錢；third 是第三家，heard 是重聽 */ reuse?: { main?: boolean; second?: boolean; third?: boolean; heard?: boolean } },
+  deps: Pick<RunDeps, "main" | "second" | "third" | "judge"> & { listener?: PipelineListener | null },
 ): RunEstimate {
   const seconds = input.ranges?.length ? Math.min(input.duration, rangesSeconds(input.ranges)) : input.duration;
   const minutes = seconds / 60;
   const stt = (t: PipelineTranscriber) => sttCost(t.provider as ProviderId, t.model, minutes, { terms: t.sendsTerms });
-  const parts: RunEstimate["parts"] = [{ stage: "transcribe-main", label: `主稿 ${t(deps.main)}`, usd: stt(deps.main) }];
-  if (deps.second) parts.push({ stage: "transcribe-second", label: `對照 ${t(deps.second)}`, usd: stt(deps.second) });
+  const parts: RunEstimate["parts"] = [{ stage: "transcribe-main", label: `主稿 ${t(deps.main)}`, usd: input.reuse?.main ? 0 : stt(deps.main) }];
+  if (deps.second) parts.push({ stage: "transcribe-second", label: `對照 ${t(deps.second)}`, usd: input.reuse?.second ? 0 : stt(deps.second) });
+  const all = deps.third?.coverage === "all";
   if (deps.third)
     parts.push({
       stage: "relisten",
-      label: `第三家 ${t(deps.third)}（假設重聽 ${Math.round(THIRD_SHARE * 100)}% 的時間）`,
-      usd: sttCost(deps.third.provider as ProviderId, deps.third.model, minutes * THIRD_SHARE),
+      label: `第三家 ${t(deps.third)}${all ? "" : `（假設重聽 ${Math.round(THIRD_SHARE * 100)}% 的時間）`}`,
+      usd: input.reuse?.third ? 0 : sttCost(deps.third.provider as ProviderId, deps.third.model, minutes * (all ? 1 : THIRD_SHARE)),
     });
-  if (deps.judge) parts.push({ stage: "judge", label: `判斷 ${deps.judge.model}`, usd: judgeCost(minutes, { second: !!deps.second, third: !!deps.third }) });
+  if (deps.listener) parts.push({ stage: "relisten", label: `重聽 ${t(deps.listener)}`, usd: input.reuse?.heard ? 0 : listenCost(minutes, deps.listener.model) });
+  if (deps.judge) parts.push({ stage: "judge", label: `判斷 ${deps.judge.model}`, usd: judgeCost(minutes, { second: !!deps.second, third: !!deps.third, thirdAll: all, listener: !!deps.listener }) });
   return { minutes, parts, total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), unknown: parts.filter((p) => p.usd == null).map((p) => p.label) };
 
   function t(x: { provider: string; model: string; label?: string }) {

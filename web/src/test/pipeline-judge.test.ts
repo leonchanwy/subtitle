@@ -113,14 +113,15 @@ describe("讀回覆和套用", () => {
     expect(novelTokens("Dayana 來了", ["Diana 來了"])).toEqual(["dayana"]);
   });
 
-  it("用了只出現在提示裡的詞：不直接採用，寫在 proposed", () => {
+  it("用了只出現在提示裡的詞：照樣套用，但信心標低、要人聽", () => {
     let lines = [line(1, "Diana 你好", "Dina 你好", "Dayana 你好")];
     lines = markHintOnly(lines, ["Dayana", "夜市"]);
     expect(lines[0].flags).toContain("hint-only");
     expect(lines[0].candidates[2].hintOnly).toEqual(["dayana"]);
     const [l] = applyJudgement(lines, [{ id: "l0001", pick: "C", text: "", lang: "zh", confidence: "high", reason: "C 對" }], ["l0001"]);
-    expect(l.source).toBe("Diana 你好");
-    expect(l.decision?.proposed).toBe("Dayana 你好");
+    expect(l.source).toBe("Dayana 你好");
+    expect(l.decision).toMatchObject({ by: "opus", picked: "third", confidence: "low" });
+    expect(l.decision?.reason).toContain("請聽一下");
     expect(l.status).toBe("needs_review");
   });
 

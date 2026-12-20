@@ -216,7 +216,7 @@ describe("命令列跑一次", () => {
     expect(ff.calls.some((c) => c.url.includes("anthropic"))).toBe(false);
     const run = JSON.parse(t.written["r.json"]);
     expect(validateRunResult(run).ok).toBe(true);
-    expect(run.settings.stopped.stage).toBe("judge");
+    expect(run.settings.stopped.stage).toBe("relisten");
     expect(run.episode.lines.length).toBeGreaterThan(0);
     expect(t.all()).toContain("中途停了");
     for (const k of Object.values(KEYS)) expect(t.written["r.json"]).not.toContain(k);
@@ -341,6 +341,39 @@ describe("命令列跑一次", () => {
       expect(t.all()).toContain("不用 AI 整理腳本");
       expect(ff.calls.every((c) => c.url.includes("elevenlabs"))).toBe(true);
       expect(JSON.parse(t.written["r.json"]).settings.notes).toEqual(expect.arrayContaining([expect.stringContaining("不用 AI 整理腳本")]));
+    });
+  });
+
+  describe("全中文版和沿用結果檔", () => {
+    const services = () => fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼", judge: () => ({ pick: "A" }), listen: () => ({ text: "你要吃什麼" }) });
+    const run1 = async () => {
+      const t = fakeIo({ env: KEYS, fetch: services().fetch });
+      expect(await main(["片.mp4", "--names", "阿明", "--out", "r.json"], t.io)).toBe(0);
+      return t.written["r.json"];
+    };
+
+    it("--reuse：不再呼叫主稿和對照；加 --rejudge 連第三家和重聽都沿用，只判斷", async () => {
+      const saved = await run1();
+      const hosts = (ff: ReturnType<typeof services>) => new Set(ff.calls.map((c) => new URL(c.url).host));
+      const a = services();
+      expect(await main(["片.mp4", "--names", "阿明", "--reuse", "r.json", "--out", "a.json"], fakeIo({ env: KEYS, fetch: a.fetch, files: { "r.json": saved } }).io)).toBe(0);
+      expect(hosts(a)).toEqual(new Set(["api.openai.com", "api.anthropic.com"]));
+      const b = services();
+      const t = fakeIo({ env: KEYS, fetch: b.fetch, files: { "r.json": saved } });
+      expect(await main(["片.mp4", "--names", "阿明", "--reuse", "r.json", "--rejudge", "--out", "b.json"], t.io)).toBe(0);
+      expect(hosts(b)).toEqual(new Set(["api.anthropic.com"]));
+      const lines = JSON.parse(t.written["b.json"]).episode.lines as { candidates: { source: string }[] }[];
+      expect(lines.some((l) => l.candidates.some((c) => c.source === "fourth"))).toBe(true);
+    });
+
+    it("--translate 的費用算進預估；--keep 要和 --reuse、--translate 一起用", async () => {
+      const t = fakeIo({ env: KEYS });
+      expect(await main(["片.mp4", "--translate", "zh", "--dry-run"], t.io)).toBe(0);
+      expect(t.all()).toContain("全中文版 claude-opus-5-5");
+      expect(parseArgs(["片.mp4", "--keep", "--translate", "zh"])).toMatchObject({ ok: false });
+      expect(parseArgs(["片.mp4", "--translate", "en"])).toMatchObject({ ok: false });
+      expect(parseArgs(["片.mp4", "--listener", "x"])).toMatchObject({ ok: false });
+      expect(parseArgs(["片.mp4", "--reuse", "r.json", "--keep", "--translate", "zh", "--third-diverge", "--no-listen"]).ok).toBe(true);
     });
   });
 

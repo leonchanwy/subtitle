@@ -160,7 +160,7 @@ describe("短影片的兩個風格", () => {
     const pause = Array.from(container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("依停頓"))!;
     await act(async () => pause.click());
     await clickText("開始轉字幕");
-    await wait(() => container.textContent!.includes("在影片上校對"), 15000);
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
 
     // 短影片多一個「字卡」步驟
     expect(Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent)).toEqual(["上傳", "風格", "轉錄", "校對", "字卡", "下載"]);

@@ -2,7 +2,11 @@
 
 只把有疑問的字幕句子那一小段聲音（前後各多留幾秒上下文）切出來，送給能直接聽音訊的模型重新逐字聽寫，回傳每句的新建議。結果不直接改字幕，而是標成「要確認」，交給 Opus 或使用者定案。
 
-程式在 `web/src/lib/relisten.ts`，測試在 `web/src/test/relisten.test.ts`。目前還沒有接到畫面上。
+程式在 `web/src/lib/relisten.ts`，測試在 `web/src/test/relisten.test.ts`。
+
+2026-12-21 起接進新流程（`web/src/lib/pipeline/listen.ts`）：各家不一致、或有人名數字的句子合成一段一段，請模型看著各家寫法再聽一次，結果當候選 D 交給 Opus 定案，不直接改字幕。預設用 OpenAI GPT-6.3 Astra（Responses API 的 `input_audio`，請求帶 `store: false`），沒有 OpenAI key 時用 Gemini 3.8 Flash。下面是 2026-12-20 先做 Gemini 版時的研究，仍然適用。
+
+OpenAI 的官方文件：聲音輸入 https://developers.openai.com/api/docs/guides/audio-understanding ，價格 https://developers.openai.com/api/docs/pricing 。
 
 ## 研究結論（2026-12-20 查官方文件）
 
@@ -127,5 +131,6 @@ const next = applyRelisten(cues, out.results, { punct, alts });
 
 ## 還沒驗證的部分
 
-- 沒有用真的 Gemini key 打過，請求格式（特別是 `responseFormat`）是照官方文件寫的。`llm.ts` 的 `geminiText` 用的是舊寫法 `responseMimeType`；如果新寫法被拒絕，改成 `responseMimeType: "application/json"` 加 `responseJsonSchema` 試試。即使結構化輸出沒生效，解析也能讀一般 JSON 回覆。
+- GPT-6.3 Astra 用命令列版實際跑過；從瀏覽器直接呼叫還沒有用真的 key 試過。
+- Gemini 版只用免費額度試過幾次就碰到每天 20 次的上限，沒有跑完一輪比較。`llm.ts` 的 `geminiText` 用的是舊寫法 `responseMimeType`；如果新寫法被拒絕，改成 `responseMimeType: "application/json"` 加 `responseJsonSchema` 試試。即使結構化輸出沒生效，解析也能讀一般 JSON 回覆。
 - 聽寫品質（馬來文、人名、笑點）要用真的片段測過才知道。

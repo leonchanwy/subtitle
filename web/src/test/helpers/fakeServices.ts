@@ -27,6 +27,8 @@ export type FakeOptions = {
   judge?: (id: string) => { pick: "A" | "B" | "C" | null; text?: string; confidence?: "high" | "medium" | "low" };
   /** AI 整理腳本（Claude Haiku）回什麼；沒給就回空的名詞和摘要 */
   scriptAi?: () => { terms: { text: string; group: string; sure: boolean; note: string }[]; summary: string };
+  /** 重聽（OpenAI 的 /v1/responses）：第幾句（從 1 開始）聽到什麼；沒給或回 null 就當聽不清楚 */
+  listen?: (n: number) => { text: string; lang?: "zh" | "ms" | "en" } | null;
   /** 讓某個服務回錯誤 */
   fail?: Partial<Record<"elevenlabs" | "gemini" | "openai" | "anthropic", { status: number; body: string }>>;
   /** ElevenLabs 回傳的時間要不要加上片段起點（真的服務回的是片段內的時間）；預設 true */
@@ -74,6 +76,7 @@ export function fakeFetch(o: FakeOptions, offsets: { elevenlabs?: number; gemini
       const words = spread(o.second ?? []).map((w) => ({ type: "word_info", text: w.text, start_offset: `${(w.start - off).toFixed(3)}s`, end_offset: `${(w.end - off).toFixed(3)}s` }));
       return json({ outputs: [{ type: "transcription", words }] });
     }
+    if (which === "openai" && url.endsWith("/v1/responses")) return json(listenReply(body, o.listen));
     if (which === "openai") {
       return json({ text: o.third ? o.third(0, 0) : "", usage: { type: "duration", seconds: 6 } });
     }
@@ -94,6 +97,19 @@ export function fakeFetch(o: FakeOptions, offsets: { elevenlabs?: number; gemini
     return new Response("not found", { status: 404 });
   };
   return { fetch: f as typeof fetch, calls };
+}
+
+/** 照題目裡「要重新聽寫的句子」的編號回答（Responses API 的格式） */
+export function listenReply(body: unknown, hear?: FakeOptions["listen"]) {
+  const b = body as { input: { content: { type: string; text?: string }[] }[] };
+  const user = b.input[0].content.find((c) => c.type === "input_text")!.text!;
+  const asked = user.slice(user.indexOf("要重新聽寫的句子："));
+  const ids = [...asked.matchAll(/^\[(\d+)\] 約在/gm)].map((m) => Number(m[1]));
+  const lines = ids.map((id) => {
+    const h = hear?.(id) ?? null;
+    return { id, heard: h?.text ?? "", lang: h?.lang ?? "zh", confident: !!h, unclear: !h };
+  });
+  return { output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ lines }) }] }], usage: { input_tokens: 500, output_tokens: 100 } };
 }
 
 export const noSleep = async () => {};
