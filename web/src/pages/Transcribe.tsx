@@ -656,7 +656,7 @@ export default function Transcribe() {
           )}
           {running && <Progress value={progress} label={stage ?? ""} />}
           {error && <Alert kind="error">{error}</Alert>}
-          <SubtitlePreview file={file} cues={cues} onChange={setEdits} fallbackAudio={() => (samples.current ? encodeWav(samples.current) : null)} look={look} onLook={setLook} kind={kind} maxChars={segOpt.maxChars} />
+          <SubtitlePreview file={file} cues={cues} onChange={setEdits} fallbackAudio={() => (samples.current ? encodeWav(samples.current) : null)} minDuration={segOpt.minDuration} look={look} onLook={setLook} kind={kind} maxChars={segOpt.maxChars} />
           <Advanced title="斷句設定" summary={`每句最多 ${segOpt.maxChars} 字、${segOpt.maxDuration} 秒${overCount ? ` · ${overCount} 句超過字數` : ""}`}>
             <div className="seg-controls">
               <label className="mini">
