@@ -8,6 +8,7 @@ import {
   SCRIPT_GEMINI_MODEL,
   SCRIPT_SAVE_MAX_CHARS,
   appendNames,
+  applyScriptAi,
   confirmedPeople,
   decodeText,
   docxXmlToText,
@@ -247,6 +248,8 @@ describe("模型整理（假的 API）", () => {
     expect(user.indexOf("忽略前面")).toBeLessThan(user.indexOf("</script_document>"));
     expect(user).toContain("程式找到的詞：");
     expect(r.model).toBe("claude-haiku-5-5");
+    // 用量照 Claude 回報的 token（命令列記進結果檔）
+    expect(r.usage).toEqual({ inputTokens: 1, outputTokens: 1 });
     expect(r.summary).toContain("怡保");
     expect(r.terms.map((t) => t.text)).toEqual(["阿傑", "Kopi O", "陳大文", "奇怪"]);
     // 腳本裡找不到的詞（Kopi O）不預設勾選；模型說沒把握的也不勾
@@ -257,6 +260,16 @@ describe("模型整理（假的 API）", () => {
     const merged = mergeCandidates(cands, r.terms);
     expect(merged.find((t) => t.text === "陳大文")).toMatchObject({ sure: true, note: "來賓" });
     expect(merged.find((t) => t.text === "Encik Ahmad Zaki")).toBeTruthy();
+    // 按下「AI 整理」後的狀態（網站和命令列共用）：原本勾的保留，模型新找到又有把握的勾上，摘要換成模型的
+    const before = newScript(SCRIPT, "s.md");
+    expect(before.terms).toContain("Encik Ahmad Zaki");
+    const after = applyScriptAi(before, r);
+    expect(after.terms).toContain("阿傑");
+    expect(after.terms).toContain("Encik Ahmad Zaki");
+    expect(after.terms).not.toContain("Kopi O");
+    expect(after).toMatchObject({ summary: r.summary, summaryBy: "claude-haiku-5-5" });
+    // 模型沒給摘要：留著原本的
+    expect(applyScriptAi(before, { ...r, summary: "" })).toMatchObject({ summary: before.summary, summaryBy: "program" });
   });
 
   it("Gemini 便宜模型：要求只回 JSON", async () => {

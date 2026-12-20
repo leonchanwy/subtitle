@@ -12,8 +12,8 @@ import {
   SCRIPT_MODEL_MAX_CHARS,
   type ScriptState,
   appendNames,
+  applyScriptAi,
   confirmedPeople,
-  mergeCandidates,
   newScript,
   organizeScript,
   readScriptFile,
@@ -90,12 +90,8 @@ export default function ScriptPanel({
     setBusy(true);
     setError(null);
     try {
-      const r = await organizeScript(script.text, script.candidates, ai);
-      const candidates = mergeCandidates(script.candidates, r.terms);
-      // 原本勾的保留，模型新找到又有把握的也勾上
-      const keep = new Set(script.terms.map((t) => t.toLowerCase()));
-      const terms = candidates.filter((c) => keep.has(c.text.toLowerCase()) || (c.source === "model" && c.sure)).map((c) => c.text);
-      onScript({ ...script, candidates, terms, summary: r.summary || script.summary, summaryBy: r.summary ? r.model : script.summaryBy });
+      // 原本勾的保留，模型新找到又有把握的也勾上（和命令列的 --organize-script 同一個函式）
+      onScript(applyScriptAi(script, await organizeScript(script.text, script.candidates, ai)));
     } catch (e) {
       setError(friendlyError(e));
     } finally {

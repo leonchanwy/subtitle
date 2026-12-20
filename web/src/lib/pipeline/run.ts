@@ -130,6 +130,8 @@ export type PipelineOptions = {
   clipOptions?: PickOptions;
   /** 開始前估算的費用（記進結果檔對照實際用量） */
   estimate?: unknown;
+  /** 開始前已經花的（例如命令列先用 AI 整理腳本）：記進用量清單，也算進預算和 costUsd */
+  priorUsage?: RunResult["usage"];
 };
 
 export type PipelineRun = {
@@ -224,7 +226,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const seconds = ranges ? rangesSeconds(ranges) : input.pcm.length / rate;
   const minutes = seconds / 60;
   const warnings: string[] = [];
-  const usage: RunResult["usage"] = [];
+  const usage: RunResult["usage"] = [...(opts.priorUsage ?? [])];
   let stopped: PipelineRun["stopped"];
   const signal = opts.signal;
   const check = () => {

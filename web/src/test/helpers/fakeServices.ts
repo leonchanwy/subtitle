@@ -25,6 +25,8 @@ export type FakeOptions = {
   third?: (start: number, end: number) => string;
   /** 判斷：每句回哪一家（A／B／C）或 null 加自己寫的字 */
   judge?: (id: string) => { pick: "A" | "B" | "C" | null; text?: string; confidence?: "high" | "medium" | "low" };
+  /** AI 整理腳本（Claude Haiku）回什麼；沒給就回空的名詞和摘要 */
+  scriptAi?: () => { terms: { text: string; group: string; sure: boolean; note: string }[]; summary: string };
   /** 讓某個服務回錯誤 */
   fail?: Partial<Record<"elevenlabs" | "gemini" | "openai" | "anthropic", { status: number; body: string }>>;
   /** ElevenLabs 回傳的時間要不要加上片段起點（真的服務回的是片段內的時間）；預設 true */
@@ -74,6 +76,11 @@ export function fakeFetch(o: FakeOptions, offsets: { elevenlabs?: number; gemini
     }
     if (which === "openai") {
       return json({ text: o.third ? o.third(0, 0) : "", usage: { type: "duration", seconds: 6 } });
+    }
+    if (which === "anthropic" && (body as { output_config?: { format?: { schema?: { properties?: Record<string, unknown> } } } })?.output_config?.format?.schema?.properties?.terms) {
+      // 整理腳本的請求（schema 有 terms）
+      const out = o.scriptAi?.() ?? { terms: [], summary: "" };
+      return json({ id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", usage: { input_tokens: 2000, output_tokens: 600 } });
     }
     if (which === "anthropic") {
       const b = body as { output_config: { format: { schema: { properties: { lines: { items: { properties: { id: { enum: string[] } } } } } } } } };

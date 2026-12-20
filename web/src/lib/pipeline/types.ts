@@ -129,6 +129,9 @@ export type Episode = {
 /** glossary 是名詞表的規則層（純程式，很快）；relisten 是第三家重聽分歧片段 */
 export type StageName = "transcribe-main" | "transcribe-second" | "align" | "glossary" | "relisten" | "judge" | "lock" | "translate-zh" | "translate-ms" | "qc";
 
+/** 用量清單的步驟：流程的各階段，加上開始前的腳本整理（不是流程階段，不算進階段紀錄） */
+export type UsageStage = StageName | "script";
+
 // ---------- 轉錄結果交給核心模組的格式 ----------
 
 /** 一個字（或一個英文、馬來文單字）和它的時間 */
@@ -168,8 +171,8 @@ export type RunResult = {
   sourceName: string;
   duration?: number;
   episode: Episode;
-  /** 各服務實際用量和估算費用（不含任何 key） */
-  usage: { provider: string; model: string; stage: StageName; seconds?: number; inputTokens?: number; outputTokens?: number; costUsd?: number | null }[];
+  /** 各服務實際用量和估算費用（不含任何 key）。script 是開始前用 AI 整理腳本（命令列的 --organize-script） */
+  usage: { provider: string; model: string; stage: UsageStage; seconds?: number; inputTokens?: number; outputTokens?: number; costUsd?: number | null }[];
   settings: Record<string, unknown>;
 };
 

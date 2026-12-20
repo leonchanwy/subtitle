@@ -406,7 +406,7 @@ const SCRIPT_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-export type ScriptAiResult = { terms: ScriptTerm[]; summary: string; model: string };
+export type ScriptAiResult = { terms: ScriptTerm[]; summary: string; model: string; usage?: { inputTokens: number; outputTokens: number } };
 
 /** 解析模型回傳的 JSON；格式不對的項目丟掉 */
 export function parseScriptAi(raw: string, text: string): { terms: ScriptTerm[]; summary: string } {
@@ -446,6 +446,7 @@ export async function organizeScript(
   const user = scriptAiUserMessage(text, candidates);
   let raw: string;
   let model: string;
+  let usage: ScriptAiResult["usage"];
   if (opts.provider === "claude") {
     model = opts.model ?? SCRIPT_CLAUDE_MODEL;
     // Haiku 沒有伺服器端備援，被拒絕就直接告訴使用者
@@ -462,12 +463,25 @@ export async function organizeScript(
     if (res.stop_reason === "refusal") throw new Error("Claude 拒絕處理這份腳本，可以只用程式抽到的名詞。");
     if (res.stop_reason === "max_tokens") throw new Error("腳本整理的回覆太長被截斷了，可以只用程式抽到的名詞。");
     raw = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    const u = res.usage;
+    if (u) usage = { inputTokens: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), outputTokens: u.output_tokens ?? 0 };
   } else {
     model = opts.model ?? SCRIPT_GEMINI_MODEL;
     const schemaNote = '只回傳 JSON，格式：{"terms":[{"text":"","group":"people|brands|places|foreign|other","sure":true,"note":""}],"summary":""}';
     raw = await geminiText(opts.apiKey, { model, system: `${system}\n${schemaNote}`, messages: [{ role: "user", content: user }], json: true }, opts.signal);
   }
-  return { ...parseScriptAi(raw, text), model };
+  return { ...parseScriptAi(raw, text), model, ...(usage ? { usage } : {}) };
+}
+
+/**
+ * 按下「AI 整理」之後的腳本狀態（網站的腳本面板和命令列的 --organize-script 共用）：
+ * 候選詞照 mergeCandidates 合併；原本勾的保留，模型新找到又有把握的也勾上；有摘要就換成模型的摘要。
+ */
+export function applyScriptAi(script: ScriptState, r: ScriptAiResult): ScriptState {
+  const candidates = mergeCandidates(script.candidates, r.terms);
+  const keep = new Set(script.terms.map((t) => t.toLowerCase()));
+  const terms = candidates.filter((c) => keep.has(c.text.toLowerCase()) || (c.source === "model" && c.sure)).map((c) => c.text);
+  return { ...script, candidates, terms, summary: r.summary || script.summary, summaryBy: r.summary ? r.model : script.summaryBy };
 }
 
 /** 程式抽的和模型整理的合在一起：模型的分組和說明優先；程式有把握、模型沒列的也留著 */
