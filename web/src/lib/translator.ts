@@ -6,6 +6,7 @@ import {
   AuthenticationError,
   QuotaExceededError,
   claudeText,
+  geminiText,
   isAuthError,
   isQuotaError,
   isReasoningModel,
@@ -18,6 +19,7 @@ export const TEMPERATURE = 0.1;
 export const BATCH_SIZE = 30;
 export const LANGUAGE_OPTIONS = ["繁體中文", "英文", "日文", "馬來語", "廣東話口語", "德文"];
 export const REASONING_EFFORT_OPTIONS = ["none", "minimal", "low", "medium", "high", "xhigh"];
+export { reasoningOptionsFor } from "./llm";
 const PARALLEL_WORKERS = 5;
 const CONTEXT_SIZE = 3;
 const RETRY_ATTEMPTS = 3;
@@ -225,6 +227,8 @@ export class SubtitleTranslator {
         const history = useHistory ? this.history : [];
         if (o.provider === "Claude") {
           content = await callClaude(o, system, [...history, { role: "user", content: withInstruction }]);
+        } else if (o.provider === "Gemini") {
+          content = await geminiText(o.apiKey, { model: o.model, system, messages: [...history, { role: "user", content: withInstruction }] as Message[], json: true }, o.signal);
         } else {
           content = await callOpenAI(o, [{ role: "system", content: system }, ...history, { role: "user", content: withInstruction }]);
         }

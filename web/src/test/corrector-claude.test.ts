@@ -29,3 +29,32 @@ describe("錯字修正用 Claude", () => {
     expect(r.changes).toHaveLength(1);
   });
 });
+
+describe("錯字修正用 Gemini", () => {
+  it("送 systemInstruction 和 x-goog-api-key，讀 candidates 的文字", async () => {
+    const seen: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
+    setClientOverridesForTests({
+      baseURL: "https://fake.test",
+      fetch: async (input, init) => {
+        seen.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "我們去沙拉越" }] }, finishReason: "STOP" }] }), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    });
+    const srt = "1\n00:00:00,000 --> 00:00:01,000\n我們去沙拉月\n\n";
+    const r = await correctAll("Gemini", "g-key", "gemini-helium", srt, ["沙拉越"]);
+    expect(seen[0].url).toBe("https://fake.test/v1beta/models/gemini-helium:generateContent");
+    expect(seen[0].headers.get("x-goog-api-key")).toBe("g-key");
+    expect(JSON.stringify(seen[0].body.systemInstruction)).toContain("沙拉越");
+    expect(r.cues[0].content).toBe("我們去沙拉越");
+  });
+  it("key 錯誤時說清楚", async () => {
+    setClientOverridesForTests({
+      baseURL: "https://fake.test",
+      fetch: async () => new Response(JSON.stringify({ error: { message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), { status: 400 }),
+    });
+    const { friendlyError } = await import("../lib/llm");
+    const srt = "1\n00:00:00,000 --> 00:00:01,000\n你好\n\n";
+    const e = await correctAll("Gemini", "bad", "gemini-helium", srt, []).catch((x) => x);
+    expect(friendlyError(e)).toContain("API key 無效");
+  });
+});

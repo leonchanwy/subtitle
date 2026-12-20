@@ -2,7 +2,7 @@
 import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
 
-export type ApiProvider = "OpenAI" | "Claude";
+export type ApiProvider = "OpenAI" | "Claude" | "Gemini";
 
 // 測試時可以換成假的 fetch / 網址
 type ClientOverrides = { baseURL?: string; fetch?: typeof fetch };
@@ -43,6 +43,43 @@ const FALLBACK_MODELS = new Set(["claude-opus-5-5", "claude-sonnet-5-5"]);
 
 export class ClaudeRefusalError extends Error {}
 
+/** 呼叫 Gemini（generateContent），回傳文字；json 為 true 時要求只回 JSON */
+export async function geminiText(
+  apiKey: string,
+  p: { model: string; system: string; messages: { role: "user" | "assistant"; content: string }[]; json?: boolean },
+  signal?: AbortSignal,
+): Promise<string> {
+  const base = overrides.baseURL ?? "https://generativelanguage.googleapis.com";
+  const f = overrides.fetch ?? fetch;
+  const res = await f(`${base}/v1beta/models/${encodeURIComponent(p.model)}:generateContent`, {
+    method: "POST",
+    headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: p.system }] },
+      contents: p.messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+      ...(p.json ? { generationConfig: { responseMimeType: "application/json" } } : {}),
+    }),
+    signal,
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: { message?: string; status?: string };
+    candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+    promptFeedback?: { blockReason?: string };
+  };
+  if (!res.ok) {
+    const msg = data.error?.message ?? `HTTP ${res.status}`;
+    if (res.status === 400 && /api key/i.test(msg)) throw new AuthenticationError(msg);
+    if (res.status === 401 || res.status === 403) throw new AuthenticationError(msg);
+    if (res.status === 429) throw new QuotaExceededError(msg);
+    throw new Error(`Gemini：${msg}`);
+  }
+  if (data.promptFeedback?.blockReason) throw new Error(`Gemini 拒絕處理這段內容（${data.promptFeedback.blockReason}）。`);
+  const c = data.candidates?.[0];
+  const text = (c?.content?.parts ?? []).map((x) => x.text ?? "").join("");
+  if (!text && c?.finishReason && c.finishReason !== "STOP") throw new Error(`Gemini 沒有回傳內容（${c.finishReason}）。`);
+  return text;
+}
+
 type ClaudeMessage = { role: "user" | "assistant"; content: string };
 
 /** 呼叫 Claude，回傳文字。Opus 5.5 和 Sonnet 5.5 會開伺服器端備援；被拒絕時丟出看得懂的錯誤 */
@@ -68,7 +105,12 @@ export async function claudeText(
     .map((b) => b.text ?? "")
     .join("");
 }
-export const DEFAULT_OPENAI_MODEL = "gpt-5.2";
+// OpenAI 目前的模型（2026-12-20 查 OpenAI 官方文件）：6.x 都是推理模型，不接受自訂 temperature
+export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
+export const OPENAI_SUGGESTED_MODELS = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna", "gpt-5.4-mini"];
+// Gemini 的文字模型（2026-12-20 查 Google AI Studio 的「選擇模型」頁）；也可以自己輸入其他模型名稱
+export const GEMINI_MODELS = ["gemini-helium", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-4-carbon"];
+export const DEFAULT_GEMINI_MODEL = "gemini-helium";
 // Claude 目前的模型會先思考，思考也算在 max_tokens 裡
 export const CLAUDE_MAX_TOKENS = 16000;
 
@@ -82,13 +124,21 @@ export async function listOpenAIChatModels(apiKey: string): Promise<string[]> {
 }
 
 export function isReasoningModel(model: string): boolean {
-  return /^(gpt-5|o1|o3)/.test(model.toLowerCase());
+  return /^(gpt-5|gpt-6|o1|o3)/.test(model.toLowerCase());
+}
+
+/** 這個模型可以選的推理強度；gpt-6.x 的旗艦和中階不接受 none */
+export function reasoningOptionsFor(model: string): string[] {
+  const m = model.toLowerCase();
+  if (/^gpt-6/.test(m)) return /luna|terra/.test(m) ? ["none", "low", "medium", "high"] : ["low", "medium", "high"];
+  return ["none", "minimal", "low", "medium", "high", "xhigh"];
 }
 
 // 規則對應 SubtitleX 的 _supports_sampling_params
 export function supportsSamplingParams(model: string, reasoningEffort?: string | null): boolean {
   const m = model.toLowerCase();
   if (/^(o1-preview|o1-mini|o3-mini)/.test(m)) return false;
+  if (m.startsWith("gpt-6")) return false; // 6.x 不送 temperature
   if (reasoningEffort) return reasoningEffort === "none";
   if (m.startsWith("gpt-5-pro")) return false;
   if (/^(o1|o3)/.test(m)) return false;

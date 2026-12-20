@@ -1,7 +1,8 @@
 // 字幕錯字修正：逐條請模型依詞彙表校正（對應 SubtitleX 的 subtitle_corrector）
-import { type ApiProvider, claudeText, openaiClient } from "./llm";
+import { type ApiProvider, claudeText, geminiText, openaiClient } from "./llm";
 
-export const DEFAULT_CORRECTOR_MODEL = "gpt-4o-2024-08-06";
+// gpt-4o 2027/1/14 停用，改用 OpenAI 目前的便宜模型
+export const DEFAULT_CORRECTOR_MODEL = "gpt-6-luna";
 export { DEFAULT_CORRECT_MODEL } from "./llm";
 export const DEFAULT_TERMS = [
   "Bidayuh", "Iban", "Melanau", "Kayan", "Kenyah", "Lun Bawang", "Long Sukang",
@@ -121,10 +122,13 @@ export async function correctAll(
             { role: "user", content: user },
           ],
         };
-        // 推理模型（gpt-5、o 系列）不接受自訂 temperature
-        if (!/^(gpt-5|o1|o3)/.test(model.toLowerCase())) params.temperature = 0.1;
+        // 推理模型（gpt-5、gpt-6、o 系列）不接受自訂 temperature；gpt-6 用低推理強度就夠
+        if (!/^(gpt-5|gpt-6|o1|o3)/.test(model.toLowerCase())) params.temperature = 0.1;
+        if (/^gpt-6/.test(model.toLowerCase())) params.reasoning_effort = "low";
         const res = (await client.chat.completions.create(params as never, { signal })) as { choices: { message: { content: string | null } }[] };
         text = res.choices[0]?.message?.content ?? "";
+      } else if (provider === "Gemini") {
+        text = await geminiText(apiKey, { model, system, messages: [{ role: "user", content: user }] }, signal);
       } else {
         // 每句很短，用低思考強度就夠，也比較快
         text = await claudeText(apiKey, { model, system, messages: [{ role: "user", content: user }], maxTokens: 4000, effort: "low" }, signal);
