@@ -123,3 +123,137 @@ node web/scripts/score-srt.mjs 雙語產出.srt 定稿.srt --pairs 名單.csv --
 為什麼這樣分配：文字和人名是觀眾最直接看到的錯，也是校對最花時間的地方，所以佔六成。中英混排代表沒翻的句子，格式和時間比較容易用程式修正，所以權重較低。片頭預告的句子少，只佔 5。
 
 某一項算不出來時（例如沒有給人名名單、片頭沒有重播的句子），那一項不計，其他項目照比例放大，所以有沒有給名單的分數不能直接比較。拿定稿和自己比，文字、人名、時間都是滿分，但格式通常不是滿分，所以定稿自己也不會是 100 分。
+
+---
+
+# 命令列版流程和結果檔評分
+
+字幕台的「測試模式」在網頁上選時間範圍、一鍵跑完三家轉錄（主稿 ElevenLabs Scribe v3、對照 Gemini Transcribe 1、分歧片段 GPT Transcribe）和 Claude Opus 判斷，下載一個結果檔。命令列版做一樣的事，在自己電腦上跑，輸出同樣格式的結果檔；評分工具吃結果檔加定稿 SRT，寫出看得懂的判斷。
+
+流程的程式和網站共用（`web/src/lib/pipeline/run.ts` 的 `runPipeline`），命令列的部分在 `web/src/cli/`。
+
+## 第一次在 Mac 上準備
+
+1. 打開「終端機」（應用程式 → 工具程式 → 終端機）。
+2. 安裝 Homebrew（已經有就跳過），照 https://brew.sh 首頁那一行指令貼到終端機執行。
+3. 安裝 Node 和 ffmpeg：
+
+   ```bash
+   brew install node ffmpeg
+   node --version     # 要 v22.18 以上
+   ffmpeg -version    # 有印出版本就好
+   ```
+
+   ffmpeg 用來把影片或音訊解成 16 kHz 單聲道。沒有 ffmpeg 時只能讀 `.wav` 檔。
+4. 下載程式，在 `web` 資料夾裝套件（只要做一次）：
+
+   ```bash
+   git clone https://github.com/leonchanwy/subtitle.git
+   cd subtitle/web
+   npm install
+   ```
+
+## 設定 key（只放在自己電腦上）
+
+key 只從你自己電腦的環境變數，或 `web/.env.local` 這個檔案讀。不要把 key 貼到任何對話、文件、issue 或 repo 裡；結果檔和報告也不會有 key。
+
+方法一：每次開終端機時設定（關掉終端機就沒了）。下面的值是示範，換成你自己的：
+
+```bash
+export ELEVENLABS_API_KEY=你的key
+export GEMINI_API_KEY=你的key
+export OPENAI_API_KEY=你的key
+export ANTHROPIC_API_KEY=你的key
+```
+
+方法二：寫進 `web/.env.local`（這個檔案已經在 `.gitignore` 裡，不會被 git 加進去），格式一樣是一行一個 `名稱=值`。兩個地方都有時，環境變數優先。也可以用 `--env-file 路徑` 指定別的檔案。
+
+缺哪一把 key，照網站的規則退回，畫面上說明一行：
+
+| 缺的 key | 會怎樣 |
+| --- | --- |
+| `ELEVENLABS_API_KEY` | 主稿沒辦法跑，不會開始。只有 Gemini 的 key 時可以加 `--main gemini` |
+| `GEMINI_API_KEY`（也接受 `GOOGLE_API_KEY`） | 沒有對照，只用主稿；也不會請第三家 |
+| `OPENAI_API_KEY` | 不請 GPT Transcribe 重聽分歧片段，用兩家加 Claude Opus |
+| `ANTHROPIC_API_KEY` | 不判斷：用主稿定案，各家不一致的句子標成需要人看 |
+
+## 跑一段
+
+先只算費用（不呼叫任何服務）：
+
+```bash
+node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 --ranges "9:00-11:00,23:20-26:20" --dry-run
+```
+
+沒問題就拿掉 `--dry-run` 正式跑，可以順便給名詞檔、腳本、這集人名，跑完直接和定稿比：
+
+```bash
+node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
+  --ranges "9:00-11:00,23:20-26:20" \
+  --glossary ~/Downloads/專有名詞.json \
+  --script ~/Desktop/第12集腳本.docx \
+  --names "阿明,Aisyah" \
+  --budget 2 \
+  --score ~/Desktop/第12集定稿.srt
+```
+
+| 選項 | 意思 |
+| --- | --- |
+| `--ranges` | 只跑這幾段，寫法和網站一樣（`9:00-11:00`、`1:02:30-1:05:00`，用逗號分開）。不給就整集 |
+| `--glossary` | 字幕台匯出的專有名詞檔（JSON 或 CSV）。「聽錯=正確」會套用，名詞會送給主稿和 Opus |
+| `--script` | 這集的腳本（`.txt`、`.md`、`.docx`；PDF 讀不準，請先存成文字）。只抽名詞和摘要，不會照腳本改字幕 |
+| `--names` | 這集人名，逗號分開；也可以給一個檔案 |
+| `--budget` | 花費上限（美元），預設 3。預估就超過時不跑（結束碼 2）；執行中累計超過時停在那一步，輸出已完成的部分，結果檔的 `settings.stopped` 寫原因 |
+| `--dry-run` | 只算預估費用 |
+| `--out` | 結果檔放哪裡，預設是「影片檔名.run.json」放在目前資料夾 |
+| `--score` | 跑完和定稿比，報告寫在「結果檔名.report.md」 |
+| `--preset` | 斷句風格，預設 `ccy-long` |
+| `--language` | `zh+ms`（華馬混講，預設）、`zh`、`ms`、`en` |
+| `--main` | 主稿用 `elevenlabs`（預設）或 `gemini` |
+| `--no-second`、`--no-third`、`--no-judge` | 關掉對照、第三家、Opus 判斷 |
+
+費用是照官方價格估的（`web/src/lib/cost.ts`），實際以各家帳單為準。Opus 判斷的預估照分鐘數算，實際照要判斷的句數算；跑到判斷之前會用句數再估一次，放不下就停。
+
+只選時間範圍時，ffmpeg 只解那幾段（前後多留 15 秒），長片也不用整集讀進記憶體。
+
+## 評分：結果檔加定稿
+
+```bash
+node scripts/judge-run.mjs 第12集.run.json 第12集定稿.srt --names 名單.csv --out 報告.md --json 報告.json
+# 舊的評分工具也可以：node scripts/score-srt.mjs --run 第12集.run.json 第12集定稿.srt …
+```
+
+| 選項 | 意思 |
+| --- | --- |
+| `--names` | 人名名單（同上面評分工具的 `--names`）。不給就用結果檔裡這集的名詞 |
+| `--out` | Markdown 報告寫到哪裡；不給就印在畫面上 |
+| `--json` | 機器可讀版。後面接 `.json` 檔名就寫檔，不接就印在畫面上 |
+| `--examples`、`--no-examples` | 每類舉幾句例子（預設 5）、不要例子 |
+| `--title` | 報告標題 |
+
+定稿是中文在上、馬來文在下的雙語字幕。結果檔有時間範圍時，只和定稿同一範圍比。報告的段落：
+
+| 段落 | 看什麼 |
+| --- | --- |
+| 重點 | 一眼看完的結論 |
+| 原話版聽得準不準 | 先依時間分段（大多一句對一句），講華語的段落比定稿中文行，只比中文字和數字（夾雜的英文、馬來文詞定稿會翻成中文，不能算聽錯，另外列出「沒有夾雜外語詞的段落」）；講馬來文的段落比定稿馬來文行；英文定稿沒有，不算 |
+| 全中文版、馬來文 | 結果檔有中文翻譯、馬來文行時才有 |
+| 三家各自的表現 | 每家只算它有聽到的段落；第三家只聽分歧片段，所以另外列「同一批段落上各家的差異率」，和「主稿錯的時候誰比較常寫對」，用來看 Gemini 和 GPT 誰適合當第二家 |
+| 分歧抓到多少真正的錯 | 準確率：標出的段落裡主稿真的錯的比例；抓到率：主稿錯的段落裡被標出來的比例 |
+| Opus 判斷 | 選的是不是幾家裡最接近定稿的、比主稿好還是差、自己寫的字（novel）和只出現在提示裡的詞（hint-only）實際對不對、信心和對錯 |
+| 要人看的句子準不準 | 標成要人看的段落有多少真的錯；自動定案卻錯的段落（校對最容易漏看） |
+| 還錯在哪幾類 | 人名、數字、外語句子、夾雜外語詞、意思差很多、其他小錯、漏聽、斷句、太長、太短；每類舉例 |
+| 最值得改的前幾項 | 照估計扣分排序，附上建議 |
+| 用量和費用 | 結果檔裡每一步的用量和費用 |
+
+「算錯」的定義：4 個字以內的短段錯 1 個字且佔 25% 以上；較長的段落錯 2 個字以上且佔 20% 以上。估計扣分照上面綜合分數的權重換算（文字 40、人名 20、格式 15），太長、太短只算比定稿多出來的比例。計算在 `web/src/lib/runScore.ts`，測試在 `web/src/test/run-score.test.ts`。
+
+## 把結果交給我們
+
+- 只傳結果檔（`.run.json`）和報告（`.report.md`），不要傳 `web/.env.local` 或任何有 key 的東西。
+- 結果檔寫出去之前已經拿掉 key（欄位名像 key 的、值像 key 的都拿掉），印在畫面上的訊息裡如果出現 key 也會換成「〔key〕」。
+- 結果檔和報告裡有字幕原文，照一般客戶檔案的方式傳（例如放進專案的共用資料夾）。結果檔和報告的檔名已經在 `.gitignore` 裡，不會被加進 repo。
+
+## 為什麼要 `--experimental-transform-types`
+
+網站的程式有幾個地方用了 TypeScript 的建構子參數屬性，Node 預設只拿掉型別的模式讀不了。`run-pipeline.mjs` 和 `judge-run.mjs` 會自己帶這個選項重新啟動一次，並登記一個小的載入規則（`scripts/lib/ts-hooks.mjs`），讓不寫副檔名的 import 找得到 `.ts` 檔，不用另外裝套件或先建置。
