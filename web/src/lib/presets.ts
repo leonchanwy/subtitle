@@ -1,11 +1,49 @@
 // 字幕斷句風格（preset）和依停頓、語意切句的規則斷句。
 // CCY 長影片照 Leon 的「長影片字幕標準」（2026-12-20，整理自《種族奇事》國慶特輯 1,233 句）。
+// 短影片分成「創作短片」（照 Leon 的《短影片字幕標準》）和「節目短片」（Leon 量的最近 10 支節目短片）。
 import type { Cue, Word } from "./transcribe";
 import { isMostlyCjk } from "./transcribe";
+import { CREATIVE_LOOK, SHOW_LOOK, type ShortLook, type ShortStyleId } from "./shortStyle";
 
 export type VideoKind = "long" | "short";
-export type PresetId = "ccy-long" | "long" | "short";
-export type PunctMode = "ccy" | "basic" | "keep";
+export type PresetId = "ccy-long" | "long" | "short-creative" | "short-show";
+/**
+ * 標點規則：
+ * ccy：逗號換空格、問句留全形？、英文和中文之間空一格（CCY 長影片、節目短片）
+ * none：全部拿掉、中英文之間不空格（創作短片的小字）
+ * basic：只拿掉句尾標點；keep：保留
+ */
+export type PunctMode = "ccy" | "none" | "basic" | "keep";
+
+export const PRESET_IDS: PresetId[] = ["ccy-long", "long", "short-creative", "short-show"];
+
+/**
+ * 舊的存檔用的 id。舊版只有一個「短影片」（short），它的標點規則是全形問號、中英文之間空一格，
+ * 和節目短片一樣，所以沿用成節目短片。
+ */
+export const LEGACY_PRESET_IDS: Record<string, PresetId> = { short: "short-show" };
+
+/** 從存檔讀到的 id：新的照用，舊的換成新的，認不得的回傳 null */
+export function normalizePresetId(v: unknown): PresetId | null {
+  if (typeof v !== "string") return null;
+  if ((PRESET_IDS as string[]).includes(v)) return v as PresetId;
+  return LEGACY_PRESET_IDS[v] ?? null;
+}
+
+/** 舊 id 底下存的東西（斷句規則、名詞表）搬到新 id：新 id 還沒有存過才搬，搬完刪掉舊的 */
+export function migrateLegacyKey(id: PresetId, keyOf: (id: string) => string) {
+  try {
+    for (const [old, now] of Object.entries(LEGACY_PRESET_IDS)) {
+      if (now !== id) continue;
+      const v = localStorage.getItem(keyOf(old));
+      if (v === null) continue;
+      if (localStorage.getItem(keyOf(id)) === null) localStorage.setItem(keyOf(id), v);
+      localStorage.removeItem(keyOf(old));
+    }
+  } catch {
+    // 讀不了瀏覽器的存檔就算了
+  }
+}
 
 export type Preset = {
   id: PresetId;
@@ -34,6 +72,12 @@ export type Preset = {
   variants?: string;
   /** 只有這些語助詞的短句會在交片前檢查裡列出來（沒有反應作用就刪掉） */
   fillers?: string[];
+  /** 第 2 步「斷句風格」切換鈕上的短名稱 */
+  pickLabel?: string;
+  /** 短影片的畫面風格：字幕大小、位置、底框（預覽和匯出 Premiere 用） */
+  look?: ShortLook;
+  /** 說明數字從哪裡來（顯示在斷句規則面板） */
+  source?: string;
 };
 
 export type MalayRules = {
@@ -113,40 +157,90 @@ export const PRESETS: Preset[] = [
     rules: ["每句最多 16 個字", "每句最長 6 秒", "保留標點"],
   },
   {
-    id: "short",
+    id: "short-creative",
     kind: "short",
-    label: "短影片",
-    desc: "Reels、Shorts、TikTok。每句很短、節奏快，適合放大字。",
-    maxChars: 8,
+    label: "創作短片",
+    pickLabel: "創作短片",
+    desc: "小字寫對白加黃色大字打重點；小字一行最多 12 字、不加標點、中英文之間不空格",
+    source: "照 Leon 的《短影片字幕標準》（2026-12-20）。小字 54 px（畫面寬 5%）、中心 y 1400；大字 120–170 px 先取 140 px、中心 y 1250。全部可以改。",
+    maxChars: 12,
+    idealChars: 7,
+    maxDuration: 3,
+    minDuration: 0.6,
+    hardGap: 0.4,
+    fillGap: 0.3,
+    punct: "none",
+    aiStyle: "tiktok",
+    aiRules: [
+      "小字一行，5 到 10 字為主，最多 12 個字；超過就拆成兩句。",
+      "跟著說話的停頓切，不等整句講完；不要把一個詞拆開，例如「氣泡水」不能斷成「氣泡／水」。",
+      "小字不加任何標點，停頓靠換下一句。",
+      "照說話的方式寫，保留「啊、哦、呢、吧」和馬來西亞華語的說法，例如「你給多一個機會」。",
+      "中英文之間不加空格，例如「很OK」；品牌名照官方大小寫；年代和數字用阿拉伯數字，例如「00後」「0糖」。",
+      "全片用繁體字，統一寫「為」，不用「爲」。",
+    ],
+    aiExample: {
+      input: "其實我覺得它喝起來就有一點海鹽的味道然後喝了過後就是很解渴啊你們覺得呢",
+      output: ["其實我覺得", "它喝起來就有一點海鹽的味道", "然後喝了過後", "就是很解渴啊", "你們覺得呢"],
+    },
+    rules: ["小字一行最多 12 字", "每句最短 0.6 秒", "不加標點", "中英文之間不空格"],
+    variants: ["爲=為", "你们=你們", "们=們", "个=個", "员=員", "够=夠", "没=沒", "盐=鹽", "過后=過後", "什麽=什麼"].join("\n"),
+    look: CREATIVE_LOOK,
+  },
+  {
+    id: "short-show",
+    kind: "short",
+    label: "節目短片",
+    pickLabel: "節目短片",
+    desc: "只有一層對白字幕：一個畫面一行、只用全形問號、中英文之間空一格",
+    source:
+      "量自最近 10 支節目短片（種族奇事 mamak 系列）的截圖，數字會有幾 px 誤差：每行平均 5.3 字、最長 12 字；字約佔畫面寬 4.3%（46 px）；中心在由上往下約 64%（y 1229）；底框不透明度約 25%。開場標題和重點字的字級沒有量。全部可以改。",
+    maxChars: 12,
     idealChars: 5,
-    maxDuration: 2,
-    minDuration: 0.25,
+    maxDuration: 2.5,
+    minDuration: 0.3,
     hardGap: 0.4,
     fillGap: 0.6,
     punct: "ccy",
     aiStyle: "tiktok",
-    aiRules: ["每行字幕要短，通常 3-8 個字，不超過 8 個字。", "節奏要快，一個詞組一行。"],
+    aiRules: [
+      "一個畫面一行，一行是一個語氣停頓；長句拆成連續幾行。每行 5 字左右為主，最多 12 個字。",
+      "單字反應也自成一行，例如「咦」「對」。",
+      "逐字照講者的口語打，保留馬來西亞華語的說法（例如「你華人來的」「比如講你叫冷飲」），不改成書面語。",
+      "標點只用全形問號「？」，不用逗號、句號、驚嘆號，停頓靠換行。",
+      "英文和馬來文照原文寫，例如 Extra Joss、Maggi Goreng；英文和中文之間空一個半形空格，例如「Ruben 可以嗎？」。",
+      "用繁體字。",
+    ],
     aiExample: {
-      input: "今天我想跟大家聊一下關於人工智慧的發展其實最近這幾年AI的進步真的非常快",
-      output: ["今天我想跟大家", "聊一下", "關於人工智慧", "的發展", "其實最近這幾年", "AI的進步", "真的非常快"],
+      input: "因為嘛嘛檔的飲料比如講你叫冷飲它有冰塊對這樣子罷了Ruben可以嗎",
+      output: ["因為嘛嘛檔的飲料", "比如講你叫冷飲", "它有冰塊", "對 這樣子罷了", "Ruben 可以嗎？"],
     },
-    rules: ["每句最多 8 個字", "每句最長 2 秒", "不加標點"],
+    rules: ["一行最多 12 字（平均 5 字）", "只用全形問號", "中英文之間空一格", "一個畫面一行"],
+    variants: ["什麽=什麼", "那麽=那麼", "爲=為", "无聊=無聊"].join("\n"),
+    look: SHOW_LOOK,
   },
 ];
 
 /** 內建的預設值（沒有使用者的修改） */
 export function basePreset(id: PresetId): Preset {
-  return PRESETS.find((p) => p.id === id) ?? PRESETS[0];
+  const nid = normalizePresetId(id) ?? "ccy-long";
+  return PRESETS.find((p) => p.id === nid) ?? PRESETS[0];
 }
+
+/** 這個風格的短影片畫面風格；長影片回傳 null */
+export const shortStyleOf = (p: Preset): ShortStyleId | null => p.look?.style ?? null;
 
 /** 使用者可以在網頁上改的斷句規則 */
 export type PresetEdits = Partial<Pick<Preset, "maxChars" | "maxDuration" | "minDuration" | "hardGap" | "fillGap" | "punct" | "aiRules" | "variants" | "fillers">> & {
   malay?: Partial<MalayRules>;
+  /** 短影片的畫面數字（字級、位置、底框） */
+  look?: Partial<Omit<ShortLook, "style">>;
 };
 
-const editKey = (id: PresetId) => `atsub.presetEdits.${id}`;
+const editKey = (id: string) => `atsub.presetEdits.${id}`;
 
 export function loadPresetEdits(id: PresetId): PresetEdits {
+  migrateLegacyKey(id, editKey);
   try {
     const v = JSON.parse(localStorage.getItem(editKey(id)) ?? "null") as PresetEdits | null;
     if (v && typeof v === "object") return v;
@@ -172,23 +266,32 @@ export function getPreset(id: PresetId): Preset {
   if (!Object.keys(e).length) return base;
   const maxChars = e.maxChars ?? base.maxChars;
   const malay = base.malay && { ...base.malay, ...e.malay };
+  const look = base.look && { ...base.look, ...e.look, style: base.look.style };
   if (malay) malay.rules = e.malay?.rules?.some((r) => r.trim()) ? e.malay.rules.map((r) => r.trim()).filter(Boolean) : base.malay!.rules;
   const p: Preset = {
     ...base,
     ...e,
     malay,
+    look,
     aiRules: e.aiRules?.some((r) => r.trim()) ? e.aiRules.map((r) => r.trim()).filter(Boolean) : base.aiRules,
     idealChars: e.maxChars ? Math.max(3, Math.round(maxChars * (base.idealChars / base.maxChars))) : base.idealChars,
   };
   p.rules = [
     `每句最多 ${p.maxChars} 字`,
     `每句 ${p.minDuration}–${p.maxDuration} 秒`,
-    p.punct === "keep" ? "保留標點" : "停頓用空格，問句用全形？",
+    PUNCT_RULE[p.punct],
     p.fillGap > 0 ? `停頓不到 ${p.fillGap} 秒就一句接一句` : "句子之間保留停頓",
     ...(p.malay ? [`馬來文最多 ${p.malay.maxChars} 字元、每秒 ${p.malay.cpsTarget}（上限 ${p.malay.cpsMax}）`] : []),
   ];
   return p;
 }
+
+const PUNCT_RULE: Record<PunctMode, string> = {
+  ccy: "停頓用空格，問句用全形？",
+  none: "不加標點，中英文之間不空格",
+  basic: "拿掉句尾標點",
+  keep: "保留標點",
+};
 
 export const presetsFor = (kind: VideoKind) => PRESETS.filter((p) => p.kind === kind);
 
@@ -279,6 +382,18 @@ export function cleanText(text: string, mode: PunctMode): string {
   if (mode === "basic") {
     t = t.replace(/^[—–-]+\s*/, "").replace(/[，。,.、；;]+$/, "");
     return t.trim();
+  }
+  if (mode === "none") {
+    // 全部拿掉：句中的停頓先換成空格，中文和英文、數字之間不留空格
+    // 先拿掉原本中英文之間的空格，再把標點換成空格（標點的位置是說話的停頓，空格留著）
+    t = t
+      .replace(/^[—–\-]+\s*/, "")
+      .replace(new RegExp(`(${CJK_CLASS})\\s+(?=[A-Za-z0-9])`, "gu"), "$1")
+      .replace(new RegExp(`([A-Za-z0-9])\\s+(?=${CJK_CLASS})`, "gu"), "$1")
+      .replace(/[，、；：,;:。！!…～~？?]+/g, " ")
+      .replace(/(\D)\.(?=\s|$|[^\d])/g, "$1 ")
+      .replace(/[“”"「」『』（）()【】《》]/g, "");
+    return t.replace(/\s+/g, " ").trim();
   }
   // ccy：逗號、頓號換成空格，句號、驚嘆號、刪節號拿掉，問號統一成全形「？」，英文詞和中文之間空一格
   t = t

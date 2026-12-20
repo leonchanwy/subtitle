@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Segmented } from "../components";
+import ShortOverlay from "../ShortOverlay";
+import type { Card } from "../lib/cards";
+import type { ShortLook } from "../lib/shortStyle";
 import { displayLength, mergeCues, splitCue } from "../lib/presets";
 import type { ReviewedCue } from "../lib/review";
 import { LANG_LABEL, LANG_NAME, nextLang } from "../lib/lang";
@@ -109,6 +112,7 @@ export default function SubtitlePreview({
   fallbackAudio,
   minDuration = 0.3,
   jumpTo,
+  overlay,
 }: {
   file: File;
   cues: ReviewedCue[];
@@ -123,6 +127,8 @@ export default function SubtitlePreview({
   minDuration?: number;
   /** 跳到第 i 句（n 每次不同，同一句也能再跳一次） */
   jumpTo?: { i: number; n: number };
+  /** 短影片：照 preset 的畫面風格畫字卡（大小、位置、字形、底框），取代下面的簡單字幕樣式 */
+  overlay?: { look: ShortLook; cards: Card[]; roles?: boolean; name?: string };
 }) {
   const [fallback, setFallback] = useState<Blob | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -692,7 +698,8 @@ export default function SubtitlePreview({
               <span>短影片平台的按鈕和說明文字會蓋住這裡</span>
             </div>
           )}
-          {shown && (
+          {overlay && <ShortOverlay look={overlay.look} cards={overlay.cards} time={time} roles={overlay.roles} />}
+          {!overlay && shown && (
             <div className={`sub-overlay look-${look.look}`} style={{ bottom: `${look.position}%`, fontSize: `max(14px, ${look.size}cqh)` }} data-testid="sub-overlay">
               <span>{shown.text}</span>
             </div>
@@ -750,7 +757,16 @@ export default function SubtitlePreview({
             </button>
           </span>
         </div>
-        {panel === "look" && (
+        {panel === "look" && overlay && (
+          <div className="look-controls">
+            <p className="hint">字幕照「{overlay.name ?? "這個風格"}」的大小、位置和底框畫；要改數字，回第 2 步打開「斷句規則」。</p>
+            <label className="check inline">
+              <input type="checkbox" checked={look.safeArea} onChange={(e) => set({ safeArea: e.target.checked })} />
+              <span>顯示短影片遮擋區</span>
+            </label>
+          </div>
+        )}
+        {panel === "look" && !overlay && (
           <div className="look-controls">
             <label className="mini">
               <span>字幕大小</span>

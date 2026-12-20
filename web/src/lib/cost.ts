@@ -171,3 +171,16 @@ export function sttPriceText(provider: ProviderId, model: string, minutes: numbe
   }
   return priceText(sttCost(provider, model, minutes));
 }
+
+/**
+ * 短影片的 Claude Opus 字卡建議：校對之後另外呼叫一次，整支短影片一次送出。
+ * 送出：提示詞（約 1,800 token）＋每句「編號|時間|字幕」（每句約 20 token）。
+ * 回傳：十幾條建議（每條約 70 token）加上 AI 思考的 token（抓 2,500）。
+ * 短影片一支一兩分鐘，所以通常只要幾美分。
+ */
+export function cardsAiCost(seconds: number, lines?: number): number {
+  const n = lines ?? Math.max(1, Math.round((seconds * 4) / 5));
+  const input = 1800 + n * 20;
+  const output = 2500 + Math.min(40, Math.max(6, n * 0.35)) * 70;
+  return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
+}

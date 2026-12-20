@@ -8,7 +8,7 @@
 - `web/src/lib/zip.ts`：不靠套件的 zip（store 模式）
 - `web/docs/premiere-panel-example.json`：面板 JSON 的完整範例（由測試確認和程式輸出一致）
 
-目前還沒有接到畫面上。
+畫面上的入口：影音轉字幕選「短影片」（創作短片或節目短片），走到最後一步「下載」，按「下載 Premiere 字卡包（.zip）」。zip 裡的字卡是校對好的字幕（小字）加上「字卡」步驟加的大字、人物標籤、花字或開場標題、重點字。字級、位置、底框照第 2 步「斷句規則」裡的數字（`web/src/lib/shortStyle.ts`），改過也會帶過去。
 
 ## 結論先講
 
@@ -85,6 +85,19 @@
 
 風險：這條路沒在真的 Premiere 驗證過，可能會變成舊版字幕或位置不對，所以下面的試做步驟請先試它。
 
+## 節目短片的樣式
+
+節目短片（種族奇事 mamak 系列那種）只有一層對白字幕，加上開場標題和偶爾的重點字。數字是 Leon 從最近 10 支截圖量的，會有幾 px 誤差，全部可以在第 2 步改：
+
+| 項目 | 對白 | 開場標題 | 重點字 |
+| --- | --- | --- | --- |
+| 字形 | Noto Sans TC Black（推測） | Noto Serif TC Black（推測） | Noto Sans TC Black |
+| 字級 | 46 px（畫面寬 4.3%） | 76 px（未量測） | 92 px（未量測） |
+| 位置 | 置中，中心 y 1229（64%） | 置中，中心 y 288（15%） | 中心 y 1060（未量測） |
+| 效果 | 深色柔邊陰影，圓角黑底 25%，底框高約 77 px | 字距拉開，寬 864 px（80%）的深色底 55%（推測） | 黑色描邊 8 px（推測） |
+
+匯出時，XML 和 JSON 用這些數字；面板 JSON 的 `template` 會是 `subtitle-show-dialog`、`subtitle-show-big-title`、`subtitle-show-big`，和創作短片的範本分開。
+
 ## 字卡資料格式（cards.ts）
 
 ```ts
@@ -98,6 +111,7 @@ type Card = {
   bigUse?: "title" | "emotion" | "complete" | "summary" | "cta"; // 大字用法
   varietyType?: "reaction" | "aside" | "inner";   // 反應、旁白吐槽、內心話
   color?: string; position?: { x: number; y: number }; angle?: number; // 手動調整才填
+  hideDialog?: boolean;                           // 大字出現時把同時間的小字收起（匯出前就剪掉）
 };
 ```
 
@@ -182,8 +196,8 @@ type Card = {
 
 **準備**
 
-1. 在字幕台匯出 zip（之後會有按鈕；現在可以先用測試裡的範例），解壓縮到一個資料夾。
-2. 確認電腦裝了思源黑體繁中（Source Han Sans TC）的 Bold 和 Heavy。用 Adobe Fonts 的話，在 Creative Cloud 啟用即可。
+1. 在字幕台影音轉字幕的最後一步（短影片是第 6 步「下載」）按「下載 Premiere 字卡包（.zip）」，選好影格率，解壓縮到一個資料夾。
+2. 確認電腦裝了思源黑體繁中（Source Han Sans TC）的 Bold 和 Heavy。用 Adobe Fonts 的話，在 Creative Cloud 啟用即可。節目短片的 zip 用的是 Google 版的名稱 Noto Sans TC Black（對白）和 Noto Serif TC Black（開場標題），這兩個字形名是看畫面推測的。
 
 **A. 試 FCP7 XML（最想知道結果）**
 
