@@ -429,11 +429,17 @@ export function generateSrtString(items: SrtItem[], clean = true): string {
 let converter: ((s: string) => string) | null = null;
 /** 和 Python 版一樣用 OpenCC s2twp（簡體轉台灣繁體，含常用詞） */
 export async function convertLinesToTraditional(lines: string[]): Promise<string[]> {
+  const conv = await loadTraditionalConverter();
+  return lines.map((l) => conv(l));
+}
+
+/** 簡轉繁（台灣用詞，含詞組，例如「然后」→「然後」）的同步函式：第一次呼叫時載入 OpenCC */
+export async function loadTraditionalConverter(): Promise<(s: string) => string> {
   if (!converter) {
     const OpenCC = await import("opencc-js/cn2t");
     converter = OpenCC.Converter({ from: "cn", to: "twp" });
   }
-  return lines.map((l) => converter!(l));
+  return converter;
 }
 
 // ---------- 費用 ----------

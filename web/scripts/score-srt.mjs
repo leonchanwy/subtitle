@@ -1,16 +1,25 @@
 #!/usr/bin/env node
 // 字幕品質評分：node web/scripts/score-srt.mjs 產出.srt 定稿.srt [--names 名單.csv 或 名字1,名字2] [--pairs 對照表.csv 或 小胖=Lim Li] [--input 翻譯前.srt] [--json] [--worst 數量]
 // 計算邏輯在 web/src/lib/score.ts（Node 22.18 以上可以直接讀 .ts），說明見 web/scripts/README.md。
+// 評結果檔（RunResult）：node web/scripts/score-srt.mjs --run 結果檔.json 定稿.srt [--names …] [--out 報告.md] [--json]，交給 judge-run.mjs。
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { SCORE_WEIGHTS, clock, compareZhLines, parseBilingual, parseCues, parseNameList, parsePairList, scoreMalay, scoreSubtitles } from "../src/lib/score.ts";
 
 function usage(msg) {
   if (msg) console.error(`錯誤：${msg}\n`);
   console.error("用法：node web/scripts/score-srt.mjs 產出.srt 定稿.srt [--names 名單.csv 或 名字1,名字2] [--pairs 對照表.csv 或 小胖=Lim Li] [--input 翻譯前.srt] [--json] [--worst 數量]");
+  console.error("評結果檔：node web/scripts/score-srt.mjs --run 結果檔.json 定稿.srt [--names 名單.csv] [--out 報告.md] [--json [檔名]]");
   process.exit(msg ? 1 : 0);
 }
 
 const args = process.argv.slice(2);
+if (args.includes("--run")) {
+  const rest = args.filter((a) => a !== "--run");
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL("./judge-run.mjs", import.meta.url)), ...rest], { stdio: "inherit" });
+  process.exit(r.status ?? 1);
+}
 const files = [];
 let namesArg = null;
 let pairsArg = null;

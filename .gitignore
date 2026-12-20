@@ -35,3 +35,12 @@ Thumbs.db
 node_modules/
 web/dist/
 .wrangler/
+
+# 命令列版：自己電腦上的 key 和跑出來的結果檔（可能有客戶內容），不要進 git
+.env.local
+.env.*.local
+*.run.json
+*.run.report.md
+
+# 依賴（包含 symlink）
+node_modules

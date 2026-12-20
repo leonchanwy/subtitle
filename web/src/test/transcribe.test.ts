@@ -88,6 +88,9 @@ describe("各家服務的請求格式", () => {
     expect(f.get("timestamps_granularity")).toBe("word");
     expect(f.get("language_code")).toBe("zh");
     expect(f.getAll("keyterms")).toEqual(["西西歪", "吉隆坡"]);
+    // 主稿預設分辨說話者、標出聲音事件
+    expect(f.get("diarize")).toBe("true");
+    expect(f.get("tag_audio_events")).toBe("true");
   });
 
   it("Gemini：interactions、verbatim、逐字時間、音訊用 base64", async () => {
@@ -99,7 +102,7 @@ describe("各家服務的請求格式", () => {
     expect(body.store).toBe(false);
     expect(body.input[0]).toEqual({ type: "audio", mime_type: "audio/wav", data: btoa("x") });
     expect(body.generation_config.transcription_config).toEqual({
-      mode: { type: "verbatim", timestamp_granularities: ["word"] },
+      mode: { type: "verbatim", timestamp_granularities: ["word"], diarization_mode: "speaker" },
       language_codes: ["cmn-Hans-CN"],
     });
   });
@@ -182,8 +185,8 @@ describe("各家回應解析", () => {
       ],
     });
     expect(r.words).toEqual([
-      { text: "你", start: 0.16, end: 0.4 },
-      { text: "好", start: 0.4, end: 0.7 },
+      { text: "你", start: 0.16, end: 0.4, speaker: "spk:0" },
+      { text: "好", start: 0.4, end: 0.7, speaker: "spk:0" },
     ]);
     expect(r.text).toBe("你好");
   });

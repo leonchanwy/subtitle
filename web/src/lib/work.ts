@@ -5,7 +5,9 @@
 // 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
 import { recordTranscribe } from "./history";
-import type { ReviewedCue } from "./review";
+import type { Episode, RunResult } from "./pipeline/types";
+import type { ProofCue } from "./proofread";
+import type { ScriptState } from "./script";
 import { kvDelete, kvGet, kvSet } from "./store";
 import { cuesToSrt, type ChunkResult } from "./transcribe";
 
@@ -21,12 +23,27 @@ export type SavedWork = {
   presetId: string;
   language: string;
   mode: string;
-  cues: ReviewedCue[];
+  /**
+   * 字幕。每句的 marked 是使用者按 M 標記的「之後回來看」（和 AI 的「要確認」分開），
+   * 存在句子裡才會跟著切開、合併、復原一起走；舊的存檔沒有這個欄位，讀進來就是沒有標記。
+   */
+  cues: ProofCue[];
   /** 轉錄的原始結果；太大就不存（只影響重新斷句） */
   result?: ChunkResult | null;
   second?: ChunkResult | null;
   /** 這份字幕下載過了沒有 */
   downloaded: boolean;
+  /** 這集的腳本（可不填；舊存檔沒有）。全文超過 script.ts 的 SCRIPT_SAVE_MAX_CHARS 只存摘要和名詞 */
+  script?: ScriptState;
+  /**
+   * 新流程（Claude 模式）的每句一筆資料：各家候選、分歧、旗標、判斷理由、人改過的原文、說話者名字。
+   * 下載和交給翻譯都從這份產生；舊存檔和依停頓斷句沒有。
+   */
+  episode?: Episode;
+  /** 新流程這次跑的用量、警告和設定（結果檔除了 episode 以外的部分，不含任何 key） */
+  runMeta?: Omit<RunResult, "episode">;
+  /** 「只跑這幾段」填的時間範圍（原文，例如 9:00–11:00） */
+  rangesText?: string;
 };
 
 /** 舊版存在 localStorage 的位置，搬到資料庫後刪掉 */

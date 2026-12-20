@@ -210,6 +210,63 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     clearKeys();
   });
 
+  it("三家分工：預設主稿 ElevenLabs、對照 Gemini、第三家 GPT Transcribe；缺 OpenAI key 退回兩家並說明；時間範圍格式不對不能開始", async () => {
+    localStorage.removeItem("atsub.transcribeProvider");
+    localStorage.removeItem("atsub.thirdListen");
+    setKey("elevenlabs", "el-test");
+    setKey("google", "g-test");
+    setKey("anthropic", "sk-ant-test");
+    await go("#/transcribe");
+    await wait(() => !!container.querySelector("input[type=file]"));
+    const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await wait(() => container.textContent!.includes("這是什麼影片？"));
+    await clickText("下一步");
+    await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+    const main = container.querySelector('[aria-label="轉錄服務"] button[aria-checked="true"]')!;
+    expect(main.textContent).toContain("ElevenLabs");
+    const second = container.querySelector('[aria-label="第二家轉錄服務"] button[aria-checked="true"]')!;
+    expect(second.textContent).toContain("Gemini");
+    const thirdSwitch = container.querySelector<HTMLInputElement>('input[aria-label="有分歧的片段請第三家再聽一次"]')!;
+    expect(thirdSwitch.checked).toBe(true);
+    expect(container.textContent).toContain("還沒填 OpenAI 的 key，這次用兩家加 Claude Opus");
+    const roles = () => container.querySelector('[aria-label="這次的分工"]')!.textContent!;
+    expect(roles()).toContain("主稿：ElevenLabs（文字、逐字時間、說話者）");
+    expect(roles()).not.toContain("第三家");
+    await act(async () => setKey("openai", "sk-test"));
+    expect(container.textContent).not.toContain("還沒填 OpenAI 的 key");
+    expect(roles()).toContain("第三家：GPT Transcribe（只重聽有分歧的片段；沒有 OpenAI key 或關掉就跳過）");
+    expect(roles()).toContain("從三個版本裡選");
+    // 關掉第三家：記在瀏覽器
+    await act(async () => thirdSwitch.click());
+    expect(roles()).not.toContain("第三家");
+    expect(localStorage.getItem("atsub.thirdListen")).toBe("off");
+    // 進階：時間範圍
+    const ranges = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="只跑這幾段的時間範圍"]')!;
+    const setVal = async (el: HTMLTextAreaElement, v: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      await act(async () => {
+        setter.call(el, v);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    const start = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始轉字幕")!;
+    await setVal(ranges, "11:00-9:00");
+    expect(container.textContent).toContain("結束時間要比開始晚");
+    expect(start().disabled).toBe(true);
+    await setVal(ranges, "9:00–11:00\n23:20–26:20");
+    expect(container.textContent).toContain("只送 9:00–11:00、23:20–26:20，共 5:00");
+    // 填了範圍就是測試模式：按一次就跑完整條流程
+    expect(container.textContent).toContain("這是測試模式");
+    const testStart = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始測試這幾段")!;
+    expect(testStart.disabled).toBe(false);
+    clearKeys();
+    localStorage.removeItem("atsub.thirdListen");
+  });
+
   it("CCY 長影片：依停頓斷句、轉繁體、不加標點、句句相接，預覽可以合併", async () => {
     const text = "對，今天我们去吉隆坡吃饭。然后回家";
     const words = elevenWords(text, [0, 12]);
@@ -332,8 +389,8 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     }
   }, 20000);
 
-  it("舊的 #/exactsub 網址：直接用 Claude Opus 校對，只收要改的句子，再加上這集人名", async () => {
-    const text = "今天我们去吉隆坡吃饭然后回家";
+  it("舊的 #/exactsub 網址：直接用 Claude 模式；只有一家時只把有數字、人名的句子交給 Claude 判斷，帶名詞表", async () => {
+    const text = "今天我们花了五十块去吉隆坡";
     const words = elevenWords(text);
     const realFetch = globalThis.fetch;
     const seen: string[] = [];
@@ -347,9 +404,10 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       fetch: async (input, init) => {
         seen.push(String(input instanceof Request ? input.url : input));
         sent = String(init?.body ?? "");
-        const changes = [{ id: 1, op: "edit", text: "今天我們去吉隆坡？", status: "fixed", reason: "問句" }];
+        const ids: string[] = JSON.parse(sent).output_config.format.schema.properties.lines.items.properties.id.enum;
+        const lines = ids.map((id) => ({ id, pick: "none", text: "今天我們花了五十塊去吉隆坡？", lang: "zh", confidence: "high", reason: "問句" }));
         return new Response(
-          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ changes }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ lines }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
@@ -360,13 +418,12 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       localStorage.removeItem("atsub.preset");
       await uploadAndRun("#/exactsub");
       expect(seen.some((u) => u.endsWith("/v1/messages"))).toBe(true);
-      expect(sent).toContain("問句一律用全形？");
-      expect(sent).toContain("只回傳要改的行");
-      expect(sent).not.toContain("另一家語音辨識");
-      expect(sent).toContain("1|");
+      expect(sent).toContain("要定稿的句子");
+      expect(JSON.parse(sent).messages[0].content).toContain("A：今天我們花了五十塊去吉隆坡");
+      expect(sent).not.toContain("B：");
       expect(sent).toContain("種族奇事"); // CCY 預設的專有名詞表
       expect(cueTexts()[0].endsWith("？")).toBe(true);
-      expect(container.textContent).toContain("Claude 校對過");
+      expect(container.textContent).toContain("Claude 判斷過");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -389,12 +446,13 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       baseURL: "https://fake.test",
       fetch: async (_input, init) => {
         sent = String(init?.body ?? "");
-        const changes = [
-          { id: 1, op: "edit", text: "今天我們去吉隆坡", status: "fixed", reason: "地名" },
-          { id: 2, op: "edit", text: "吃飯然後回去", status: "unsure", reason: "兩家聽到的不同" },
+        // Opus 只能選 A（主稿）、B（對照）或在候選的字裡合併
+        const lines = [
+          { id: "l0001", pick: "B", text: "", lang: "zh", confidence: "high", reason: "地名" },
+          { id: "l0002", pick: "B", text: "", lang: "zh", confidence: "low", reason: "兩家聽到的不同" },
         ];
         return new Response(
-          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ changes }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ lines }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
@@ -408,9 +466,9 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       await uploadAndRun("#/transcribe", { opus: true, dualWith: "Gemini" });
       expect(seen.some((u) => u.includes("api.elevenlabs.io"))).toBe(true);
       expect(seen.some((u) => u.includes("googleapis"))).toBe(true);
-      expect(sent).toContain("吉隆坡"); // 第二家的字有送給 Claude
+      expect(JSON.parse(sent).messages[0].content).toContain("B：今天我們去吉隆坡"); // 第二家的字有送給 Claude（已轉繁體）
       expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);
-      expect(container.textContent).toContain("Claude 改了 2 句，都已經先套用，其中 1 句它沒把握");
+      expect(container.textContent).toContain("Claude 看了 2 句有疑問的句子，改了 2 句，都已經先套用，1 句標成要確認");
       expect(container.textContent).toContain("AI 改過");
       expect(container.textContent).toContain("要確認");
       // 不確定的句子：已經先套用建議，可以改回原文，也可以按沒問題
@@ -442,7 +500,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       await wait(() => container.textContent!.includes("這次大概"));
       expect(container.textContent).toContain("ElevenLabs");
       expect(container.textContent).toContain("價格查於 2026-12-20");
-      expect(container.textContent).toContain("Gemini Transcribe 1 的價格我還沒在 Google 官方頁確認");
+      expect(container.textContent).toContain("Gemini Transcribe 1 照 Google 官方的估算");
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -614,7 +672,7 @@ describe("CCY 長影片字幕標準", () => {
 
 describe("轉錄品質：人名、影片資訊、混講", () => {
   it("沒填這集人名時提醒一次但不擋；填了人名、節目和內容會送給轉錄服務和 Claude", async () => {
-    const text = "今天我们和大雅娜去吃饭";
+    const text = "今天我们和Amira去吃饭";
     const words = elevenWords(text);
     const realFetch = globalThis.fetch;
     let form: FormData | null = null;
@@ -626,9 +684,12 @@ describe("轉錄品質：人名、影片資訊、混講", () => {
     setClientOverridesForTests({
       baseURL: "https://fake.test",
       fetch: async (_input, init) => {
-        system = JSON.parse(String(init?.body ?? "{}")).system ?? "";
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        system = (body.system ?? []).map((b: { text: string }) => b.text).join("\n");
+        const ids: string[] = body.output_config.format.schema.properties.lines.items.properties.id.enum;
+        const lines = ids.map((id) => ({ id, pick: "A", text: "", lang: "zh", confidence: "high", reason: "名字對" }));
         return new Response(
-          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ changes: [] }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ lines }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
@@ -669,10 +730,11 @@ describe("轉錄品質：人名、影片資訊、混講", () => {
       await wait(() => container.textContent!.includes("在影片上校對"), 15000);
       // 人名排在專有名詞最前面
       expect(form!.getAll("keyterms").slice(0, 2)).toEqual(["Amira", "Kenji"]);
+      // 有人名的句子交給 Claude 判斷：節目、內容放在節目背景，這集人名排在名詞表最前面，原話照實寫（混講）
       expect(system).toContain("節目：示範節目");
-      expect(system).toContain("這支影片在講：大家聊約會遲到");
-      expect(system).toContain("這集出現的人：Amira、Kenji");
-      expect(system).toContain("編號|語言|字幕");
+      expect(system).toContain("這集在講：大家聊約會遲到");
+      expect(system).toContain("：Amira、Kenji");
+      expect(system).toContain("原話照實寫");
     } finally {
       globalThis.fetch = realFetch;
     }

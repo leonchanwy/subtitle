@@ -13,11 +13,18 @@ const STT_PER_HOUR: Record<string, number | null> = {
   "azure:MAI-Transcribe-2.5": 0.1,
   "azure:MAI-Transcribe-2": 0.1,
   "openai:whisper-1": 0.36,
-  "gemini:gemini-transcribe-1": null,
+  // 官方模型頁：每分鐘 US$0.0045
+  "openai:gpt-transcribe": 0.27,
+  // 官方定價頁照「每秒 25 個音訊 token、每分鐘輸出 175 個 token」估的合計：約每分鐘 US$0.0032（每小時 US$0.19）
+  "gemini:gemini-transcribe-1": 0.19,
 };
 
+/** ElevenLabs 送專有名詞（keyterms）每小時另外加 US$0.05（官方 API 價格頁） */
+const ELEVEN_KEYTERMS_PER_HOUR = 0.05;
+
 export const PRICE_NOTES: Partial<Record<ProviderId, string>> = {
-  gemini: "Gemini Transcribe 1 的價格我還沒在 Google 官方頁確認，沒算進去；AI Studio 有免費額度。",
+  gemini: "Gemini Transcribe 1 照 Google 官方的估算（每小時約 US$0.19，實際照 token 算）；AI Studio 有免費額度，但免費額度的資料會被 Google 拿去改進產品。",
+  openai: "GPT Transcribe 每分鐘 US$0.0045，只算送出去重聽的片段。",
   azure: "Microsoft 的 US$0.10／小時是限時價格。",
   groq: "Groq 每次請求最少算 10 秒。",
 };
@@ -26,9 +33,11 @@ export const PRICE_NOTES: Partial<Record<ProviderId, string>> = {
 const OPUS_IN = 4;
 const OPUS_OUT = 20;
 
-export function sttCost(provider: ProviderId, model: string, minutes: number): number | null {
+export function sttCost(provider: ProviderId, model: string, minutes: number, o: { terms?: boolean } = {}): number | null {
   const p = STT_PER_HOUR[`${provider}:${model}`];
-  return p == null ? null : (p * minutes) / 60;
+  if (p == null) return null;
+  const extra = o.terms && provider === "elevenlabs" ? ELEVEN_KEYTERMS_PER_HOUR : 0;
+  return ((p + extra) * minutes) / 60;
 }
 
 /**
@@ -47,6 +56,36 @@ export function opusCost(minutes: number, withAlt: boolean, mixed = false): numb
   const input = chunks * (mixed ? 2800 : 2400) + chars * tokensPerChar * (withAlt ? 2 : 1) + lines * (mixed ? 5 : 3) + (withAlt ? lines * 6 : 0);
   const output = lines * (withAlt ? 0.28 : 0.22) * 45 + chunks * 2000 + (mixed ? lines * 0.15 * 25 : 0);
   return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
+}
+
+/** 新流程估算用：每分鐘大約幾句（中文每秒約 4 個字、每句平均 6 個字） */
+export const LINES_PER_MINUTE = 40;
+/**
+ * 新流程估算用：要送 Opus 判斷的句子比例（只是假設，實際看各家差多少）。
+ * 有對照：兩家寫法不一樣（含小差異）加上人名、數字、品牌、笑點，抓三成五；
+ * 只有一家：只有高風險和分不出語言的句子，抓一成五。
+ */
+export const JUDGE_SHARE = { dual: 0.35, single: 0.15 } as const;
+
+/**
+ * Opus 判斷 asked 句的費用（新流程，見 pipeline/judge.ts）：
+ * 每 40 句一批；每批送系統提示（規則、節目背景、名詞表、腳本摘要，約 2,000 token；整集一樣會被快取，這裡照原價算，偏高），
+ * 每句送「編號、時間、說話者、語言」約 40 token，每家候選約 8 token（平均 6 個字），前後文約 60 token；
+ * 回傳每句約 45 token 的 JSON，每批另外抓 800 token 思考。
+ * candidates：每句平均幾家候選（第三家只聽一部分，算 0.4 家）。
+ */
+export function judgeCostFor(asked: number, candidates = 2, model = "claude-opus-5-5"): number {
+  if (asked <= 0) return 0;
+  const batches = Math.max(1, Math.ceil(asked / 40));
+  const input = batches * 2000 + asked * (40 + 8 * candidates + 60);
+  const output = asked * 45 + batches * 800;
+  return llmCost(model, input, output) ?? 0;
+}
+
+/** 新流程整集的 Opus 判斷估算：句數 × 要判斷的比例（JUDGE_SHARE） */
+export function judgeCost(minutes: number, o: { second: boolean; third?: boolean }): number {
+  const asked = minutes * LINES_PER_MINUTE * (o.second ? JUDGE_SHARE.dual : JUDGE_SHARE.single);
+  return judgeCostFor(asked, 1 + (o.second ? 1 : 0) + (o.third ? 0.4 : 0));
 }
 
 /** 改成只回傳修改之前（整份重寫）的估算，報告比較用 */
@@ -69,18 +108,57 @@ export function formatUsd(n: number): string {
   return `US$${n.toFixed(2)}`;
 }
 
+// ---------- 這集的腳本 ----------
+
+/** 送給模型整理的腳本最多這麼多字，超過只送前面（摘要只需要題目和流程） */
+export const SCRIPT_MODEL_MAX_CHARS = 60_000;
+
+/**
+ * 整理一份腳本（便宜模型，一次做完名詞分類和摘要）：
+ * 送出：提示詞約 900 token＋腳本（最多 6 萬字，每字約 1.3 token）＋程式抽到的候選詞約 400 token。
+ * 回傳：名詞清單約 60 個加 400 字摘要，加上思考，抓 3,500 token。
+ * 只做一次，之後每段 Opus 校對只帶摘要，不帶整份腳本。
+ */
+export function scriptCost(model: string, chars: number): number | null {
+  const sent = Math.min(chars, SCRIPT_MODEL_MAX_CHARS);
+  return llmCost(model, 900 + sent * 1.3 + 400, 3500);
+}
+
 export type CostLine = { total: number; parts: { label: string; usd: number | null }[]; unknown: string[] };
 
-export function estimate(o: { minutes: number; main: { id: ProviderId; model: string; label: string }; second?: { id: ProviderId; model: string; label: string } | null; opus: boolean; mixed?: boolean }): CostLine {
+/** 第三家（只聽分歧片段）預估要重聽的時間比例：假設一成五（含每段前後的上下文），實際看兩家差多少 */
+export const THIRD_SHARE = 0.15;
+
+type CostService = { id: ProviderId; model: string; label: string };
+
+/**
+ * 這次的總費用：主稿和對照都是整段（或選的時間範圍）的分鐘數；
+ * 第三家只算 share 比例的時間（預設 THIRD_SHARE）；terms 表示有送專有名詞（ElevenLabs 會加價）。
+ */
+export function estimate(o: {
+  minutes: number;
+  main: CostService;
+  second?: CostService | null;
+  third?: (CostService & { share?: number }) | null;
+  opus: boolean;
+  /** 新流程：Opus 只判斷要看的句子（取代 opus 的整份校對估算） */
+  judge?: boolean;
+  mixed?: boolean;
+  terms?: boolean;
+  script?: { model: string; label: string; chars: number } | null;
+}): CostLine {
   const parts: CostLine["parts"] = [];
   const unknown: string[] = [];
   const add = (label: string, usd: number | null) => {
     parts.push({ label, usd });
     if (usd == null) unknown.push(label);
   };
-  add(o.main.label, sttCost(o.main.id, o.main.model, o.minutes));
-  if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes));
-  if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
+  add(o.main.label, sttCost(o.main.id, o.main.model, o.minutes, { terms: o.terms }));
+  if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes, { terms: o.terms }));
+  if (o.third) add(o.third.label, sttCost(o.third.id, o.third.model, o.minutes * (o.third.share ?? THIRD_SHARE)));
+  if (o.judge) add("Claude Opus", judgeCost(o.minutes, { second: !!o.second, third: !!o.third }));
+  else if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
+  if (o.script) add(o.script.label, scriptCost(o.script.model, o.script.chars));
   return { total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), parts, unknown };
 }
 
@@ -212,4 +290,41 @@ export function cardsAiCost(seconds: number, lines?: number): number {
   const input = 1800 + n * 20;
   const output = 2500 + Math.min(40, Math.max(6, n * 0.35)) * 70;
   return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
+}
+
+/** 新框架的翻譯（原文鎖定後才翻）：哪些內容要送模型，由 pipeline/translate.ts 的 planTranslation 算 */
+export type LockedPlanStats = {
+  /** 要送模型的句數（講的語言那一行由程式直接用原話，不算在內） */
+  send: number;
+  /** 這些句子原話的中文字數、拉丁字母字元數 */
+  cjk: number;
+  latin: number;
+  /** 要模型寫馬來文行的句數（華文句、英文句），和這些句子原話的字數 */
+  ms: { n: number; cjk: number; latin: number };
+  /** 要模型寫中文行的句數（馬來文句、英文句的中文意思，和全中文版裡夾雜外語詞的華文句），和這些句子原話的字數 */
+  zh: { n: number; cjk: number; latin: number };
+};
+
+/** 英文、馬來文每個字元大約多少 token */
+const TOKENS_PER_LATIN_CHAR = 0.28;
+
+/**
+ * 新框架的翻譯：
+ * 送出：每批（30 句）提示詞（systemChars 個字）＋前情提要和用到的對照表（約 200 token）＋每句「編號、原話、語言、要寫哪幾行、秒數、上限、組號」（約 28 token 加原話）。
+ * 回傳：只有要寫的那幾行。華文句只回馬來文（中文行程式直接用原話），馬來文句只回中文意思（馬來文行用原話），英文句兩行都回；
+ * 每句約 12 token 的格式。馬來文大約是中文字數的 3.7 倍字元、英文字元數的 1.1 倍；中文意思大約每 3.5 個英文、馬來文字元一個中文字。
+ * 修正：大約四成的馬來文行（太長、沒照對照表）再送一次，和 translateZhMsCost 一樣。
+ */
+export function translateLinesCost(model: string, p: LockedPlanStats, systemChars = 2300): number | null {
+  if (!p.send) return llmCost(model, 0, 0);
+  const batches = Math.max(1, Math.ceil(p.send / 30));
+  const input = batches * (systemChars * TOKENS_PER_CHAR + 200) + p.send * 28 + p.cjk * TOKENS_PER_CHAR + p.latin * TOKENS_PER_LATIN_CHAR;
+  const msOut = p.ms.cjk * 3.7 * 0.25 + p.ms.latin * 1.1 * TOKENS_PER_LATIN_CHAR;
+  const zhOut = p.zh.cjk * TOKENS_PER_CHAR + (p.zh.latin / 3.5) * TOKENS_PER_CHAR;
+  const out = msOut + zhOut + p.send * 12 + batches * THINKING_PER_CALL;
+  const fixLines = p.ms.n * ZHMS_FIX_RATE;
+  const fixCalls = fixLines > 0 ? Math.max(1, Math.ceil(fixLines / 40)) : 0;
+  const fixIn = fixCalls * (900 * TOKENS_PER_CHAR) + fixLines * 70;
+  const fixOut = fixLines * 25 + fixCalls * THINKING_PER_CALL;
+  return llmCost(model, input + fixIn, out + fixOut);
 }

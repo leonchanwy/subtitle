@@ -1,4 +1,5 @@
 // SRT 讀取與輸出，邏輯對應 SubtitleX 的 SubtitleProcessor
+import type { Episode } from "./pipeline/types";
 
 export type Subtitle = { id: string; timestamp: string; text: string };
 
@@ -112,26 +113,49 @@ export function baseName(fileName: string): string {
 
 const HANDOFF_KEY = "atsub.handoff";
 
-/** langs：華馬混講時每句講的語言（"zh"、"ms" 或 "en"），順序和字幕一樣 */
-export function handOff(name: string, content: string, preset?: string, langs?: string[]) {
+/**
+ * langs：華馬混講時每句講的語言（"zh"、"ms" 或 "en"），順序和字幕一樣。
+ * extra.episode：新框架每句一筆的資料（LineRecord），翻譯頁有這份就照鎖定的原文翻，不用 SRT。
+ * 分頁的暫存空間不夠時，拿掉各家候選（翻譯用不到）再存一次。
+ */
+export function handOff(name: string, content: string, preset?: string, langs?: string[], extra?: { episode?: Episode }) {
+  const save = (episode?: Episode) => sessionStorage.setItem(HANDOFF_KEY, JSON.stringify({ name, content, preset, langs, ...(episode ? { episode } : {}) }));
   try {
-    sessionStorage.setItem(HANDOFF_KEY, JSON.stringify({ name, content, preset, langs }));
+    save(extra?.episode);
   } catch {
-    /* ignore */
+    try {
+      const ep = extra?.episode;
+      save(ep ? { ...ep, lines: ep.lines.map((l) => ({ ...l, candidates: [] })) } : undefined);
+    } catch {
+      // 還是放不下：只交 SRT
+      try {
+        save(undefined);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }
 
+/** 交接資料裡的 Episode 看起來對不對（只檢查翻譯頁會用到的欄位） */
+export function isEpisode(v: unknown): v is Episode {
+  const e = v as Episode | null;
+  return !!e && typeof e === "object" && Array.isArray(e.lines) && e.lines.every((l) => !!l && typeof l.id === "string" && typeof l.source === "string" && typeof l.start === "number" && typeof l.end === "number");
+}
+
+export type Handoff = { file: File; preset?: string; langs?: ("zh" | "ms" | "en")[]; episode?: Episode };
+
 /** 取出交接的字幕檔，取一次就清掉；preset 是上一步用的斷句風格（例如 ccy-long） */
-export function takeHandoff(): { file: File; preset?: string; langs?: ("zh" | "ms" | "en")[] } | null {
+export function takeHandoff(): Handoff | null {
   try {
     const raw = sessionStorage.getItem(HANDOFF_KEY);
     if (!raw) return null;
     sessionStorage.removeItem(HANDOFF_KEY);
-    const { name, content, preset, langs } = JSON.parse(raw) as { name: string; content: string; preset?: string; langs?: unknown };
+    const { name, content, preset, langs, episode } = JSON.parse(raw) as { name: string; content: string; preset?: string; langs?: unknown; episode?: unknown };
     if (typeof content !== "string" || !content) return null;
     const file = new File([content], typeof name === "string" && name ? name : "subtitle.srt", { type: "text/plain" });
     const okLangs = Array.isArray(langs) && langs.every((l) => l === "zh" || l === "ms" || l === "en") ? (langs as ("zh" | "ms" | "en")[]) : undefined;
-    return { file, preset: typeof preset === "string" ? preset : undefined, langs: okLangs };
+    return { file, preset: typeof preset === "string" ? preset : undefined, langs: okLangs, ...(isEpisode(episode) ? { episode } : {}) };
   } catch {
     return null;
   }

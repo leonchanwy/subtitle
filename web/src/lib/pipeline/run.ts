@@ -1,0 +1,488 @@
+// 新框架的編排：主稿、對照各自轉錄 → 按時間對齊 → 名詞表 → 分歧和旗標 → 第三家重聽分歧片段 → Opus 只從候選裡選 → 收尾。
+// 程式管時間碼、比對和檢查；模型只做聽寫和判斷；每一步的結果和用量都記進 Episode 和 RunResult。
+// 這個檔案不碰畫面：各家轉錄、第三家、判斷都由呼叫的人注入（deps），網站（Transcribe.tsx）和命令列用同一個函式。
+// 鎖定原文和翻譯不在這裡：人看過、改完之後才鎖定（lock.ts），鎖定後才翻譯。
+import type { CandidateSource, ClipTranscript, Episode, LineRecord, RunResult, SourceTranscript, StageName } from "./types";
+import { attachClip, attachTranscript, buildLines } from "./align";
+import { type ClipOptions as PickOptions, type ThirdClip, markDivergence, pickThirdClips } from "./diverge";
+import { computeFlags, isHighRisk } from "./flags";
+import { applyGlossary } from "./glossaryLayer";
+import { DEFAULT_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
+import type { NormalizeOptions } from "./normalize";
+import { type StageInputs, computeStageHashes, markStage } from "./stages";
+import { buildRunResult } from "./runResult";
+import { type SegmentOptions, applyVariants } from "../presets";
+import { cleanForLang } from "../lang";
+import { type TimeRange, rangesSeconds } from "../ranges";
+import { type ChunkResult, type ProviderDef, type ProviderId, type TranscribeOptions, chunksFor, isMostlyCjk, transcribeChunks } from "../transcribe";
+import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
+import { judgeCostFor, sttCost } from "../cost";
+import { TARGET_SAMPLE_RATE } from "../audio";
+
+// ---------- 注入的服務 ----------
+
+type Hooks = { signal?: AbortSignal; onProgress?: (fraction: number) => void };
+
+/** 一家整段轉錄服務（主稿或對照）。回傳的時間要是整集的時間軸（只跑幾段時已經加回範圍的位置）。 */
+export type PipelineTranscriber = {
+  /** 服務代號，例如 elevenlabs、gemini（費用照 cost.ts 的價格表算） */
+  provider: string;
+  model: string;
+  /** 畫面上的名字，例如 ElevenLabs */
+  label?: string;
+  /** 有送專有名詞（ElevenLabs 會加價） */
+  sendsTerms?: boolean;
+  run(pcm: Float32Array, ranges: TimeRange[] | null, hooks: Hooks): Promise<ChunkResult>;
+};
+
+/** 第三家：只聽分歧片段（沒有逐字時間也可以） */
+export type PipelineThird = {
+  provider: string;
+  model: string;
+  label?: string;
+  run(clips: Clip[], ctx: ClipContext, hooks: Hooks): Promise<ClipsOutcome>;
+};
+
+/** Opus 判斷 */
+export type PipelineJudge = {
+  model: string;
+  run(
+    lines: LineRecord[],
+    o: { terms: string[]; scriptSummary?: string; background: string; replacements: [string, string][]; punct: SegmentOptions["punct"]; normalize: NormalizeOptions; signal?: AbortSignal; onProgress?: (done: number, total: number) => void },
+  ): Promise<JudgeOutcome>;
+};
+
+export type PipelineDeps = {
+  main: PipelineTranscriber;
+  /** 對照；沒有就只用主稿（judge 只標高風險、找候選以外的字） */
+  second?: PipelineTranscriber | null;
+  /** 第三家；沒有就跳過重聽 */
+  third?: PipelineThird | null;
+  /** Opus 判斷；沒有就全部用主稿，要判斷的句子標成要確認 */
+  judge?: PipelineJudge | null;
+  /** 簡體轉繁體（瀏覽器用 checks.ts 的 loadToTraditional，Node 可以用 normalize.ts 的 simpleToTraditional） */
+  toTraditional?: (s: string) => string;
+  /** 切第三家的片段，預設 thirdListen.ts 的 buildClips（測試可以換掉） */
+  cutClips?: (pcm: Float32Array, windows: TimeRange[], sampleRate: number) => Clip[];
+};
+
+// ---------- 輸入和選項 ----------
+
+export type PipelineInput = {
+  /** 來源檔名（寫進結果檔） */
+  sourceName: string;
+  /** 16kHz 單聲道取樣 */
+  pcm: Float32Array;
+  sampleRate?: number;
+  /**
+   * 斷句參數（optionsFromPreset 的結果）。也可以給函式：拿到主稿的文字後才決定
+   * （optionsFromPreset 遇到不是中文的影片會把字數上限放寬）。
+   */
+  segment: SegmentOptions | ((sampleText: string) => SegmentOptions);
+  /** 這集的名詞（Episode.terms：這集人名在前、名詞表、腳本確認的詞） */
+  terms: string[];
+  /** 人名（名詞表的主持人和來賓、這集人名），給旗標和第三家用 */
+  names?: string[];
+  /** 品牌、節目名，給旗標用 */
+  brands?: string[];
+  /** 名詞表的「聽錯=正確」 */
+  replacements?: [string, string][];
+  /** 用字表（什麽=什麼），收尾時套用，馬來文句不套 */
+  variants?: [string, string][];
+  /** 腳本摘要（只放摘要，不放整份腳本） */
+  scriptSummary?: string;
+  show?: string;
+  topic?: string;
+  /** 使用者給 Claude 的額外說明，接在節目背景後面 */
+  extraPrompt?: string;
+  /** 長度和時間上限（照斷句風格）；沒給的照斷句參數的 maxChars、minDuration */
+  limits?: { maxChars?: number; minDuration?: number; msMaxChars?: number };
+  /** 華馬英混講：收尾時照每句的語言清理標點 */
+  mixed?: boolean;
+  /** 中文轉繁體（主稿和對照的字） */
+  toTraditional?: boolean;
+  /** 網站版本 */
+  appVersion: string;
+  /** 聲音的識別（檔名、大小、修改時間），算階段雜湊用 */
+  audioId?: unknown;
+  /** 其他要記進結果檔的設定（不要放 key；放了也會被拿掉） */
+  settings?: Record<string, unknown>;
+};
+
+export type PipelineProgress = {
+  stage: StageName | "prepare";
+  /** 白話的說明，例如「ElevenLabs 和 Gemini 同時轉錄中…」 */
+  label: string;
+  /** 這一步做了多少（0–1） */
+  fraction: number;
+};
+
+export type PipelineOptions = {
+  /** 只跑這幾段（整集時間軸）；null 是整集 */
+  ranges?: TimeRange[] | null;
+  /** 預算上限（美元）：下一步估計會超過就停，回傳已完成的部分 */
+  budgetUsd?: number | null;
+  onProgress?: (p: PipelineProgress) => void;
+  signal?: AbortSignal;
+  /** 重用已經轉錄好的結果（例如改了斷句設定重新判斷），就不再呼叫那一家 */
+  reuse?: { main?: ChunkResult | null; second?: ChunkResult | null };
+  /** 挑第三家片段的參數（diverge.ts 的 pickThirdClips） */
+  clipOptions?: PickOptions;
+  /** 開始前估算的費用（記進結果檔對照實際用量） */
+  estimate?: unknown;
+};
+
+export type PipelineRun = {
+  /** 結果檔（不含任何 key） */
+  result: RunResult;
+  /** 主稿和對照的原始結果（已轉繁體），存檔和改斷句設定時重用 */
+  main: ChunkResult | null;
+  second: ChunkResult | null;
+  /** 沒有擋住流程、但要讓人知道的事（例如對照失敗、第三家有幾段沒聽） */
+  warnings: string[];
+  /** 因為預算停下來：停在哪一步、為什麼 */
+  stopped?: { stage: StageName; message: string };
+};
+
+/** 預算停下時的錯誤代號（給畫面判斷） */
+export class PipelineError extends Error {}
+
+const abortError = () => new DOMException("已停止", "AbortError");
+
+/** 結果檔裡的轉錄原始結果：逐字壓成 [字, 開始, 結束, 說話者] */
+function compactTranscript(t: ChunkResult | null, p?: { provider: string; model: string }) {
+  if (!t) return null;
+  const r = (x: number) => Math.round(x * 1000) / 1000;
+  return {
+    ...(p ? { provider: p.provider, model: p.model } : {}),
+    text: t.text,
+    words: t.words.map((w) => (w.speaker ? [w.text, r(w.start), r(w.end), w.speaker] : [w.text, r(w.start), r(w.end)])),
+    ...(t.segments.length ? { segments: t.segments.map((s) => [s.text, r(s.start), r(s.end)]) } : {}),
+    ...(t.events?.length ? { events: t.events.map((e) => [e.type, r(e.start), r(e.end)]) } : {}),
+  };
+}
+
+function toSource(t: ChunkResult, source: CandidateSource, spec: { provider: string; model: string }): SourceTranscript {
+  return {
+    source,
+    provider: spec.provider,
+    model: spec.model,
+    words: t.words.map((w) => ({ text: w.text, start: w.start, end: w.end, ...(w.speaker ? { speaker: w.speaker } : {}) })),
+    segments: t.segments.map((s) => ({ text: s.text, start: s.start, end: s.end, ...(s.speaker ? { speaker: s.speaker } : {}) })),
+    text: t.text,
+  };
+}
+
+/** 轉錄結果的中文轉繁體（逐字、片段、全文） */
+function traditional(t: ChunkResult, conv: (s: string) => string): ChunkResult {
+  return { ...t, words: t.words.map((w) => ({ ...w, text: conv(w.text) })), segments: t.segments.map((s) => ({ ...s, text: conv(s.text) })), text: conv(t.text) };
+}
+
+/** 節目背景：預設背景加上節目名、這集在講什麼、使用者的額外說明 */
+export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt">): string {
+  return [DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
+    .filter(Boolean)
+    .join("");
+}
+
+/**
+ * 收尾（純程式）：混講時照每句的語言清理標點（馬來文、英文句用半形），再套用字表（馬來文句不套）。
+ * 人改過的句子不動；只改原文，不改判斷紀錄。
+ */
+export function finishLines(lines: LineRecord[], o: { punct: SegmentOptions["punct"]; mixed?: boolean; variants?: [string, string][] }): LineRecord[] {
+  return lines.map((l) => {
+    if (l.decision?.by === "human") return l;
+    let t = l.source;
+    if (o.mixed) t = cleanForLang(t, o.punct, l.lang);
+    if (o.variants?.length && l.lang !== "ms") t = applyVariants(t, o.variants);
+    return t === l.source ? l : { ...l, source: t };
+  });
+}
+
+/**
+ * 沒有 Opus 判斷時：要判斷的句子用主稿，標成要確認；其他直接用主稿定案。
+ */
+export function decideWithoutJudge(lines: LineRecord[], normalize: NormalizeOptions): LineRecord[] {
+  return autoDecide(lines, { normalize }).map((l) =>
+    l.decision ? l : { ...l, status: l.status === "reviewed" || l.status === "marked" ? l.status : "needs_review", decision: { by: "main", picked: "main", confidence: "low", reason: "沒有交給 Claude 判斷" } },
+  );
+}
+
+/**
+ * 跑完整條流程，回傳結果檔和原始結果。
+ * 1. 主稿、對照同時轉錄（只送 ranges 的幾段；reuse 有的就不再轉錄）。主稿失敗就丟錯；對照失敗記一行警告，只用主稿繼續。
+ * 2. 用主稿斷句（buildLines），對照按時間放進每句（attachTranscript），套用名詞表（applyGlossary），算分歧（markDivergence）和旗標（computeFlags）。
+ * 3. 第三家：挑片段（pickThirdClips；有對照時挑分歧加有人名旗標的句子，只有一家時挑人名、數字、品牌、笑點），
+ *    切出聲音送出，結果放回句子（attachClip），標出只出現在提示裡的詞（markHintOnly），再算一次旗標。沒有第三家就跳過。
+ * 4. Opus 判斷（只送要判斷的句子）；失敗記一行警告，全部用主稿、要判斷的句子標成要確認。
+ * 5. 收尾（finishLines）。
+ * 每一步跑完記下階段雜湊（stages.ts）和用量；預算上限：下一步估計會超過就停，後面花錢的步驟都不跑，回傳已完成的部分。
+ */
+export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts: PipelineOptions = {}): Promise<PipelineRun> {
+  const rate = input.sampleRate ?? TARGET_SAMPLE_RATE;
+  const ranges = opts.ranges?.length ? opts.ranges : null;
+  const seconds = ranges ? rangesSeconds(ranges) : input.pcm.length / rate;
+  const minutes = seconds / 60;
+  const warnings: string[] = [];
+  const usage: RunResult["usage"] = [];
+  let stopped: PipelineRun["stopped"];
+  const signal = opts.signal;
+  const check = () => {
+    if (signal?.aborted) throw abortError();
+  };
+  const progress = (stage: PipelineProgress["stage"], label: string, fraction: number) => opts.onProgress?.({ stage, label, fraction });
+  const spent = () => usage.reduce((s, u) => s + (u.costUsd ?? 0), 0);
+  const fits = (next: number | null) => opts.budgetUsd == null || spent() + (next ?? 0) <= opts.budgetUsd + 1e-9;
+  const stop = (stage: StageName, what: string, est: number | null) => {
+    stopped = { stage, message: `${what}估計要 US$${(est ?? 0).toFixed(2)}，加上已經花的 US$${spent().toFixed(2)} 會超過預算 US$${(opts.budgetUsd ?? 0).toFixed(2)}，所以停在這裡。前面做完的部分照樣保留。` };
+  };
+  const replacements = input.replacements ?? [];
+  const norm: NormalizeOptions = { toTraditional: deps.toTraditional, replacements };
+  const conv = input.toTraditional && deps.toTraditional ? deps.toTraditional : null;
+  const limits = () => ({ maxChars: input.limits?.maxChars ?? segment.maxChars, minDuration: input.limits?.minDuration ?? segment.minDuration, msMaxChars: input.limits?.msMaxChars });
+  const flagCtx = () => ({ names: input.names ?? [], brands: input.brands ?? [], limits: limits(), normalize: norm });
+  const clipCtx: ClipContext = { show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
+  const hints = clipKeywords(clipCtx);
+  const background = judgeBackground(input);
+
+  // 斷句參數拿到主稿的文字才決定（見 PipelineInput.segment）；預算停在轉錄前時用空字串算
+  let segment: SegmentOptions = typeof input.segment === "function" ? input.segment("") : input.segment;
+  // 階段雜湊：記下每一步用了什麼輸入
+  const stageInputs = (): StageInputs => ({
+    audio: { id: input.audioId ?? input.sourceName, ranges },
+    main: { provider: deps.main.provider, model: deps.main.model, terms: deps.main.sendsTerms ? input.terms : [] },
+    second: deps.second ? { provider: deps.second.provider, model: deps.second.model } : null,
+    segment,
+    replacements,
+    third: deps.third ? { provider: deps.third.provider, model: deps.third.model, clip: opts.clipOptions ?? null, hints } : null,
+    terms: input.terms,
+    scriptSummary: input.scriptSummary ?? "",
+    judge: deps.judge ? { model: deps.judge.model, background } : null,
+  });
+  let hashes: Record<StageName, string> | null = null;
+  let episode: Episode = { v: 1, ranges, lines: [], terms: input.terms, ...(input.scriptSummary?.trim() ? { scriptSummary: input.scriptSummary.trim() } : {}) };
+  const done = (stage: StageName) => {
+    hashes ??= computeStageHashes(stageInputs());
+    episode = markStage(episode, stage, hashes[stage]);
+  };
+
+  // ---------- 1. 轉錄 ----------
+  check();
+  const sttEst = (t: PipelineTranscriber) => sttCost(t.provider as ProviderId, t.model, minutes, { terms: t.sendsTerms });
+  const reuseMain = opts.reuse?.main ?? null;
+  const reuseSecond = opts.reuse?.second ?? null;
+  let secondSpec = deps.second ?? null;
+  if (!reuseMain && !fits(sttEst(deps.main))) {
+    stop("transcribe-main", `主稿（${deps.main.label ?? deps.main.provider}）`, sttEst(deps.main));
+    return finish(null, null, []);
+  }
+  if (secondSpec && !reuseSecond && !fits((reuseMain ? 0 : (sttEst(deps.main) ?? 0)) + (sttEst(secondSpec) ?? 0))) {
+    warnings.push(`對照（${secondSpec.label ?? secondSpec.provider}）會超過預算，這次只用主稿。`);
+    secondSpec = null;
+  }
+  const names = [deps.main.label ?? deps.main.provider, ...(secondSpec && !reuseSecond ? [secondSpec.label ?? secondSpec.provider] : [])];
+  const prog = [reuseMain ? 1 : 0, reuseSecond || !secondSpec ? 1 : 0];
+  const report = () => progress("transcribe-main", names.length > 1 ? `${names.join(" 和 ")} 同時轉錄中…` : `${names[0]} 轉錄中…`, secondSpec ? (prog[0] + prog[1]) / 2 : prog[0]);
+  if (!reuseMain || (secondSpec && !reuseSecond)) report();
+  const [mainRaw0, secondRaw0] = await Promise.all([
+    reuseMain ? Promise.resolve(reuseMain) : deps.main.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[0] = f), report()) }),
+    reuseSecond
+      ? Promise.resolve(reuseSecond)
+      : secondSpec
+        ? secondSpec.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[1] = f), report()) }).catch((e: unknown) => {
+            if ((e as Error)?.name === "AbortError" || signal?.aborted) throw e;
+            warnings.push(`對照（${secondSpec!.label ?? secondSpec!.provider}）沒有完成，這次只用主稿：${String((e as Error)?.message ?? e).slice(0, 200)}`);
+            return null;
+          })
+        : Promise.resolve(null),
+  ]);
+  check();
+  if (!mainRaw0.words.length && !mainRaw0.segments.length) throw new PipelineError(`${deps.main.label ?? deps.main.provider} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
+  const sample = mainRaw0.text || mainRaw0.words.map((w) => w.text).join("");
+  if (typeof input.segment === "function") segment = input.segment(sample);
+  const toTrad = conv && (isMostlyCjk(sample) || input.mixed);
+  const mainRaw = toTrad ? traditional(mainRaw0, conv) : mainRaw0;
+  const secondRaw = secondRaw0 && toTrad ? traditional(secondRaw0, conv) : secondRaw0;
+  if (!reuseMain) usage.push({ provider: deps.main.provider, model: deps.main.model, stage: "transcribe-main", seconds: Math.round(seconds * 10) / 10, costUsd: sttEst(deps.main) });
+  done("transcribe-main");
+  const secondUsed = secondRaw ? (reuseSecond ? (deps.second ?? secondSpec) : secondSpec) : null;
+  if (secondRaw && secondUsed) {
+    if (!reuseSecond) usage.push({ provider: secondUsed.provider, model: secondUsed.model, stage: "transcribe-second", seconds: Math.round(seconds * 10) / 10, costUsd: sttEst(secondUsed) });
+    done("transcribe-second");
+  }
+
+  // ---------- 2. 對齊、名詞表、分歧、旗標 ----------
+  progress("align", "按時間對齊各家、找分歧…", 0);
+  let lines = buildLines(toSource(mainRaw, "main", deps.main), { segment, protect: input.terms });
+  if (secondRaw && secondUsed) lines = attachTranscript(lines, toSource(secondRaw, "second", secondUsed), norm);
+  done("align");
+  lines = applyGlossary(lines, replacements, { toTraditional: deps.toTraditional });
+  done("glossary");
+  lines = markDivergence(lines, { normalize: norm });
+  lines = computeFlags(lines, flagCtx());
+  progress("align", "按時間對齊各家、找分歧…", 1);
+
+  // ---------- 3. 第三家 ----------
+  const thirdClips: { start: number; end: number; targetIds: string[]; text?: string; error?: string }[] = [];
+  if (deps.third) {
+    check();
+    const single = !secondRaw;
+    const clips: ThirdClip[] = pickThirdClips(lines, {
+      duration: input.pcm.length / rate,
+      // 有對照：分歧之外，也重聽有人名旗標的句子（各家寫的名字不一樣）；只有一家：重聽人名、數字、品牌、笑點
+      extra: single ? isHighRisk : (l) => l.flags.includes("name"),
+      ...opts.clipOptions,
+    });
+    if (clips.length) {
+      const clipSec = clips.reduce((s, c) => s + (c.end - c.start), 0);
+      const est = sttCost(deps.third.provider as ProviderId, deps.third.model, clipSec / 60);
+      if (!fits(est)) stop("relisten", `第三家重聽 ${clips.length} 段`, est);
+      else {
+        const label = deps.third.label ?? deps.third.provider;
+        progress("relisten", `${label} 重聽 ${clips.length} 段${single ? "要看的" : "有分歧的"}片段…`, 0);
+        const cut = deps.cutClips ?? ((pcm: Float32Array, w: TimeRange[], sr: number) => buildClips(pcm, w, { padSec: 0.25, minSec: 5, maxSec: 12, sampleRate: sr }));
+        // 一個時間窗可能被切成幾段（太長時）；記下每段屬於哪個窗
+        const pieces: { clip: Clip; from: number }[] = clips.flatMap((c, k) => cut(input.pcm, [{ start: c.start, end: c.end }], rate).map((clip) => ({ clip, from: k })));
+        const out = await deps.third.run(
+          pieces.map((p) => p.clip),
+          clipCtx,
+          { signal, onProgress: (f) => progress("relisten", `${label} 重聽 ${clips.length} 段${single ? "要看的" : "有分歧的"}片段…`, f) },
+        );
+        check();
+        const byClip = new Map<number, string[]>();
+        for (const r of out.results) {
+          const k = pieces[r.index]?.from;
+          if (k === undefined) continue;
+          const piece = pieces[r.index].clip;
+          const ct: ClipTranscript = { start: piece.start, end: piece.end, text: r.text, hints };
+          lines = attachClip(lines, { source: "third", provider: deps.third.provider, model: deps.third.model }, ct, norm);
+          byClip.set(k, [...(byClip.get(k) ?? []), r.text]);
+        }
+        const failedBy = new Map<number, string>();
+        for (const f of out.failures) {
+          const k = pieces[f.index]?.from;
+          if (k !== undefined) failedBy.set(k, f.message);
+        }
+        clips.forEach((c, k) => thirdClips.push({ start: c.start, end: c.end, targetIds: c.targetIds, ...(byClip.has(k) ? { text: byClip.get(k)!.join(" ") } : {}), ...(failedBy.has(k) ? { error: failedBy.get(k) } : {}) }));
+        if (out.failures.length) {
+          const first = out.failures[0].message;
+          warnings.push(`第三家有 ${out.failures.length} 段沒有重聽，那幾句由前${single ? "一" : "兩"}家和 Claude 決定：${first}`);
+        }
+        lines = markHintOnly(lines, hints, norm);
+        lines = computeFlags(lines, flagCtx());
+        usage.push({ provider: deps.third.provider, model: deps.third.model, stage: "relisten", seconds: Math.round(out.seconds * 10) / 10, costUsd: out.costUsd });
+        done("relisten");
+      }
+    }
+  }
+
+  // ---------- 4. Opus 判斷 ----------
+  if (deps.judge && !stopped) {
+    check();
+    const asked = lines.filter((l) => needsJudge(l, { normalize: norm })).length;
+    const perLine = 1 + (secondRaw ? 1 : 0) + (thirdClips.length ? 0.4 : 0);
+    const est = judgeCostFor(asked, perLine, deps.judge.model);
+    if (!fits(est)) stop("judge", `Claude Opus 判斷 ${asked} 句`, est);
+    else {
+      progress("judge", asked ? `Claude Opus 判斷 ${asked} 句有疑問的句子…` : "各家寫法一致，不用交給 Claude 判斷…", 0);
+      try {
+        const out = await deps.judge.run(lines, {
+          terms: input.terms,
+          scriptSummary: input.scriptSummary,
+          background,
+          replacements,
+          punct: segment.punct,
+          normalize: norm,
+          signal,
+          onProgress: (d, t) => progress("judge", `Claude Opus 判斷 ${asked} 句有疑問的句子…`, t ? d / t : 1),
+        });
+        lines = out.lines;
+        usage.push(judgeUsageRow(out.usage, deps.judge.model));
+        if (out.failures.length) warnings.push(`Claude 有 ${out.failures.reduce((s, f) => s + f.ids.length, 0)} 句沒有判斷完，先用主稿的寫法並標成要確認：${out.failures[0].message.slice(0, 160)}`);
+        done("judge");
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError" || signal?.aborted) throw e;
+        warnings.push(`Claude 判斷沒有完成，先用主稿的寫法，要判斷的句子標成要確認：${String((e as Error)?.message ?? e).slice(0, 200)}`);
+      }
+    }
+  }
+  if (!lines.every((l) => l.decision)) lines = decideWithoutJudge(lines, norm);
+
+  // ---------- 5. 收尾 ----------
+  lines = finishLines(lines, { punct: segment.punct, mixed: input.mixed, variants: input.variants });
+  return finish(mainRaw, secondRaw, lines, thirdClips, secondUsed);
+
+  function finish(m: ChunkResult | null, s: ChunkResult | null, ls: LineRecord[], clips: typeof thirdClips = [], secondUsed: PipelineTranscriber | null = null): PipelineRun {
+    episode = { ...episode, lines: ls };
+    const result = buildRunResult({
+      appVersion: input.appVersion,
+      sourceName: input.sourceName,
+      duration: Math.round((input.pcm.length / rate) * 1000) / 1000,
+      episode,
+      usage,
+      settings: {
+        ...input.settings,
+        ranges,
+        seconds: Math.round(seconds * 10) / 10,
+        services: {
+          main: { provider: deps.main.provider, model: deps.main.model },
+          second: secondUsed ? { provider: secondUsed.provider, model: secondUsed.model } : null,
+          third: deps.third ? { provider: deps.third.provider, model: deps.third.model } : null,
+          judge: deps.judge ? { model: deps.judge.model } : null,
+        },
+        segment,
+        limits: limits(),
+        replacements,
+        background,
+        thirdHints: deps.third ? hints : [],
+        thirdClips: clips,
+        transcripts: { main: compactTranscript(m, deps.main), second: compactTranscript(s, secondUsed ?? undefined) },
+        ...(opts.estimate !== undefined ? { estimate: opts.estimate } : {}),
+        ...(opts.budgetUsd != null ? { budgetUsd: opts.budgetUsd } : {}),
+        costUsd: Math.round(spent() * 10000) / 10000,
+        warnings,
+        ...(stopped ? { stopped } : {}),
+      },
+    });
+    return { result, main: m, second: s, warnings, ...(stopped ? { stopped } : {}) };
+  }
+}
+
+// ---------- 預設的服務（網站和命令列都可以用） ----------
+
+/** 用 transcribe.ts 的服務定義包成主稿或對照：照 ranges 切段送出，時間加回整集 */
+export function providerTranscriber(def: ProviderDef, o: TranscribeOptions, x: { fetchImpl?: typeof fetch; sampleRate?: number; sleep?: (ms: number) => Promise<void> } = {}): PipelineTranscriber {
+  return {
+    provider: def.id,
+    model: o.model,
+    label: def.short,
+    sendsTerms: def.supportsTerms && !!o.terms?.length,
+    run: (pcm, ranges, hooks) =>
+      transcribeChunks(def, o, chunksFor(pcm, def.chunkSec, ranges, x.sampleRate ?? TARGET_SAMPLE_RATE), {
+        signal: hooks.signal,
+        fetchImpl: x.fetchImpl,
+        ...(x.sleep ? { sleep: x.sleep } : {}),
+        onProgress: (d, t) => hooks.onProgress?.(t ? d / t : 0),
+      }),
+  };
+}
+
+/** OpenAI GPT Transcribe 當第三家 */
+export function gptThird(apiKey: string, x: { model?: string; fetchImpl?: typeof fetch; concurrency?: number; sleep?: (ms: number) => Promise<void> } = {}): PipelineThird {
+  const model = x.model ?? GPT_TRANSCRIBE_MODEL;
+  return {
+    provider: "openai",
+    model,
+    label: "GPT Transcribe",
+    run: (clips, ctx, hooks) => transcribeClips(apiKey, clips, { ...ctx, model }, { signal: hooks.signal, fetchImpl: x.fetchImpl, concurrency: x.concurrency, ...(x.sleep ? { sleep: x.sleep } : {}), onProgress: (d, t) => hooks.onProgress?.(t ? d / t : 1) }),
+  };
+}
+
+/** Claude Opus 判斷（judge.ts 的 judgeLines） */
+export function claudeJudge(apiKey: string, x: { model?: string; effort?: "low" | "medium" | "high"; batchSize?: number } = {}): PipelineJudge {
+  const model = x.model ?? JUDGE_MODEL;
+  return {
+    model,
+    run: (lines, o) => judgeLines(lines, { ...o, apiKey, model, effort: x.effort, batchSize: x.batchSize }),
+  };
+}

@@ -1,11 +1,15 @@
 // 影音轉字幕：可以切換不同的轉錄服務。全部從使用者的瀏覽器直接呼叫，key 用使用者自己的。
-import type { AudioChunk } from "./audio";
+import { type AudioChunk, TARGET_SAMPLE_RATE, splitToChunks } from "./audio";
+import { type TimeRange, rangeChunks } from "./ranges";
 import type { Provider as KeyId } from "./keys";
 import { msToSrtTime } from "./timesync";
 
-export type Word = { text: string; start: number; end: number };
-export type Segment = { text: string; start: number; end: number };
-export type ChunkResult = { words: Word[]; segments: Segment[]; text: string };
+/** speaker：轉錄服務給的說話者編號（例如 ElevenLabs 的 speaker_0、Gemini 的 spk_1），沒有就不放 */
+export type Word = { text: string; start: number; end: number; speaker?: string };
+export type Segment = { text: string; start: number; end: number; speaker?: string };
+/** 笑聲、掌聲、音樂這類聲音事件：只留在結果裡給後面參考，不寫進字幕文字 */
+export type SoundEvent = { type: string; text: string; start: number; end: number };
+export type ChunkResult = { words: Word[]; segments: Segment[]; text: string; events?: SoundEvent[] };
 export type Cue = { start: number; end: number; text: string; lang?: "zh" | "ms" | "en"; langUnsure?: boolean };
 
 export type TranscribeOptions = {
@@ -16,6 +20,8 @@ export type TranscribeOptions = {
   terms?: string[];
   temperature?: number;
   endpoint?: string; // Azure 資源網址
+  /** 分辨說話者（服務支援時才送）；沒填當作 true */
+  diarize?: boolean;
 };
 
 export type ProviderId = "groq" | "elevenlabs" | "gemini" | "xai" | "azure" | "openai";
@@ -34,6 +40,10 @@ export type ProviderDef = {
   chunkSec: number;
   supportsPrompt: boolean;
   supportsTerms: boolean;
+  /** 能分辨說話者（混音也行），以及官方寫的限制 */
+  speakers?: { max: number; note: string };
+  /** 能標出笑聲等聲音事件 */
+  soundEvents?: boolean;
   needsEndpoint?: boolean;
   note: string;
   buildRequest: (o: TranscribeOptions, chunk: Blob) => Promise<{ url: string; init: RequestInit }>;
@@ -65,7 +75,6 @@ const GEMINI_LANG: Record<string, string> = {
 export function singleLanguage(code: string): string {
   return code === "zh+ms" ? "" : code;
 }
-
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === "object" ? (v as Json) : {});
@@ -106,7 +115,58 @@ function parseWhisper(json: unknown): ChunkResult {
       return { text: str(x.word).trim(), start: num(x.start), end: num(x.end) };
     })
     .filter((w) => w.text);
-  return { words, segments: segments.filter((s) => s.text), text: str(j.text).trim() };
+  return separateSoundTags({ words, segments: segments.filter((s) => s.text), text: str(j.text).trim() });
+}
+
+// ---------- 聲音事件 ----------
+
+/** 常見的聲音標記，例如 (laughter)、[笑聲]、（掌聲）。只認得這些字，不會把一般括號裡的話當成聲音。 */
+const SOUND_WORDS =
+  "laughter|laughs?|laughing|chuckles?|giggles?|applause|clapping|music|cough(?:s|ing)?|sighs?|breath(?:ing)?|inhales?|exhales?|crosstalk|silence|noise|background noise|footsteps|cheering|crying|screams?|whistl(?:e|es|ing)|beep|sniff(?:s|ing)?|笑聲|笑|大笑|掌聲|鼓掌|音樂|咳嗽|嘆氣|歡呼|噪音|雜音|靜音";
+const SOUND_TAG = new RegExp(`[(\\[（【]\\s*(?:${SOUND_WORDS})\\s*[)\\]）】]`, "giu");
+const SOUND_ONLY = new RegExp(`^[(\\[（【]\\s*(${SOUND_WORDS})\\s*[)\\]）】]$`, "iu");
+
+/** 這個字是不是只有一個聲音標記（例如 "(laughter)"） */
+export function isSoundTag(text: string): boolean {
+  return SOUND_ONLY.test(text.trim());
+}
+
+/** 從文字裡拿掉聲音標記，字幕不顯示「(laughter)」這類東西 */
+export function stripSoundTags(text: string): string {
+  // 標記兩邊是英文、馬來文的字才留一個空白，中文之間直接接起來
+  const latin = /[A-Za-z0-9]/;
+  return text
+    .replace(SOUND_TAG, (m: string, ...rest: unknown[]) => {
+      const at = rest[rest.length - 2] as number;
+      const whole = rest[rest.length - 1] as string;
+      return latin.test(whole[at - 1] ?? "") && latin.test(whole[at + m.length] ?? "") ? " " : "";
+    })
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/ *\n */g, "\n")
+    .trim();
+}
+
+/** "(Laughter)" → "laughter"；ElevenLabs 的事件也可能是其他字，照原樣去掉括號、轉小寫 */
+export function soundType(text: string): string {
+  return (
+    text
+      .trim()
+      .replace(/^[(\[（【]\s*|\s*[)\]）】]$/g, "")
+      .toLowerCase() || "sound"
+  );
+}
+
+/** 把混在逐字結果裡的聲音標記移到 events，字的部分不留標記 */
+export function separateSoundTags(r: ChunkResult): ChunkResult {
+  const events: SoundEvent[] = [...(r.events ?? [])];
+  const words: Word[] = [];
+  for (const w of r.words) {
+    if (isSoundTag(w.text)) events.push({ type: soundType(w.text), text: w.text.trim(), start: w.start, end: w.end });
+    else words.push(w);
+  }
+  const segments = r.segments.map((x) => ({ ...x, text: stripSoundTags(x.text) })).filter((x) => x.text);
+  events.sort((a, b) => a.start - b.start);
+  return { ...r, words, segments, text: stripSoundTags(r.text), ...(events.length ? { events } : {}) };
 }
 
 // ---------- 各家服務 ----------
@@ -150,16 +210,22 @@ export const PROVIDERS: ProviderDef[] = [
       { id: "scribe_v3", label: "scribe_v3（最新）" },
       { id: "scribe_v2", label: "scribe_v2" },
     ],
-    chunkSec: 1800,
+    // 官方上限每個檔案 5GB、15 小時；16kHz 單聲道 WAV 一小時約 115MB。
+    // 兩小時一段：一般一集整段送出，說話者編號整集一致（切開的話每段的編號各自獨立）
+    chunkSec: 7200,
     supportsPrompt: false,
     supportsTerms: true,
-    note: "逐字時間戳最準，依停頓斷句和 AI 語意斷句都適合用它。填專有名詞會多收約 20%。",
+    speakers: { max: 32, note: "最多 32 位說話者，不另外收費" },
+    soundEvents: true,
+    note: "主稿：逐字時間、說話者（最多 32 位）、笑聲等聲音事件。填專有名詞每小時多收 US$0.05（官方價格頁）。",
     async buildRequest(o, chunk) {
       const form = new FormData();
       form.append("model_id", o.model);
       form.append("file", chunk, "audio.wav");
       form.append("timestamps_granularity", "word");
-      form.append("tag_audio_events", "false");
+      // 笑聲等聲音事件會以 type=audio_event 回來，解析時放進 events，不進字幕
+      form.append("tag_audio_events", "true");
+      if (o.diarize !== false) form.append("diarize", "true");
       if (o.language === "zh+ms") {
         // 主要語言華文，第二語言馬來文（只有 scribe_v3 支援第二語言）
         form.append("language_code", "zh");
@@ -170,11 +236,14 @@ export const PROVIDERS: ProviderDef[] = [
     },
     parse(json) {
       const j = obj(json);
-      const words = arr(j.words)
-        .map(obj)
-        .filter((w) => (w.type ?? "word") === "word")
-        .map((w) => ({ text: str(w.text), start: num(w.start), end: num(w.end) }));
-      return { words, segments: [], text: str(j.text).trim() };
+      const words: Word[] = [];
+      const events: SoundEvent[] = [];
+      for (const w of arr(j.words).map(obj)) {
+        const type = w.type ?? "word";
+        if (type === "audio_event") events.push({ type: soundType(str(w.text)), text: str(w.text).trim(), start: num(w.start), end: num(w.end) });
+        else if (type === "word") words.push({ text: str(w.text), start: num(w.start), end: num(w.end), ...(str(w.speaker_id) ? { speaker: str(w.speaker_id) } : {}) });
+      }
+      return separateSoundTags({ words, segments: [], text: str(j.text).trim(), ...(events.length ? { events } : {}) });
     },
   },
   {
@@ -187,13 +256,18 @@ export const PROVIDERS: ProviderDef[] = [
     keyId: "google",
     keyLabel: "Google AI Studio",
     models: [{ id: "gemini-transcribe-1", label: "gemini-transcribe-1" }],
-    chunkSec: 300, // 音訊放在請求裡送出，切小一點比較穩
+    // 聲音直接放在請求裡（base64），一次請求最大 20MB：16kHz WAV 七分鐘約 13.4MB，base64 後約 17.9MB。
+    // 說話者分辨官方寫「15 分鐘以內」，七分鐘一段也在範圍內
+    chunkSec: 420,
     supportsPrompt: false,
-    // 官方文件的 custom_vocabulary 不能和逐字時間（timestamp_granularities）一起用，字幕一定要逐字時間，所以不送專有名詞
+    // 官方文件的 custom_vocabulary 不能和逐字時間（timestamp_granularities）、說話者分辨一起用，字幕一定要逐字時間，所以不送專有名詞
     supportsTerms: false,
-    note: "逐字時間戳，Google AI Studio 有免費額度（免費額度的資料會被 Google 拿去改進產品）。Gemini 的專有名詞功能不能和逐字時間一起用，所以不會收到名單；Claude 校對時仍會照名單改。",
+    speakers: { max: 8, note: "最多 8 位，15 分鐘以內的錄音；3 位以上官方標為實驗性" },
+    note: "對照：逐字時間、說話者（最多 8 位）。Google AI Studio 有免費額度（免費額度的資料會被 Google 拿去改進產品）。專有名詞不能和逐字時間一起用，所以不會收到名單；Claude 定案時仍會照名單改。",
     async buildRequest(o, chunk) {
-      const transcription_config: Json = { mode: { type: "verbatim", timestamp_granularities: ["word"] } };
+      const mode: Json = { type: "verbatim", timestamp_granularities: ["word"] };
+      if (o.diarize !== false) mode.diarization_mode = "speaker";
+      const transcription_config: Json = { mode };
       if (o.language === "zh+ms") transcription_config.language_codes = [GEMINI_LANG.zh, GEMINI_LANG.ms];
       else if (o.language && GEMINI_LANG[o.language]) transcription_config.language_codes = [GEMINI_LANG[o.language]];
       const body = {
@@ -219,7 +293,7 @@ export const PROVIDERS: ProviderDef[] = [
         if (!v || typeof v !== "object") return;
         const x = v as Json;
         if (x.type === "word_info") {
-          words.push({ text: str(x.text), start: num(x.start_offset), end: num(x.end_offset) });
+          words.push({ text: str(x.text), start: num(x.start_offset), end: num(x.end_offset), ...(str(x.speaker) ? { speaker: str(x.speaker) } : {}) });
           return;
         }
         if (x.type === "text" && typeof x.text === "string") texts.push(x.text);
@@ -227,7 +301,7 @@ export const PROVIDERS: ProviderDef[] = [
       };
       walk(json);
       const j = obj(json);
-      return { words, segments: [], text: (str(j.output_text) || texts.join("")).trim() };
+      return separateSoundTags({ words, segments: [], text: (str(j.output_text) || texts.join("")).trim() });
     },
   },
   {
@@ -317,7 +391,7 @@ export const PROVIDERS: ProviderDef[] = [
     chunkSec: 600,
     supportsPrompt: true,
     supportsTerms: false,
-    note: "OpenAI 公告 whisper-1 在 2027 年 2 月 26 日停用，新的 gpt-transcribe 不提供時間戳，不能做字幕。建議改用其他服務。",
+    note: "OpenAI 公告 whisper-1 在 2027 年 2 月 26 日停用。新的 GPT Transcribe 沒有逐字時間，不能當主稿，但可以當第三家，只重聽前兩家有分歧的片段。",
     async buildRequest(o, chunk) {
       const lang = o.language === "yue" ? "zh" : singleLanguage(o.language);
       return {
@@ -354,7 +428,7 @@ export class TranscribeError extends Error {
   }
 }
 
-async function errorFromResponse(res: Response, label: string): Promise<TranscribeError> {
+export async function errorFromResponse(res: Response, label: string): Promise<TranscribeError> {
   let detail = "";
   try {
     const t = await res.text();
@@ -417,23 +491,46 @@ export async function transcribeChunk(p: ProviderDef, o: TranscribeOptions, chun
   }
 }
 
-/** 依序轉錄每一段，把時間加回原本的位置。 */
+/**
+ * 依序轉錄每一段，把時間加回原本的位置（只跑幾個時間範圍時，offsetSec 就是範圍在整集裡的位置）。
+ * 切成好幾段時，每段的說話者編號是各自分的（第一段的 speaker_0 不一定是第二段的 speaker_0），
+ * 所以編號前面加上段號，例如「2/speaker_0」，免得把不同人當成同一個人。
+ */
 export async function transcribeChunks(p: ProviderDef, o: TranscribeOptions, chunks: AudioChunk[], hooks: RunHooks = {}): Promise<ChunkResult> {
   const all: ChunkResult = { words: [], segments: [], text: "" };
+  const events: SoundEvent[] = [];
   const texts: string[] = [];
+  const many = chunks.length > 1;
   hooks.onProgress?.(0, chunks.length);
   for (let i = 0; i < chunks.length; i++) {
     if (hooks.signal?.aborted) throw new DOMException("已停止", "AbortError");
     const c = chunks[i];
     const r = await transcribeChunk(p, o, c.blob, hooks);
-    const shift = <T extends { start: number; end: number }>(x: T) => ({ ...x, start: x.start + c.offsetSec, end: x.end + c.offsetSec });
+    const shift = <T extends { start: number; end: number; speaker?: string }>(x: T): T => ({
+      ...x,
+      start: x.start + c.offsetSec,
+      end: x.end + c.offsetSec,
+      ...(x.speaker && many ? { speaker: `${i + 1}/${x.speaker}` } : {}),
+    });
     all.words.push(...r.words.map(shift));
     all.segments.push(...r.segments.map(shift));
+    events.push(...(r.events ?? []).map(shift));
     if (r.text) texts.push(r.text);
     hooks.onProgress?.(i + 1, chunks.length);
   }
   all.text = texts.join("\n");
+  if (events.length) all.events = events;
   return all;
+}
+
+/** 這次送出去的段落：沒有指定時間範圍就整集切段；有的話只切那幾段，時間照整集算 */
+export function chunksFor(samples: Float32Array, chunkSec: number, ranges?: TimeRange[] | null, sampleRate = TARGET_SAMPLE_RATE): AudioChunk[] {
+  return ranges?.length ? rangeChunks(samples, ranges, chunkSec, sampleRate) : splitToChunks(samples, chunkSec, sampleRate);
+}
+
+/** 說話者數：結果裡出現幾個不同的說話者編號 */
+export function speakerCount(r: ChunkResult): number {
+  return new Set([...r.words, ...r.segments].map((w) => w.speaker).filter(Boolean)).size;
 }
 
 // ---------- 斷句成字幕 ----------
@@ -466,7 +563,8 @@ function joinToken(a: string, b: string): string {
 const visibleLength = (s: string) => [...s.replace(/\s+/g, " ").trim()].length;
 
 export function cleanCueText(text: string, stripPunct: boolean): string {
-  let t = text.replace(/\s+/g, " ").trim();
+  // 聲音標記（例如 (laughter)）不進字幕
+  let t = stripSoundTags(text).replace(/\s+/g, " ").trim();
   if (stripPunct) t = t.replace(/[，。、；：！？]+/g, " ").replace(/\s+/g, " ").trim();
   return t;
 }
