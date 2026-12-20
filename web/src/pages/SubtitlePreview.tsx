@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Segmented } from "../components";
 import { displayLength, mergeCues, splitCue } from "../lib/presets";
 import type { ReviewedCue } from "../lib/review";
+import { breakpoints, detectCuts, searchRanges, snapToCuts } from "../lib/shotcut";
 import {
   ACTION_GROUPS,
   ACTION_LABELS,
@@ -82,6 +83,18 @@ export function splitCueAt(c: ReviewedCue, t: number): [ReviewedCue, ReviewedCue
   ];
 }
 
+const CUT_KEY = "atsub.cutAlign";
+type CutOpt = { window: number; maxMove: number };
+function loadCutOpt(): CutOpt {
+  try {
+    const v = JSON.parse(localStorage.getItem(CUT_KEY) ?? "null") as Partial<CutOpt> | null;
+    if (v && typeof v.window === "number" && typeof v.maxMove === "number") return { window: v.window, maxMove: v.maxMove };
+  } catch {
+    // 用預設值
+  }
+  return { window: 3, maxMove: 0.5 };
+}
+
 export const needsCheck = (c: ReviewedCue) => !!c.review && !c.review.resolved && c.review.status === "unsure";
 
 export default function SubtitlePreview({
@@ -93,6 +106,7 @@ export default function SubtitlePreview({
   kind,
   maxChars,
   fallbackAudio,
+  minDuration = 0.3,
 }: {
   file: File;
   cues: ReviewedCue[];
@@ -103,6 +117,8 @@ export default function SubtitlePreview({
   maxChars: number;
   /** 影片播不了時，改播轉錄時解出的聲音 */
   fallbackAudio?: () => Blob | null;
+  /** 對齊鏡頭時，每句最短幾秒 */
+  minDuration?: number;
 }) {
   const [fallback, setFallback] = useState<Blob | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -154,7 +170,10 @@ export default function SubtitlePreview({
   const [aspect, setAspect] = useState(kind === "short" ? 9 / 16 : 16 / 9);
   const [selected, setSelected] = useState(0);
   const [onlyFlags, setOnlyFlags] = useState(false);
-  const [panel, setPanel] = useState<"none" | "keys" | "look">("none");
+  const [panel, setPanel] = useState<"none" | "keys" | "look" | "cuts">("none");
+  const [cutOpt, setCutOpt] = useState(() => loadCutOpt());
+  const [cutRun, setCutRun] = useState<{ progress: number; abort: AbortController } | null>(null);
+  const [cutMsg, setCutMsg] = useState<string | null>(null);
   const [stored, setStored] = useState<StoredShortcuts | null>(() => loadShortcuts());
   const [kysError, setKysError] = useState<string | null>(null);
   const bindings: Bindings = stored?.bindings ?? DEFAULT_BINDINGS;
@@ -252,6 +271,41 @@ export default function SubtitlePreview({
     next[i] = { ...next[i], text };
     onChange(next);
   }
+  function updateCutOpt(p: Partial<CutOpt>) {
+    const next = { ...cutOpt, ...p };
+    setCutOpt(next);
+    try {
+      localStorage.setItem(CUT_KEY, JSON.stringify(next));
+    } catch {
+      // 存不了就算了
+    }
+  }
+  async function alignToCuts() {
+    if (!url || cutRun) return;
+    const duration = media.current?.duration || cues[cues.length - 1]?.end || 0;
+    const ranges = searchRanges(breakpoints(cues), cutOpt.window, duration);
+    const abort = new AbortController();
+    setCutMsg(null);
+    setCutRun({ progress: 0, abort });
+    const t0 = performance.now();
+    try {
+      const cuts = await detectCuts(url, ranges, { signal: abort.signal, onProgress: (f) => setCutRun((r) => (r ? { ...r, progress: f } : r)) });
+      const before = cuesRef.current;
+      const { cues: snapped, moved } = snapToCuts(before, cuts, { maxMove: cutOpt.maxMove, minDuration });
+      if (moved) commit(snapped);
+      const sec = ((performance.now() - t0) / 1000).toFixed(0);
+      setCutMsg(
+        cuts.length
+          ? `找到 ${cuts.length} 個鏡頭切換，移了 ${moved} 個斷點（花了 ${sec} 秒）。${moved ? `按 ${keyOf("undo")} 可以復原。` : "其他切換離斷點太遠，沒有移。"}`
+          : `斷點附近沒有找到鏡頭切換（花了 ${sec} 秒）。`,
+      );
+    } catch (e) {
+      if ((e as Error)?.name !== "AbortError") setCutMsg(`沒辦法分析畫面：${(e as Error)?.message ?? e}`);
+    } finally {
+      setCutRun(null);
+    }
+  }
+
   /** 只播這一句，播完停下 */
   function playCue(i: number) {
     const el = media.current;
@@ -656,6 +710,11 @@ export default function SubtitlePreview({
             <button type="button" className={`chip-btn ${panel === "keys" ? "on" : ""}`} onClick={() => setPanel(panel === "keys" ? "none" : "keys")}>
               ⌨︎ 快捷鍵
             </button>
+            {video && (
+              <button type="button" className={`chip-btn ${panel === "cuts" ? "on" : ""}`} onClick={() => setPanel(panel === "cuts" ? "none" : "cuts")}>
+                對齊鏡頭
+              </button>
+            )}
             <button type="button" className={`chip-btn ${panel === "look" ? "on" : ""}`} onClick={() => setPanel(panel === "look" ? "none" : "look")}>
               Aa 字幕樣式
             </button>
@@ -676,6 +735,32 @@ export default function SubtitlePreview({
               <input type="checkbox" checked={look.safeArea} onChange={(e) => set({ safeArea: e.target.checked })} />
               <span>顯示短影片遮擋區</span>
             </label>
+          </div>
+        )}
+        {panel === "cuts" && video && (
+          <div className="keys-panel cuts-panel">
+            <p className="hint">在每個斷點前後找鏡頭切換，把字幕的開始或結束貼到切換的那一格。只分析斷點附近的畫面，影片不會上傳。</p>
+            <div className="look-controls">
+              <label className="mini">
+                <span>搜尋範圍：前後 {cutOpt.window} 秒</span>
+                <input type="range" min={0.5} max={3} step={0.5} value={cutOpt.window} disabled={!!cutRun} onChange={(e) => updateCutOpt({ window: +e.target.value })} aria-label="搜尋範圍" />
+              </label>
+              <label className="mini">
+                <span>最多移動 {cutOpt.maxMove} 秒</span>
+                <input type="range" min={0.1} max={3} step={0.1} value={cutOpt.maxMove} disabled={!!cutRun} onChange={(e) => updateCutOpt({ maxMove: +e.target.value })} aria-label="最多移動" />
+              </label>
+              {cutRun ? (
+                <button type="button" className="btn small" onClick={() => cutRun.abort.abort()}>
+                  停止（{Math.round(cutRun.progress * 100)}%）
+                </button>
+              ) : (
+                <button type="button" className="btn small primary" onClick={alignToCuts}>
+                  開始對齊
+                </button>
+              )}
+            </div>
+            {cutOpt.maxMove > 0.5 && <p className="hint">移動超過半秒，字幕可能會比聲音早或晚出現。</p>}
+            {cutMsg && <p className="key-msg">{cutMsg}</p>}
           </div>
         )}
         {panel === "keys" && (
