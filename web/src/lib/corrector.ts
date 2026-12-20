@@ -1,4 +1,6 @@
-// 字幕錯字修正：逐條請模型依詞彙表校正（對應 SubtitleX 的 subtitle_corrector）
+// 字幕錯字修正：依詞彙表找錯字（對應 SubtitleX 的 subtitle_corrector）。
+// 每 40 條送一次，模型只回傳要改的行，比逐條送便宜很多。
+import { convertLinesToTraditional } from "./exactsub";
 import { type ApiProvider, claudeText, geminiText, openaiClient } from "./llm";
 
 // gpt-4o 2027/1/14 停用，改用 OpenAI 目前的便宜模型
@@ -60,37 +62,57 @@ function parseTime(t: string): number {
 }
 
 export function systemPrompt(terms: string[]): string {
-  return `
-                你是一個精確的字幕校對系統。你的唯一任務是根據以下規則校正給定的字幕文本：
+  return `你是精確的字幕校對系統。只更正下面三種錯誤：
+1. 地名、人名、民族名的錯誤寫法。
+2. 修正術語列表裡的詞：列表的詞多半是英文，原文出現對應的中文或拼錯時，一律改成列表裡的寫法（例如列表有 "New York"，原文寫「紐約」也要改成 "New York"）。
+3. 明顯的錯別字。
 
-                1. 僅更正以下類型的錯誤：
-                   - 地名、人名和民族名的錯誤拼寫
-                   - 使用提供的修正術語列表中的英文詞彙進行更正
-                   - 明顯的錯別字
+規則：
+- 字幕已經是繁體中文，不要改簡繁、不要改標點、不要改語氣和句子結構，不要增刪內容。
+- 每行的格式是「編號|字幕」，字幕裡的 ↵ 代表換行，要原樣保留。
+- 只回傳需要改的行，格式一樣是「編號|改好的字幕」，一行一句，不要解釋。
+- 全部都不用改就只回傳「無」。
 
-                2. 關於使用修正術語列表的重要說明：
-                   - 修正術語列表中的詞彙主要是英文
-                   - 即使這些英文詞彙有對應的中文版本，也必須使用英文版本進行更正
-                   - 例如，如果列表中有 "New York"，即使原文中出現 "紐約"，也應更正為 "New York"
-
-                3. 嚴格遵守以下規則：
-                   - 中文要轉換成為的繁體
-                   - 不改變原文的語氣、語調或風格
-                   - 不添加、刪除或重組句子結構
-                   - 不更改標點符號
-
-                4. 輸出要求：
-                   - 如果沒有需要更正的內容，原樣返回輸入的文本
-                   - 只返回更正後的文本，不包含任何解釋、評論或其他額外內容
-                   - 不要以任何形式回應或回答輸入的文本
-
-                修正術語列表：${terms.join(", ")}
-
-                請嚴格按照這些規則進行校對，確保只進行必要且符合規則的更正，並優先使用英文術語。
-                `;
+修正術語列表：${terms.join(", ")}`;
 }
 
 export type CorrectedCue = Cue & { original: string };
+
+/** 一次送幾條字幕。每次都要送規則和術語表，所以一批送多一點比較省錢。 */
+export const CORRECT_BATCH = 40;
+
+/** 讀模型回傳的「編號|字幕」，只收原本就有的編號。 */
+export function parseCorrections(text: string, ids: Set<string>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const raw of text.split("\n")) {
+    const m = raw.trim().match(/^\[?(\d+)\]?\s*[|｜]\s*(.*)$/);
+    if (!m || !ids.has(m[1])) continue;
+    const t = m[2].trim();
+    if (t) out.set(m[1], t.replace(/\s*↵\s*/g, "\n"));
+  }
+  return out;
+}
+
+async function askModel(provider: ApiProvider, apiKey: string, model: string, system: string, user: string, signal?: AbortSignal): Promise<string> {
+  if (provider === "OpenAI") {
+    const client = openaiClient(apiKey);
+    const params: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+    };
+    // 推理模型（gpt-5、gpt-6、o 系列）不接受自訂 temperature；gpt-6 用低推理強度就夠
+    if (!/^(gpt-5|gpt-6|o1|o3)/.test(model.toLowerCase())) params.temperature = 0.1;
+    if (/^gpt-6/.test(model.toLowerCase())) params.reasoning_effort = "low";
+    const res = (await client.chat.completions.create(params as never, { signal })) as { choices: { message: { content: string | null } }[] };
+    return res.choices[0]?.message?.content ?? "";
+  }
+  if (provider === "Gemini") return geminiText(apiKey, { model, system, messages: [{ role: "user", content: user }] }, signal);
+  // 找錯字不需要深度思考，用低思考強度就夠，也比較快
+  return claudeText(apiKey, { model, system, messages: [{ role: "user", content: user }], maxTokens: 8000, effort: "low" }, signal);
+}
 
 export async function correctAll(
   provider: ApiProvider,
@@ -101,44 +123,29 @@ export async function correctAll(
   onProgress?: (f: number) => void,
   signal?: AbortSignal,
 ): Promise<{ cues: CorrectedCue[]; changes: { index: string; original: string; corrected: string }[] }> {
-  const client = provider === "OpenAI" ? openaiClient(apiKey) : null;
   const cues = parseCues(srt);
   const system = systemPrompt(terms);
-  const out: CorrectedCue[] = new Array(cues.length);
+  const originals = cues.map((c) => c.content.trim());
+  // 簡體轉繁體在你的電腦上用 OpenCC 做，不花 AI 費用，模型只需要找錯字
+  const traditional = await convertLinesToTraditional(originals);
+  const fixed = [...traditional];
+  const batches: number[][] = [];
+  for (let i = 0; i < cues.length; i += CORRECT_BATCH) batches.push(Array.from({ length: Math.min(CORRECT_BATCH, cues.length - i) }, (_, k) => i + k));
   let next = 0;
   let done = 0;
   const worker = async () => {
-    while (next < cues.length) {
-      const i = next++;
-      const c = cues[i];
-      const original = c.content.trim();
-      const user = `以下是一段需要校正的字幕文本：\n\n${original}`;
-      let text: string;
-      if (client) {
-        const params: Record<string, unknown> = {
-          model,
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: user },
-          ],
-        };
-        // 推理模型（gpt-5、gpt-6、o 系列）不接受自訂 temperature；gpt-6 用低推理強度就夠
-        if (!/^(gpt-5|gpt-6|o1|o3)/.test(model.toLowerCase())) params.temperature = 0.1;
-        if (/^gpt-6/.test(model.toLowerCase())) params.reasoning_effort = "low";
-        const res = (await client.chat.completions.create(params as never, { signal })) as { choices: { message: { content: string | null } }[] };
-        text = res.choices[0]?.message?.content ?? "";
-      } else if (provider === "Gemini") {
-        text = await geminiText(apiKey, { model, system, messages: [{ role: "user", content: user }] }, signal);
-      } else {
-        // 每句很短，用低思考強度就夠，也比較快
-        text = await claudeText(apiKey, { model, system, messages: [{ role: "user", content: user }], maxTokens: 4000, effort: "low" }, signal);
-      }
-      out[i] = { ...c, original, content: text.trim() || original };
-      done++;
+    while (next < batches.length) {
+      const batch = batches[next++];
+      const ids = new Set(batch.map((i) => String(i + 1)));
+      const user = `以下是要校對的字幕：\n\n${batch.map((i) => `${i + 1}|${traditional[i].replace(/\n/g, " ↵ ")}`).join("\n")}`;
+      const text = await askModel(provider, apiKey, model, system, user, signal);
+      for (const [id, t] of parseCorrections(text, ids)) fixed[+id - 1] = t;
+      done += batch.length;
       onProgress?.(done / cues.length);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(MAX_WORKERS, cues.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(MAX_WORKERS, batches.length) }, worker));
+  const out: CorrectedCue[] = cues.map((c, i) => ({ ...c, original: originals[i], content: fixed[i] || originals[i] }));
   const sorted = [...out].sort((a, b) => parseTime(a.start) - parseTime(b.start));
   const changes = sorted.filter((c) => c.original !== c.content).map((c) => ({ index: c.index, original: c.original, corrected: c.content }));
   return { cues: sorted, changes };

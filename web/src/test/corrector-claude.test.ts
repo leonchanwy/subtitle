@@ -12,7 +12,7 @@ describe("錯字修正用 Claude", () => {
       fetch: async (_i, init) => {
         const body = JSON.parse(String(init?.body));
         bodies.push(body);
-        const text = String(body.messages[0].content).includes("沙拉月") ? "我們去沙拉越" : "";
+        const text = String(body.messages[0].content).includes("1|我們去沙拉月") ? "1|我們去沙拉越\n9|不存在的行" : "無";
         return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -30,6 +30,32 @@ describe("錯字修正用 Claude", () => {
   });
 });
 
+describe("錯字修正一批一批送", () => {
+  it("100 條只呼叫 3 次，簡體先在本機轉繁體，換行保留", async () => {
+    const users: string[] = [];
+    setClientOverridesForTests({
+      baseURL: "https://fake.test",
+      fetch: async (_i, init) => {
+        const body = JSON.parse(String(init?.body));
+        const u = String(body.messages[0].content);
+        users.push(u);
+        const text = u.includes("50|") ? "50|第二行 ↵ 沙拉越" : "無";
+        return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    const blocks = Array.from({ length: 100 }, (_, i) => `${i + 1}\n00:00:${String(i % 60).padStart(2, "0")},000 --> 00:00:${String(i % 60).padStart(2, "0")},500\n${i === 49 ? "第二行\n沙拉月" : i === 0 ? "这个很好" : "好"}\n`);
+    const r = await correctAll("Claude", "k", "claude-sonnet-5-5", blocks.join("\n") + "\n", ["沙拉越"]);
+    expect(users).toHaveLength(3);
+    expect(users[0]).toContain("1|這個很好");
+    const c50 = r.cues.find((c) => c.index === "50")!;
+    expect(c50.content).toBe("第二行\n沙拉越");
+    expect(r.changes.map((c) => c.index).sort()).toEqual(["1", "50"]);
+  });
+});
+
 describe("錯字修正用 Gemini", () => {
   it("送 systemInstruction 和 x-goog-api-key，讀 candidates 的文字", async () => {
     const seen: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
@@ -37,7 +63,7 @@ describe("錯字修正用 Gemini", () => {
       baseURL: "https://fake.test",
       fetch: async (input, init) => {
         seen.push({ url: String(input), headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
-        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "我們去沙拉越" }] }, finishReason: "STOP" }] }), { status: 200, headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "1|我們去沙拉越" }] }, finishReason: "STOP" }] }), { status: 200, headers: { "content-type": "application/json" } });
       },
     });
     const srt = "1\n00:00:00,000 --> 00:00:01,000\n我們去沙拉月\n\n";
