@@ -109,8 +109,9 @@ export async function claudeText(
 export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
 export const OPENAI_SUGGESTED_MODELS = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6-luna", "gpt-5.4-mini"];
 // Gemini 的文字模型（2026-12-20 查 Google AI Studio 的「選擇模型」頁）；也可以自己輸入其他模型名稱
-export const GEMINI_MODELS = ["gemini-helium", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-4-carbon"];
-export const DEFAULT_GEMINI_MODEL = "gemini-helium";
+// gemini-3.8-flash 和 3.5-flash-lite 有官方價格；helium、4-argon 在 Google 文件出現過但沒查到價格
+export const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-helium", "gemini-4-argon"];
+export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 // Claude 目前的模型會先思考，思考也算在 max_tokens 裡
 export const CLAUDE_MAX_TOKENS = 16000;
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RunButton, Section, Segmented } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RunButton, Section, Segmented, PriceLine, modelPrice, useSrtStats } from "../components";
+import { translateCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import {
   type ApiProvider,
@@ -78,6 +79,8 @@ export default function Translate() {
     setModel(provider === "Claude" ? DEFAULT_TRANSLATE_MODEL : provider === "Gemini" ? DEFAULT_GEMINI_MODEL : openaiModels.includes(DEFAULT_OPENAI_MODEL) ? DEFAULT_OPENAI_MODEL : openaiModels[0]);
   }, [provider]);
 
+  const stats = useSrtStats(file);
+  const costFor = (m: string) => (st: { lines: number; chars: number }) => translateCost(m, st, continuous);
   const models = provider === "Claude" ? CLAUDE_MODELS : provider === "Gemini" ? GEMINI_MODELS : openaiModels;
   const showEffort = provider === "OpenAI" && isReasoningModel(model);
   const effortOptions = reasoningOptionsFor(model);
@@ -167,7 +170,41 @@ export default function Translate() {
           </Field>
         </div>
         {lang1 === lang2 && <Alert kind="warn">兩個語言一樣，下載格式會分不出來，建議選不同的語言。</Alert>}
-        <Advanced title="翻譯風格與模型" summary={`${prompt1}／${prompt2} · ${model}`}>
+        <Field label="AI 服務">
+          <Segmented
+            label="AI 服務"
+            value={provider}
+            onChange={setProvider}
+            disabled={running}
+            options={[
+              { value: "Claude", label: "Claude（推薦）", sub: modelPrice(costFor(DEFAULT_TRANSLATE_MODEL), stats) },
+              { value: "OpenAI", label: "OpenAI", sub: modelPrice(costFor(DEFAULT_OPENAI_MODEL), stats) },
+              { value: "Gemini", label: "Gemini", sub: modelPrice(costFor(DEFAULT_GEMINI_MODEL), stats) },
+            ]}
+          />
+        </Field>
+        <Field label="模型" hint={provider === "Gemini" ? "可以從清單選，也可以輸入 Google 文件上的其他模型名稱。" : undefined}>
+          {provider === "Gemini" ? (
+            <>
+              <input list="gemini-models" value={model} onChange={(e) => setModel(e.target.value)} disabled={running} aria-label="Gemini 模型" />
+              <datalist id="gemini-models">
+                {models.map((m) => (
+                  <option key={m} value={m} label={modelPrice(costFor(m), stats)} />
+                ))}
+              </datalist>
+            </>
+          ) : (
+            <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
+              {models.map((m) => (
+                <option key={m} value={m}>
+                  {m}・{modelPrice(costFor(m), stats)}
+                </option>
+              ))}
+            </select>
+          )}
+          <PriceLine fn={costFor(model)} stats={stats} model={model} />
+        </Field>
+        <Advanced title="翻譯風格與進階設定" summary={`${prompt1}／${prompt2}`}>
           <div className="row">
             <Field label={`${lang1}的風格`}>
               <input value={prompt1} onChange={(e) => setPrompt1(e.target.value)} disabled={running} />
@@ -176,37 +213,7 @@ export default function Translate() {
               <input value={prompt2} onChange={(e) => setPrompt2(e.target.value)} disabled={running} />
             </Field>
           </div>
-          <Field label="AI 服務">
-            <Segmented
-              label="AI 服務"
-              value={provider}
-              onChange={setProvider}
-              disabled={running}
-              options={[
-                { value: "Claude", label: "Claude（推薦）" },
-                { value: "OpenAI", label: "OpenAI" },
-                { value: "Gemini", label: "Gemini" },
-              ]}
-            />
-          </Field>
-          <Field label="模型" hint={provider === "Gemini" ? "可以從清單選，也可以輸入 Google 文件上的其他模型名稱。" : undefined}>
-            {provider === "Gemini" ? (
-              <>
-                <input list="gemini-models" value={model} onChange={(e) => setModel(e.target.value)} disabled={running} aria-label="Gemini 模型" />
-                <datalist id="gemini-models">
-                  {models.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-              </>
-            ) : (
-              <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
-                {models.map((m) => (
-                  <option key={m}>{m}</option>
-                ))}
-              </select>
-            )}
-          </Field>
+
           <label className="check">
             <input type="checkbox" checked={continuous} onChange={(e) => setContinuous(e.target.checked)} disabled={running} />
             <span>

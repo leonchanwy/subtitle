@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented } from "../components";
 import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
 import { AudioReadError, decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
-import { PRICES_CHECKED, PRICE_NOTES, estimate, formatUsd } from "../lib/cost";
+import { PRICES_CHECKED, PRICE_NOTES, aboutUsd, estimate, formatUsd, opusCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
 import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
 import { useKeys } from "../lib/keys";
@@ -89,7 +89,7 @@ function store(key: string, v: string) {
   }
 }
 
-function ProviderCard({ p, selected, hasKey, onPick, disabled, compact }: { p: ProviderDef; selected: boolean; hasKey: boolean; onPick: () => void; disabled?: boolean; compact?: boolean }) {
+function ProviderCard({ p, selected, hasKey, onPick, disabled, compact, price }: { p: ProviderDef; selected: boolean; hasKey: boolean; onPick: () => void; disabled?: boolean; compact?: boolean; price?: string }) {
   return (
     <button type="button" role="radio" aria-checked={selected} className={`provider ${selected ? "selected" : ""} ${compact ? "compact" : ""}`} onClick={onPick} disabled={disabled}>
       <span className="provider-mark" aria-hidden>
@@ -101,6 +101,7 @@ function ProviderCard({ p, selected, hasKey, onPick, disabled, compact }: { p: P
           {p.recommended && !compact && <span className="pill accent">推薦</span>}
         </span>
         {!compact && <small title={p.blurb}>{p.tag ?? p.blurb}</small>}
+        {price && <small className="price">{price}</small>}
       </span>
       {hasKey && <span className="key-dot" title="已填 key" />}
     </button>
@@ -552,7 +553,7 @@ export default function Transcribe() {
           <h2 className="wizard-title">用哪一家轉錄？</h2>
           <div className="provider-list" role="radiogroup" aria-label="轉錄服務">
             {[...recommended, ...(showMore ? others : others.filter((p) => p.id === providerId))].map((p) => (
-              <ProviderCard key={p.id} p={p} selected={p.id === providerId} hasKey={hasKeyFor(p)} onPick={() => pickProvider(p.id)} disabled={running} />
+              <ProviderCard key={p.id} p={p} selected={p.id === providerId} hasKey={hasKeyFor(p)} onPick={() => pickProvider(p.id)} disabled={running} price={sttPriceText(p.id, p.id === providerId ? model : p.models[0].id, minutes)} />
             ))}
           </div>
           {!showMore && (
@@ -581,8 +582,14 @@ export default function Transcribe() {
               <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
                 {(
                   [
-                    { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "免費、即時" },
-                    { m: "opus", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: "斷句加校對・要 Claude key" },
+                    { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "在你的電腦上算，馬上好", price: "免費" },
+                    {
+                      m: "opus",
+                      icon: <IconSparkle size={18} />,
+                      label: "Claude Opus",
+                      tip: "斷句加校對・要 Claude key",
+                      price: minutes == null ? `每小時影片${aboutUsd(opusCost(60, dual))}` : aboutUsd(opusCost(minutes, dual)),
+                    },
                   ] as const
                 ).map((o) => (
                   <button key={o.m} type="button" role="radio" aria-checked={mode === o.m} className={`mode-card ${mode === o.m ? "selected" : ""}`} onClick={() => setMode(o.m)} disabled={running}>
@@ -593,6 +600,7 @@ export default function Transcribe() {
                         {o.m === "opus" && <span className="pill accent">推薦</span>}
                       </span>
                       <small>{o.tip}</small>
+                      <small className="price">{o.price}</small>
                     </span>
                   </button>
                 ))}
@@ -615,7 +623,7 @@ export default function Transcribe() {
                 <span className="option-label">第二家</span>
                 <div className="provider-list compact" role="radiogroup" aria-label="第二家轉錄服務">
                   {[...recommended, ...others].filter((p) => p.id !== providerId && (p.recommended || p.id === secondId)).map((p) => (
-                    <ProviderCard key={p.id} p={p} compact selected={p.id === secondId} hasKey={hasKeyFor(p)} onPick={() => setSecondId(p.id)} disabled={running} />
+                    <ProviderCard key={p.id} p={p} compact selected={p.id === secondId} hasKey={hasKeyFor(p)} onPick={() => setSecondId(p.id)} disabled={running} price={sttPriceText(p.id, p.models[0].id, minutes)} />
                   ))}
                 </div>
               </div>
@@ -629,7 +637,7 @@ export default function Transcribe() {
                 <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
                   {provider.models.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.label}
+                      {m.label}・{sttPriceText(provider.id, m.id, minutes)}
                     </option>
                   ))}
                 </select>

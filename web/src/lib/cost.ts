@@ -57,6 +57,11 @@ export function opusCostFullRewrite(minutes: number, withAlt: boolean): number {
   return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
 }
 
+/** 「約 US$0.12」；不到一分錢時就寫「不到 US$0.01」，不加「約」。 */
+export function aboutUsd(n: number): string {
+  return n < 0.01 ? formatUsd(n) : `約 ${formatUsd(n)}`;
+}
+
 export function formatUsd(n: number): string {
   if (n < 0.01) return "不到 US$0.01";
   return `US$${n.toFixed(2)}`;
@@ -75,4 +80,89 @@ export function estimate(o: { minutes: number; main: { id: ProviderId; model: st
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes));
   if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second));
   return { total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), parts, unknown };
+}
+
+// ---------- 文字模型（翻譯、錯字修正）----------
+
+/** 每百萬 token 的價格（美元），2026-12-20 從各家官方定價頁查的。查不到的不放，畫面上會寫「價格未公布」。 */
+export const LLM_PRICES: Record<string, { in: number; out: number }> = {
+  "claude-opus-5-5": { in: 4, out: 20 },
+  "claude-sonnet-5-5": { in: 2, out: 10 },
+  "claude-haiku-5-5": { in: 0.1, out: 0.5 },
+  "gpt-6.3-astra": { in: 8, out: 40 },
+  "gpt-6.2-astra": { in: 8, out: 40 },
+  "gpt-6.2-sol": { in: 2, out: 10 },
+  "gpt-6.1-terra": { in: 1, out: 5 },
+  "gpt-6-luna": { in: 0.1, out: 0.5 },
+  "gpt-5.4": { in: 2.5, out: 15 },
+  "gpt-5.4-mini": { in: 0.75, out: 4.5 },
+  // Google 公布的優惠價到 2026-12-31，之後是 $1.50／$7.50
+  "gemini-3.8-flash": { in: 0.75, out: 3.75 },
+  "gemini-3.6-flash": { in: 1.5, out: 7.5 },
+  "gemini-3.5-flash-lite": { in: 0.3, out: 2.5 },
+};
+
+export function llmCost(model: string, inputTokens: number, outputTokens: number): number | null {
+  const p = LLM_PRICES[model];
+  return p ? (inputTokens * p.in + outputTokens * p.out) / 1e6 : null;
+}
+
+/** 從 SRT 文字算字幕條數和字數（不含編號和時間）。 */
+export function srtStats(srt: string): { lines: number; chars: number } {
+  let lines = 0;
+  let chars = 0;
+  for (const block of srt.replace(/\r/g, "").split(/\n\s*\n/)) {
+    const rows = block.split("\n").filter((r) => r.trim());
+    const t = rows.findIndex((r) => r.includes("-->"));
+    if (t < 0) continue;
+    lines++;
+    chars += rows
+      .slice(t + 1)
+      .join("")
+      .replace(/\s/g, "").length;
+  }
+  return { lines, chars };
+}
+
+const TOKENS_PER_CHAR = 1.3; // 中文大約 1.3 token 一個字；馬來文、英文每個字元少很多，這裡偏保守
+const THINKING_PER_CALL = 600; // 模型思考用的 token，粗估
+
+/**
+ * 雙語翻譯：每 30 條一批，送出提示詞＋這批字幕（連續上下文會多帶前兩批的問答），
+ * 回傳兩種語言的譯文。
+ */
+export function translateCost(model: string, s: { lines: number; chars: number }, continuous = true): number | null {
+  const batches = Math.max(1, Math.ceil(s.lines / 30));
+  const batchIn = s.chars * TOKENS_PER_CHAR + s.lines * 12;
+  const out = 2 * (s.chars * 1.2 + s.lines * 15) + batches * THINKING_PER_CALL;
+  const history = continuous ? Math.min(2, batches - 1) / batches : 0;
+  const input = batches * 900 + batchIn * (1 + history) + (continuous ? out * history : s.lines * 0.1 * 20);
+  return llmCost(model, input, out);
+}
+
+/** 錯字修正：每條字幕呼叫一次，每次都會送出規則和術語表。 */
+export function correctCost(model: string, s: { lines: number; chars: number }, systemChars: number): number | null {
+  const input = s.lines * (systemChars + 30) + s.chars * TOKENS_PER_CHAR;
+  const out = s.chars * TOKENS_PER_CHAR + s.lines * (model.startsWith("claude") || model.startsWith("gpt-6") ? 150 : 50);
+  return llmCost(model, input, out);
+}
+
+/** 沒有檔案時顯示的單價：每 1,000 字字幕大約多少錢。 */
+export function per1000Chars(fn: (s: { lines: number; chars: number }) => number | null): number | null {
+  return fn({ lines: 1000 / 6, chars: 1000 });
+}
+
+/** 一個選項下面的那行小字。 */
+export function priceText(usd: number | null, unit?: string): string {
+  if (usd == null) return "價格未公布";
+  return unit ? `每${unit}${aboutUsd(usd)}` : aboutUsd(usd);
+}
+
+/** 轉錄服務的單價或這次的估算。 */
+export function sttPriceText(provider: ProviderId, model: string, minutes: number | null): string {
+  if (minutes == null) {
+    const per = sttCost(provider, model, 60);
+    return per == null ? "價格未公布" : `每小時 ${formatUsd(per)}`;
+  }
+  return priceText(sttCost(provider, model, minutes));
 }
