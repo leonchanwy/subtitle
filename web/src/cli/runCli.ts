@@ -6,11 +6,11 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TARGET_SAMPLE_RATE } from "../lib/audio";
 import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, formatEntryLine, glossaryRules, parseGlossaryFile } from "../lib/glossary";
-import { type KeySet, MissingKeyError, type RunDeps, type RunInput, createDeps, estimateRun, runPipeline } from "../lib/pipeline/run";
-import { type PresetId, PRESET_IDS } from "../lib/presets";
+import { type KeySet, MissingKeyError, type RunDeps, createDeps, estimateRun } from "../lib/pipeline/deps";
+import { type PipelineInput, type PipelineRun, runPipeline } from "../lib/pipeline/run";
+import { type PresetId, PRESET_IDS, basePreset, optionsFromPreset, variantPairs } from "../lib/presets";
 import { type TimeRange, formatClock, parseRanges } from "../lib/ranges";
 import { runSummary } from "../lib/pipeline/runResult";
-import type { RunResult } from "../lib/pipeline/types";
 import { runReportMarkdown } from "../lib/runScore";
 import { parseNameList } from "../lib/score";
 import { decodeText, episodeScriptFields, mergeTerms, newScript, readDocx } from "../lib/script";
@@ -466,9 +466,10 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     say(`這集人名 ${ctx.names.length} 個、名詞 ${ctx.terms.length} 個${ctx.scriptSummary ? "、有腳本摘要" : ""}`);
 
     // 各家服務（缺 key 照網站退回）
+    const choice = { main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms };
     let deps: RunDeps;
     try {
-      deps = createDeps(keys, { main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, fetch: io.fetch, sleep: io.sleep });
+      deps = createDeps(keys, { ...choice, fetch: io.fetch, sleep: io.sleep });
     } catch (e) {
       if (!(e instanceof MissingKeyError)) throw e;
       const envName = ENV_NAMES[a.main === "gemini" ? "google" : "elevenlabs"][0];
@@ -479,13 +480,12 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       }
       say(hint);
       // 只是為了算預估：用一個不會送出去的佔位字串
-      deps = createDeps({ ...keys, [a.main === "gemini" ? "google" : "elevenlabs"]: "dry-run-placeholder" }, { main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge });
+      deps = createDeps({ ...keys, [a.main === "gemini" ? "google" : "elevenlabs"]: "dry-run-placeholder" }, choice);
     }
     for (const n of deps.notes) say(n);
     for (const [k, f] of Object.entries(from)) say(`  ${k} 的 key：${f}`);
 
-    const input: RunInput = { sourceName: basename(a.input), duration, samples: new Float32Array(0), ranges, presetId: a.preset, language: a.language, names: ctx.names, terms: ctx.terms, brands: ctx.brands, replacements: ctx.replacements, scriptSummary: ctx.scriptSummary };
-    const est = estimateRun(input, deps);
+    const est = estimateRun({ duration, ranges }, deps);
     for (const l of estimateLines(est)) say(l);
     say(`花費上限：${budgetText(a.budget)}`);
     if (a.dryRun) {
@@ -502,9 +502,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       say(ff ? "用 ffmpeg 解成 16 kHz 單聲道…" : "讀 WAV…");
       samples = ff ? await io.audio.decode(a.input, duration, ranges) : decodeWav(io.readBytes(a.input));
     }
-    input.samples = samples;
     const toTraditional = io.toTraditional === null ? undefined : (io.toTraditional ?? (await loadOpenCc(say)));
-    if (toTraditional) input.toTraditional = toTraditional;
 
     let appVersion = "cli";
     try {
@@ -512,11 +510,57 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     } catch {
       // 讀不到版本就算了
     }
-    const run = await runPipeline(input, deps, { appVersion, budgetUsd: a.budget, createdAt: io.createdAt, onProgress: (_s, m) => say(m) });
+    // 和網站（Transcribe.tsx）組一樣的輸入，走同一個 runPipeline
+    const preset = basePreset(a.preset);
+    const mixed = a.language === "zh+ms";
+    const input: PipelineInput = {
+      sourceName: basename(a.input),
+      pcm: samples,
+      segment: (sample) => optionsFromPreset(preset, sample),
+      terms: ctx.terms,
+      names: ctx.names,
+      brands: ctx.brands,
+      replacements: ctx.replacements,
+      variants: variantPairs(preset.variants),
+      ...(ctx.scriptSummary ? { scriptSummary: ctx.scriptSummary } : {}),
+      limits: { msMaxChars: preset.malay?.maxChars },
+      mixed,
+      toTraditional: !!toTraditional,
+      appVersion,
+      audioId: { name: basename(a.input), duration },
+      settings: {
+        preset: a.preset,
+        language: a.language,
+        mixed,
+        diarize: true,
+        toTraditional: !!toTraditional,
+        names: ctx.names,
+        rangesText: a.ranges ?? "",
+        cli: true,
+        notes: deps.notes,
+      },
+    };
+    let lastLabel = "";
+    const run = await runPipeline(input, { ...deps, toTraditional }, {
+      ranges,
+      budgetUsd: a.budget,
+      estimate: { totalUsd: Math.round(est.total * 10000) / 10000, parts: est.parts.map((p) => ({ label: p.label, usd: p.usd })) },
+      onProgress: (p) => {
+        // 同一步的進度只印一次說明
+        if (p.label !== lastLabel) say(p.label);
+        lastLabel = p.label;
+      },
+    });
+    const result = io.createdAt ? { ...run.result, createdAt: io.createdAt } : run.result;
     const out = a.out ?? `${basename(a.input).replace(/\.[^.]+$/, "")}.run.json`;
-    const json = clean(JSON.stringify(run, null, 2));
+    const json = clean(JSON.stringify(result, null, 2));
     io.write(out, json + "\n");
     reportRun(run, out, say);
+    if (!run.main) {
+      // 預算連主稿都不夠：結果檔只有設定，沒有句子
+      io.out(out);
+      return 2;
+    }
     if (a.score) {
       if (!io.exists(a.score)) throw new Error(`找不到定稿 ${a.score}`);
       const read = (p: string) => decodeText(io.readBytes(p));
@@ -527,17 +571,18 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       say(`評分報告寫到 ${reportPath}`);
     }
     io.out(out);
-    return (run.settings as { stopped?: unknown }).stopped ? 2 : 0;
+    return run.stopped ? 2 : 0;
   } catch (e) {
     say(`錯誤：${(e as Error)?.message ?? String(e)}`);
     return 1;
   }
 }
 
-function reportRun(run: RunResult, out: string, say: (s: string) => void) {
-  const s = runSummary(run);
-  const st = run.settings as { spentUsd?: number; stopped?: { reason: string }; notes?: string[] };
-  say(`完成：${s.lines} 句，需要人看 ${s.needsReview} 句；花費${(st.spentUsd ?? 0) < 0.01 ? "" : "約 "}${usdText(st.spentUsd ?? 0)}。`);
-  if (st.stopped) say(`中途停了：${st.stopped.reason}`);
+function reportRun(run: PipelineRun, out: string, say: (s: string) => void) {
+  const s = runSummary(run.result);
+  const spent = (run.result.settings as { costUsd?: number }).costUsd ?? 0;
+  for (const w of run.warnings) say(`注意：${w}`);
+  say(`完成：${s.lines} 句，要確認 ${s.needsReview} 句；花費${spent < 0.01 ? "" : "約 "}${usdText(spent)}。`);
+  if (run.stopped) say(`中途停了：${run.stopped.message}`);
   say(`結果檔寫到 ${out}（裡面沒有任何 key，可以直接交給我們）。`);
 }

@@ -166,6 +166,20 @@ describe("結果檔評分", () => {
     expect(bare).not.toContain("這個真的很好吃");
   });
 
+  it("網站 runPipeline 寫的結果檔：服務是 { provider, model }，停下的原因和警告也列進報告", () => {
+    const web = run();
+    web.settings = {
+      services: { main: { provider: "elevenlabs", model: "scribe_v3" }, second: null, third: { provider: "openai", model: "gpt-transcribe" }, judge: { model: "claude-opus-5-5" } },
+      warnings: ["對照沒有完成，這次只用主稿。"],
+      stopped: { stage: "judge", message: "判斷會超過預算，所以停在這裡。" },
+    };
+    const md = runReportMarkdown(scoreRun(web, parseBilingual(REF_SRT), { names: NAMES }), {});
+    expect(md).toContain("主稿 elevenlabs:scribe_v3、對照 沒有、第三家 openai:gpt-transcribe、判斷 claude-opus-5-5");
+    expect(md).not.toContain("[object Object]");
+    expect(md).toContain("判斷會超過預算");
+    expect(md).toContain("對照沒有完成");
+  });
+
   it("切開的句子算斷句不同", () => {
     const split = [line(1, 0, [c("main", "大家好")], "大家好", { end: 1 }), line(2, 1, [c("main", "我是阿明")], "我是阿明", { end: 2 })];
     const s = scoreRun(run(split), parseBilingual(REF_SRT).slice(0, 1));

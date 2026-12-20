@@ -451,7 +451,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
 // ---------- 預設的服務（網站和命令列都可以用） ----------
 
 /** 用 transcribe.ts 的服務定義包成主稿或對照：照 ranges 切段送出，時間加回整集 */
-export function providerTranscriber(def: ProviderDef, o: TranscribeOptions, x: { fetchImpl?: typeof fetch; sampleRate?: number } = {}): PipelineTranscriber {
+export function providerTranscriber(def: ProviderDef, o: TranscribeOptions, x: { fetchImpl?: typeof fetch; sampleRate?: number; sleep?: (ms: number) => Promise<void> } = {}): PipelineTranscriber {
   return {
     provider: def.id,
     model: o.model,
@@ -461,19 +461,20 @@ export function providerTranscriber(def: ProviderDef, o: TranscribeOptions, x: {
       transcribeChunks(def, o, chunksFor(pcm, def.chunkSec, ranges, x.sampleRate ?? TARGET_SAMPLE_RATE), {
         signal: hooks.signal,
         fetchImpl: x.fetchImpl,
+        ...(x.sleep ? { sleep: x.sleep } : {}),
         onProgress: (d, t) => hooks.onProgress?.(t ? d / t : 0),
       }),
   };
 }
 
 /** OpenAI GPT Transcribe 當第三家 */
-export function gptThird(apiKey: string, x: { model?: string; fetchImpl?: typeof fetch; concurrency?: number } = {}): PipelineThird {
+export function gptThird(apiKey: string, x: { model?: string; fetchImpl?: typeof fetch; concurrency?: number; sleep?: (ms: number) => Promise<void> } = {}): PipelineThird {
   const model = x.model ?? GPT_TRANSCRIBE_MODEL;
   return {
     provider: "openai",
     model,
     label: "GPT Transcribe",
-    run: (clips, ctx, hooks) => transcribeClips(apiKey, clips, { ...ctx, model }, { signal: hooks.signal, fetchImpl: x.fetchImpl, concurrency: x.concurrency, onProgress: (d, t) => hooks.onProgress?.(t ? d / t : 1) }),
+    run: (clips, ctx, hooks) => transcribeClips(apiKey, clips, { ...ctx, model }, { signal: hooks.signal, fetchImpl: x.fetchImpl, concurrency: x.concurrency, ...(x.sleep ? { sleep: x.sleep } : {}), onProgress: (d, t) => hooks.onProgress?.(t ? d / t : 1) }),
   };
 }
 

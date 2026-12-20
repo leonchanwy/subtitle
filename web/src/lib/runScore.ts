@@ -523,7 +523,8 @@ export function scoreRun(run: RunResult, refAll: BiCue[], opts: RunScoreOptions 
       lines: lines.length,
       refCues: ref.length,
       services: (settings.services as Record<string, unknown>) ?? null,
-      notes: Array.isArray(settings.notes) ? (settings.notes as unknown[]).map(String) : [],
+      // 命令列的缺 key 說明（notes）和流程的警告（warnings，網站的 runPipeline 寫的）都列出來
+      notes: [...(Array.isArray(settings.notes) ? (settings.notes as unknown[]) : []), ...(Array.isArray(settings.warnings) ? (settings.warnings as unknown[]) : [])].map(String),
       stopped: settings.stopped ?? null,
     },
     coverage: { refCues: ref.length, uncoveredRefCues: uncovered.length, uncoveredTokens, extraLines, enLines: evals.filter((e) => e.lang === "en").length },
@@ -623,10 +624,20 @@ export function runReportMarkdown(r: RunScoreReport, o: { title?: string; exampl
   if (o.refName) out.push(`- 定稿：${o.refName}`);
   out.push(`- 範圍：${m.ranges?.length ? m.ranges.map((x) => `${clock(x.start)}–${clock(x.end)}`).join("、") : "整集"}；這次 ${num(m.lines)} 句，定稿同一範圍 ${num(m.refCues)} 句`);
   if (m.services) {
-    const s = m.services as Record<string, string | null>;
-    out.push(`- 服務：主稿 ${s.main ?? "—"}、對照 ${s.second ?? "沒有"}、第三家 ${s.third ?? "沒有"}、判斷 ${s.judge ?? "沒有"}`);
+    const s = m.services as Record<string, unknown>;
+    // 舊的結果檔寫成「elevenlabs:scribe_v3」，網站的 runPipeline 寫成 { provider, model }
+    const name = (x: unknown, none: string) => {
+      if (x == null) return none;
+      if (typeof x === "string") return x;
+      const o = x as { provider?: string; model?: string };
+      return [o.provider, o.model].filter(Boolean).join(":") || none;
+    };
+    out.push(`- 服務：主稿 ${name(s.main, "—")}、對照 ${name(s.second, "沒有")}、第三家 ${name(s.third, "沒有")}、判斷 ${name(s.judge, "沒有")}`);
   }
-  if (m.stopped) out.push(`- **這次中途停了**：${(m.stopped as { reason?: string }).reason ?? ""}`);
+  if (m.stopped) {
+    const st = m.stopped as { reason?: string; message?: string };
+    out.push(`- **這次中途停了**：${st.message ?? st.reason ?? ""}`);
+  }
   for (const n of m.notes) out.push(`- 說明：${n}`);
   out.push("");
 

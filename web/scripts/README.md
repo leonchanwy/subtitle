@@ -130,7 +130,7 @@ node web/scripts/score-srt.mjs 雙語產出.srt 定稿.srt --pairs 名單.csv --
 
 字幕台的「測試模式」在網頁上選時間範圍、一鍵跑完三家轉錄（主稿 ElevenLabs Scribe v3、對照 Gemini Transcribe 1、分歧片段 GPT Transcribe）和 Claude Opus 判斷，下載一個結果檔。命令列版做一樣的事，在自己電腦上跑，輸出同樣格式的結果檔；評分工具吃結果檔加定稿 SRT，寫出看得懂的判斷。
 
-流程的程式和網站共用（`web/src/lib/pipeline/run.ts` 的 `runPipeline`），命令列的部分在 `web/src/cli/`。
+流程的程式和網站共用：命令列和網站的「影音轉字幕」呼叫同一個 `runPipeline`（`web/src/lib/pipeline/run.ts`），結果檔格式也一樣。照 key 組出各家服務、缺 key 時退回、跑之前的費用估算在 `web/src/lib/pipeline/deps.ts`；讀參數、讀 key、解聲音、寫檔這些命令列才有的部分在 `web/src/cli/`。
 
 ## 第一次在 Mac 上準備
 
@@ -173,9 +173,11 @@ export ANTHROPIC_API_KEY=你的key
 | 缺的 key | 會怎樣 |
 | --- | --- |
 | `ELEVENLABS_API_KEY` | 主稿沒辦法跑，不會開始。只有 Gemini 的 key 時可以加 `--main gemini` |
-| `GEMINI_API_KEY`（也接受 `GOOGLE_API_KEY`） | 沒有對照，只用主稿；也不會請第三家 |
-| `OPENAI_API_KEY` | 不請 GPT Transcribe 重聽分歧片段，用兩家加 Claude Opus |
-| `ANTHROPIC_API_KEY` | 不判斷：用主稿定案，各家不一致的句子標成需要人看 |
+| `GEMINI_API_KEY`（也接受 `GOOGLE_API_KEY`） | 沒有對照，只用主稿。有 OpenAI 的 key 時，和網站一樣改請 GPT Transcribe 重聽人名、數字、品牌、笑點這些要看的片段 |
+| `OPENAI_API_KEY` | 不請 GPT Transcribe 重聽，用兩家（或一家）加 Claude Opus |
+| `ANTHROPIC_API_KEY` | 不判斷：用主稿定案，各家不一致的句子標成要確認 |
+
+這些說明也會寫進結果檔的 `settings.notes`。
 
 ## 跑一段
 
@@ -203,7 +205,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `--glossary` | 字幕台匯出的專有名詞檔（JSON 或 CSV）。「聽錯=正確」會套用，名詞會送給主稿和 Opus |
 | `--script` | 這集的腳本（`.txt`、`.md`、`.docx`；PDF 讀不準，請先存成文字）。只抽名詞和摘要，不會照腳本改字幕 |
 | `--names` | 這集人名，逗號分開；也可以給一個檔案 |
-| `--budget` | 花費上限（美元），預設 3。預估就超過時不跑（結束碼 2）；執行中累計超過時停在那一步，輸出已完成的部分，結果檔的 `settings.stopped` 寫原因 |
+| `--budget` | 花費上限（美元），預設 3。預估就超過時不跑（結束碼 2）。跑的時候每一步花錢的步驟之前，再用「已經花的＋這一步的估計」檢查一次，會超過就停在那一步之前，後面花錢的步驟都不跑，輸出已完成的部分（結束碼 2），結果檔的 `settings.stopped` 寫停在哪一步、為什麼。對照會超過時只用主稿繼續，寫成一行警告 |
 | `--dry-run` | 只算預估費用 |
 | `--out` | 結果檔放哪裡，預設是「影片檔名.run.json」放在目前資料夾 |
 | `--score` | 跑完和定稿比，報告寫在「結果檔名.report.md」 |
@@ -212,7 +214,9 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `--main` | 主稿用 `elevenlabs`（預設）或 `gemini` |
 | `--no-second`、`--no-third`、`--no-judge` | 關掉對照、第三家、Opus 判斷 |
 
-費用是照官方價格估的（`web/src/lib/cost.ts`），實際以各家帳單為準。Opus 判斷的預估照分鐘數算，實際照要判斷的句數算；跑到判斷之前會用句數再估一次，放不下就停。
+費用是照官方價格估的（`web/src/lib/cost.ts`，和網站畫面上的估算用同一組函式），實際以各家帳單為準。Opus 判斷的預估照分鐘數算，實際照要判斷的句數算；跑到判斷之前會用句數再估一次，放不下就停。第三家的預估假設重聽一成五的時間，實際照服務回報的秒數算。
+
+結果檔的 `settings` 裡：`services` 是這次用了哪幾家（`{ provider, model }`），`estimate` 是開始前的預估，`costUsd` 是實際累計，`warnings` 是沒有擋住流程、但要讓人知道的事（例如對照失敗、第三家有幾段沒聽、Claude 有幾句沒判斷完），`stopped` 是因為預算停下的原因。
 
 只選時間範圍時，ffmpeg 只解那幾段（前後多留 15 秒），長片也不用整集讀進記憶體。
 

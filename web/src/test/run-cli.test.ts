@@ -189,7 +189,35 @@ describe("命令列跑一次", () => {
     expect(t.all()).toContain("還沒有 Claude 的 key");
     expect(ff.calls.every((c) => c.url.includes("elevenlabs"))).toBe(true);
     const run = JSON.parse(t.written["r.json"]);
-    expect(run.settings.services).toEqual({ main: "elevenlabs:scribe_v3", second: null, third: null, judge: null });
+    expect(run.settings.services).toEqual({ main: { provider: "elevenlabs", model: "scribe_v3" }, second: null, third: null, judge: null });
+    // 退回的說明也記進結果檔
+    expect(run.settings.notes).toEqual([expect.stringContaining("只用主稿"), expect.stringContaining("OpenAI"), expect.stringContaining("Claude")]);
+    // 沒有 Claude：每句都用主稿定案
+    expect(run.episode.lines.every((l: { decision?: { by: string } }) => l.decision?.by === "main")).toBe(true);
+  });
+
+  it("執行中累計會超過上限：停在下一步之前，那一步不呼叫，已完成的部分照樣寫出結果檔、結束碼 2", async () => {
+    const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼", judge: () => ({ pick: "A" }) });
+    // 第三家回報聽了很久（用量照服務回報的秒數算），實際花費遠超過預估
+    const pricey: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("openai")) {
+        ff.calls.push({ url, headers: {}, body: null });
+        return new Response(JSON.stringify({ text: "你要吃什麼", usage: { type: "duration", seconds: 360000 } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return ff.fetch(input, init);
+    };
+    const t = fakeIo({ env: KEYS, fetch: pricey });
+    const code = await main(["片.mp4", "--names", "阿明", "--budget", "1", "--out", "r.json"], t.io);
+    expect(code).toBe(2);
+    expect(ff.calls.some((c) => c.url.includes("openai"))).toBe(true);
+    expect(ff.calls.some((c) => c.url.includes("anthropic"))).toBe(false);
+    const run = JSON.parse(t.written["r.json"]);
+    expect(validateRunResult(run).ok).toBe(true);
+    expect(run.settings.stopped.stage).toBe("judge");
+    expect(run.episode.lines.length).toBeGreaterThan(0);
+    expect(t.all()).toContain("中途停了");
+    for (const k of Object.values(KEYS)) expect(t.written["r.json"]).not.toContain(k);
   });
 
   it("主稿沒有 key：不跑，說明要設哪個環境變數，不呼叫任何服務", async () => {
