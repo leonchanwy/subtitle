@@ -1,0 +1,125 @@
+// 鎖定原文和輸出：原文（照實際講的話）鎖定了才翻譯；鎖定後再改原文，中文和馬來文自動標成需要更新。
+// 三種 SRT（原話版、全中文版、雙語）都從同一份 LineRecord 產生，不重新呼叫模型。說話者不寫進字幕。
+import type { LineRecord, TranslatedLine } from "./types";
+
+/**
+ * 鎖定原文。沒給 ids 就鎖全部有原文的句子。
+ * 鎖定時，講的語言那一行直接等於原文：講華文的句子 zh 等於原文，講馬來文的句子 ms 等於原文（不用翻譯）。
+ */
+export function lockLines(lines: LineRecord[], ids?: string[]): LineRecord[] {
+  const want = ids ? new Set(ids) : null;
+  return lines.map((l) => {
+    if ((want && !want.has(l.id)) || !l.source.trim()) return l;
+    return syncSpokenRow({ ...l, locked: true });
+  });
+}
+
+/** 解除鎖定（翻譯結果保留，但之後改原文會標成要更新） */
+export function unlockLines(lines: LineRecord[], ids?: string[]): LineRecord[] {
+  const want = ids ? new Set(ids) : null;
+  return lines.map((l) => (want && !want.has(l.id) ? l : { ...l, locked: false }));
+}
+
+/** 講的語言那一行等於原文（華文句的 zh、馬來文句的 ms） */
+function syncSpokenRow(l: LineRecord): LineRecord {
+  const lang = l.lang ?? "zh";
+  if (lang === "zh") return { ...l, zh: { text: l.source } };
+  if (lang === "ms") return { ...l, ms: { text: l.source } };
+  return l;
+}
+
+/** 原文鎖定了才能翻譯 */
+export const canTranslate = (l: LineRecord) => !!l.locked && !!l.source.trim();
+
+/**
+ * 改原文（人在校對頁改字，或重新判斷後改了定案）。舊的原文存進 before（只存第一次改之前的，方便復原），
+ * decision 改成 by human，status reviewed。
+ * 已經鎖定的句子：講的語言那一行跟著改，另一個語言的翻譯標成 stale（需要更新）；改了語言也一樣處理。
+ * 時間碼不變。
+ */
+export function editSource(l: LineRecord, text: string, o: { lang?: LineRecord["lang"]; by?: "human" | "opus" | "glossary" } = {}): LineRecord {
+  const lang = o.lang ?? l.lang;
+  if (text === l.source && lang === l.lang) return l;
+  const by = o.by ?? "human";
+  let out: LineRecord = {
+    ...l,
+    source: text,
+    lang,
+    before: l.before ?? l.source,
+    ...(by === "human" ? { decision: { by: "human", confidence: "high" }, status: "reviewed" } : {}),
+  };
+  if (!l.locked) return out;
+  const stale = (t: TranslatedLine | null | undefined): TranslatedLine | null | undefined => (t ? { ...t, stale: true } : t);
+  out = { ...out, zh: stale(out.zh), ms: stale(out.ms) };
+  return syncSpokenRow(out);
+}
+
+/** 一批句子裡有哪些翻譯要更新（id 和哪一行） */
+export function staleRows(lines: LineRecord[]): { id: string; row: "zh" | "ms" }[] {
+  return lines.flatMap((l) => [...(l.zh?.stale ? [{ id: l.id, row: "zh" as const }] : []), ...(l.ms?.stale ? [{ id: l.id, row: "ms" as const }] : [])]);
+}
+
+/**
+ * 寫入翻譯。原文沒鎖定的句子不收（回傳原本的句子），講的語言那一行也不收（那一行等於原文）。
+ */
+export function setTranslation(l: LineRecord, row: "zh" | "ms", t: TranslatedLine): LineRecord {
+  if (!canTranslate(l) || (l.lang ?? "zh") === row) return l;
+  return { ...l, [row]: { ...t, stale: false } };
+}
+
+// ---------- SRT ----------
+
+export type SrtMode =
+  /** 原話版：照實際講的話（華、馬、英混著） */
+  | "source"
+  /** 全中文版：講華文的照原文，外語句用中文翻譯 */
+  | "zh"
+  /** 雙語：中文在上、馬來文在下 */
+  | "bilingual";
+
+/** 還沒有翻譯時寫什麼 */
+export const MISSING = "〔待翻譯〕";
+
+function srtTime(sec: number): string {
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const h = Math.floor(ms / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const r = ms % 1000;
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${p(h)}:${p(m)}:${p(s)},${p(r, 3)}`;
+}
+
+/** 一句在某種輸出裡的文字（一行或兩行） */
+export function lineText(l: LineRecord, mode: SrtMode): string[] {
+  const lang = l.lang ?? "zh";
+  if (mode === "source") return [l.source];
+  const zh = lang === "zh" ? l.source : l.zh?.text?.trim() ? l.zh.text : `${MISSING}${l.source}`;
+  if (mode === "zh") return [zh];
+  const ms = lang === "ms" ? l.source : l.ms?.text?.trim() ? l.ms.text : MISSING;
+  return [zh, ms];
+}
+
+/** 產生 SRT。原文是空的句子不輸出；說話者不寫進字幕；時間照 LineRecord，不另外調整。 */
+export function linesToSrt(lines: LineRecord[], mode: SrtMode): string {
+  const out: string[] = [];
+  let n = 0;
+  for (const l of lines) {
+    if (!l.source.trim()) continue;
+    n++;
+    out.push(`${n}\n${srtTime(l.start)} --> ${srtTime(l.end)}\n${lineText(l, mode).join("\n")}\n`);
+  }
+  return out.join("\n");
+}
+
+/** 輸出前的提醒：還沒鎖定、還沒翻譯、翻譯要更新、還有人該看的句子各幾句 */
+export function exportIssues(lines: LineRecord[], mode: SrtMode): { unlocked: number; missing: number; stale: number; needsReview: number } {
+  const live = lines.filter((l) => l.source.trim());
+  const needsRow = (l: LineRecord, row: "zh" | "ms") => (l.lang ?? "zh") !== row && (mode === "bilingual" || (mode === "zh" && row === "zh"));
+  return {
+    unlocked: live.filter((l) => !l.locked).length,
+    missing: mode === "source" ? 0 : live.filter((l) => (["zh", "ms"] as const).some((r) => needsRow(l, r) && !l[r]?.text?.trim())).length,
+    stale: mode === "source" ? 0 : live.filter((l) => (["zh", "ms"] as const).some((r) => needsRow(l, r) && l[r]?.stale)).length,
+    needsReview: live.filter((l) => l.status === "needs_review").length,
+  };
+}
