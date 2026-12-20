@@ -2214,3 +2214,11 @@ p.cost-line {
   white-space: nowrap;
   min-width: 0;
 }
+.fallback-note {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.fallback-note::before {
+  content: "ⓘ ";
+}

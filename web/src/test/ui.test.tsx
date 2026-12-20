@@ -161,7 +161,8 @@ async function uploadAndRun(hash: string, opts: { opus?: boolean; dualWith?: str
     await act(async () => card.click());
   }
   if (opts.dualWith) {
-    await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="再請一家轉錄當參考"]')!.click());
+    // 第二家比對預設就是開的
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="再請一家轉錄當參考"]')!.checked).toBe(true);
     await pickProvider(opts.dualWith, "第二家轉錄服務");
   }
   await clickText("開始轉字幕");
@@ -177,6 +178,30 @@ const cueTexts = () => Array.from(container.querySelectorAll<HTMLInputElement>("
 const srtText = () => container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value;
 
 describe("影音轉字幕（合併 ExactSub）", () => {
+  it("預設 Claude Opus 加第二家比對；缺 key 時自動退回並說明，不會卡住", async () => {
+    setKey("elevenlabs", "el-test");
+    await go("#/transcribe");
+    await wait(() => !!container.querySelector("input[type=file]"));
+    const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await wait(() => container.textContent!.includes("這是什麼影片？"));
+    await clickText("下一步");
+    await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+    const opus = Array.from(container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("Claude Opus"))!;
+    expect(opus.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("還沒填 Claude 的 key，這次先用依停頓斷句");
+    const start = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始轉字幕")!;
+    expect(start.disabled).toBe(false);
+    await act(async () => setKey("anthropic", "sk-ant-test"));
+    expect(container.textContent).toContain("還沒有第二家轉錄服務的 key，這次只用一家");
+    await act(async () => setKey("groq", "gq-test"));
+    expect(container.textContent).toContain("Gemini 還沒填 key，這次改用 Groq Whisper 當第二家");
+    clearKeys();
+  });
+
   it("CCY 長影片：依停頓斷句、轉繁體、不加標點、句句相接，預覽可以合併", async () => {
     const text = "對，今天我们去吉隆坡吃饭。然后回家";
     const words = elevenWords(text, [0, 12]);

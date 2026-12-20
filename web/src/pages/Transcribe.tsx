@@ -42,6 +42,15 @@ import SubtitlePreview, { type PreviewLook, loadLook, needsCheck, saveLook } fro
 const PROVIDER_KEY = "atsub.transcribeProvider";
 const PRESET_KEY = "atsub.preset";
 const RECOMMENDED_ORDER: ProviderId[] = ["elevenlabs", "gemini", "groq", "xai", "azure", "openai"];
+/** 第二家的優先順序：和主服務不同引擎、費用低的排前面 */
+const SECOND_ORDER: Record<ProviderId, ProviderId[]> = {
+  elevenlabs: ["gemini", "groq", "xai", "azure", "openai"],
+  gemini: ["elevenlabs", "groq", "xai", "azure", "openai"],
+  groq: ["gemini", "elevenlabs", "xai", "azure", "openai"],
+  xai: ["gemini", "elevenlabs", "groq", "azure", "openai"],
+  azure: ["gemini", "elevenlabs", "groq", "xai", "openai"],
+  openai: ["gemini", "elevenlabs", "groq", "xai", "azure"],
+};
 /** 各家服務用中性的字母方塊代表（不使用各家商標） */
 const MARKS: Record<ProviderId, string> = { elevenlabs: "EL", gemini: "Ge", groq: "Gq", xai: "xA", azure: "Ms", openai: "OA" };
 
@@ -148,10 +157,11 @@ export default function Transcribe() {
   const [showGlossary, setShowGlossary] = useState(false);
   const [names, setNames] = useState("");
   const [toTraditional, setToTraditional] = useState(true);
-  const [mode, setMode] = useState<SegMode>(window.location.hash.includes("exactsub") ? "opus" : "rule");
+  // 預設交給 Claude Opus 斷句校對，並請第二家轉錄給 Claude 比對；沒有 key 時會自動退回（見下面的 effectiveMode）
+  const [mode, setMode] = useState<SegMode>("opus");
   const [extraPrompt, setExtraPrompt] = useState("");
   const [showMore, setShowMore] = useState(false);
-  const [dual, setDual] = useState(false);
+  const [dual, setDual] = useState(true);
   const [secondId, setSecondId] = useState<ProviderId>("gemini");
 
   const [stage, setStage] = useState<string | null>(null);
@@ -194,11 +204,21 @@ export default function Transcribe() {
     };
   }, [file]);
 
-  const secondProvider = getProvider(secondId);
   const endpoint = keys.azureEndpoint;
   const hasKeyFor = (p: ProviderDef) => !!keys[p.keyId] && (!p.needsEndpoint || !!endpoint);
-  const useDual = mode === "opus" && dual;
-  const ready = !!file && hasKeyFor(provider) && (mode === "rule" || !!keys.anthropic) && (!useDual || (hasKeyFor(secondProvider) && secondId !== providerId));
+  // 沒填 Claude key：這次先用依停頓斷句，不卡住
+  const effectiveMode: SegMode = mode === "opus" && !keys.anthropic ? "rule" : mode;
+  // 第二家：先用選的那家；那家沒 key 就換一家有 key 的（優先和主服務互補、便宜的）
+  const secondCandidates = [secondId, ...SECOND_ORDER[providerId]].filter((id, i, a) => id !== providerId && a.indexOf(id) === i);
+  const autoSecondId = secondCandidates.find((id) => hasKeyFor(getProvider(id)));
+  const secondProvider = getProvider(autoSecondId ?? secondId);
+  const useDual = effectiveMode === "opus" && dual && !!autoSecondId;
+  const fallbackNotes = [
+    mode === "opus" && !keys.anthropic ? "還沒填 Claude 的 key，這次先用依停頓斷句；填了就會交給 Claude Opus 校對。" : null,
+    effectiveMode === "opus" && dual && !autoSecondId ? "還沒有第二家轉錄服務的 key，這次只用一家；填 Gemini 或 Groq 的 key 就會自動加上比對。" : null,
+    useDual && autoSecondId !== secondId ? `${getProvider(secondId).short} 還沒填 key，這次改用 ${secondProvider.short} 當第二家。` : null,
+  ].filter(Boolean) as string[];
+  const ready = !!file && hasKeyFor(provider);
   const running = stage !== null;
   const rules = useMemo(() => glossaryRules(glossary, episodeNames(names)), [glossary, names]);
   const reachable = result ? 5 : file ? 3 : 1;
@@ -350,7 +370,7 @@ export default function Transcribe() {
       setSegOpt(opt);
       setResult(r);
       setSecond(r2);
-      if (mode === "opus") {
+      if (effectiveMode === "opus") {
         try {
           await runOpus(r, r2, opt, ctrl);
         } catch (e) {
@@ -395,7 +415,7 @@ export default function Transcribe() {
         minutes,
         main: { id: provider.id, model, label: provider.short },
         second: useDual ? { id: secondProvider.id, model: secondProvider.models[0].id, label: secondProvider.short } : null,
-        opus: mode === "opus",
+        opus: effectiveMode === "opus",
         mixed,
       })
     : null;
@@ -594,7 +614,7 @@ export default function Transcribe() {
                       icon: <IconSparkle size={18} />,
                       label: "Claude Opus",
                       tip: "斷句加校對・要 Claude key",
-                      price: minutes == null ? `每小時影片${aboutUsd(opusCost(60, dual, mixed))}` : aboutUsd(opusCost(minutes, dual, mixed)),
+                      price: minutes == null ? `每小時影片${aboutUsd(opusCost(60, dual && !!autoSecondId, mixed))}` : aboutUsd(opusCost(minutes, dual && !!autoSecondId, mixed)),
                     },
                   ] as const
                 ).map((o) => (
@@ -612,7 +632,7 @@ export default function Transcribe() {
                 ))}
               </div>
             </div>
-            {mode === "opus" && (
+            {effectiveMode === "opus" && (
               <div className="option-row">
                 <span className="option-label">參考</span>
                 <label className="switch-row">
@@ -628,8 +648,8 @@ export default function Transcribe() {
               <div className="option-row">
                 <span className="option-label">第二家</span>
                 <div className="provider-list compact" role="radiogroup" aria-label="第二家轉錄服務">
-                  {[...recommended, ...others].filter((p) => p.id !== providerId && (p.recommended || p.id === secondId)).map((p) => (
-                    <ProviderCard key={p.id} p={p} compact selected={p.id === secondId} hasKey={hasKeyFor(p)} onPick={() => setSecondId(p.id)} disabled={running} price={sttPriceText(p.id, p.models[0].id, minutes)} />
+                  {[...recommended, ...others].filter((p) => p.id !== providerId && (p.recommended || p.id === secondProvider.id)).map((p) => (
+                    <ProviderCard key={p.id} p={p} compact selected={p.id === secondProvider.id} hasKey={hasKeyFor(p)} onPick={() => setSecondId(p.id)} disabled={running} price={sttPriceText(p.id, p.models[0].id, minutes)} />
                   ))}
                 </div>
               </div>
@@ -671,10 +691,13 @@ export default function Transcribe() {
           <NeedKeys
             ids={[
               ...(provider.needsEndpoint ? [provider.keyId, "azureEndpoint" as const] : [provider.keyId]),
-              ...(mode === "opus" ? (["anthropic"] as const) : []),
-              ...(useDual ? [secondProvider.keyId] : []),
             ]}
           />
+          {fallbackNotes.map((n) => (
+            <p key={n} className="fallback-note">
+              {n}
+            </p>
+          ))}
           <CostLine cost={cost} providers={[provider.id, ...(useDual ? [secondProvider.id] : [])]} />
           {running && <Progress value={progress} label={stage ?? ""} />}
           {error && <Alert kind="error">{error}</Alert>}
@@ -726,7 +749,7 @@ export default function Transcribe() {
           )}
           {mode === "opus" && !ai && !running && (
             <Alert kind="info">
-              現在是依停頓斷句的結果。
+              現在是依停頓斷句的結果。{!keys.anthropic && "填好 Claude 的 key 就可以交給 Claude 校對。"}
               <button className="btn small" style={{ marginLeft: 8 }} disabled={!keys.anthropic} onClick={rerunOpus}>
                 重新交給 Claude
               </button>
