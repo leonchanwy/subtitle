@@ -258,6 +258,8 @@ node scripts/judge-run.mjs 第12集.run.json 第12集定稿.srt --names 名單.c
 - 結果檔寫出去之前已經拿掉 key（欄位名像 key 的、值像 key 的都拿掉），印在畫面上的訊息裡如果出現 key 也會換成「〔key〕」。
 - 結果檔和報告裡有字幕原文，照一般客戶檔案的方式傳（例如放進專案的共用資料夾）。結果檔和報告的檔名已經在 `.gitignore` 裡，不會被加進 repo。
 
-## 為什麼要 `--experimental-transform-types`
+## 為什麼不用先建置
 
-網站的程式有幾個地方用了 TypeScript 的建構子參數屬性，Node 預設只拿掉型別的模式讀不了。`run-pipeline.mjs` 和 `judge-run.mjs` 會自己帶這個選項重新啟動一次，並登記一個小的載入規則（`scripts/lib/ts-hooks.mjs`），讓不寫副檔名的 import 找得到 `.ts` 檔，不用另外裝套件或先建置。
+Node 22.18 以上預設會拿掉 TypeScript 的型別直接執行，所以命令列工具直接讀 `src` 裡的程式。`run-pipeline.mjs` 和 `judge-run.mjs` 會重新啟動自己一次，登記一個小的載入規則（`scripts/lib/ts-hooks.mjs`），讓不寫副檔名的 import 找得到 `.ts` 檔，不用另外裝套件或先建置。
+
+拿掉型別的模式讀不了建構子參數屬性（`constructor(private x)`）、`enum` 這類要轉換的寫法，所以 `tsconfig.json` 開了 `erasableSyntaxOnly`，`npx tsc --noEmit` 會擋下這些寫法。以前用的 `--experimental-transform-types` 在 Node 26 已經拿掉，不再使用。

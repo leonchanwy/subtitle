@@ -319,11 +319,11 @@ export function findCuts(frames: Frame[], from: number, to: number, opts: FindOp
 export class CutFinder {
   private buf: Frame[] = [];
   private done: number;
-  constructor(
-    start: number,
-    private readonly chunk = 4,
-    private readonly opts: FindOpts = {},
-  ) {
+  private readonly chunk: number;
+  private readonly opts: FindOpts;
+  constructor(start: number, chunk = 4, opts: FindOpts = {}) {
+    this.chunk = chunk;
+    this.opts = opts;
     this.done = start;
   }
   /** 已經確定（不會再變）的位置 */
@@ -506,6 +506,13 @@ export type WorkerIn =
 
 type Seg = { start: number; end: number; done: number; finished: boolean };
 
+type CutScannerOpts = {
+  onState: (s: ScanState) => void;
+  cache: ScanCache;
+  workers?: number;
+  makeWorker?: () => Worker;
+};
+
 export class CutScanner {
   private workers: Worker[] = [];
   private segs: Seg[] = [];
@@ -519,16 +526,13 @@ export class CutScanner {
   private cancelled = false;
   private paused = false;
   private hidden = false;
+  private readonly file: File;
+  private readonly opts: CutScannerOpts;
 
-  constructor(
-    private readonly file: File,
-    private readonly opts: {
-      onState: (s: ScanState) => void;
-      cache: ScanCache;
-      workers?: number;
-      makeWorker?: () => Worker;
-    },
-  ) {}
+  constructor(file: File, opts: CutScannerOpts) {
+    this.file = file;
+    this.opts = opts;
+  }
 
   private emit(p: Partial<ScanState>) {
     this.state = { ...this.state, ...p };

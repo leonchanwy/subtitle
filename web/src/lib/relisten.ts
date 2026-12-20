@@ -207,11 +207,10 @@ export type RelistenLine = {
 export type RelistenErrorKind = "auth" | "quota" | "refused" | "format" | "network" | "too_large" | "other";
 
 export class RelistenError extends Error {
-  constructor(
-    public kind: RelistenErrorKind,
-    message: string,
-  ) {
+  kind: RelistenErrorKind;
+  constructor(kind: RelistenErrorKind, message: string) {
     super(message);
+    this.kind = kind;
   }
 }
 
