@@ -1,33 +1,42 @@
 import { Suspense, lazy, useEffect, useState } from "react";
-import { KeyPanel } from "./components";
+import { KeyDrawer, openKeys, useKeyCount } from "./components";
 import Home from "./pages/Home";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
-import Fallback from "./pages/Fallback";
 
-// 會用到 OpenAI / Claude SDK 的頁面等需要時才載入，首頁比較快
+// 會用到 AI SDK 的頁面等需要時才載入，首頁比較快
 const Translate = lazy(() => import("./pages/Translate"));
 const Correct = lazy(() => import("./pages/Correct"));
 const Transcribe = lazy(() => import("./pages/Transcribe"));
+const ExactSub = lazy(() => import("./pages/ExactSub"));
 
-export type Route = { path: string; icon: string; label: string; desc: string; ready: boolean };
+export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" };
 
 export const ROUTES: Route[] = [
-  { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "Groq、ElevenLabs、Gemini、Grok、Microsoft 任選一家，產生 SRT", ready: true },
-  { path: "translate", icon: "🌐", label: "雙語字幕翻譯", desc: "用 OpenAI 或 Claude 把 SRT 翻成兩種語言", ready: true },
-  { path: "sync", icon: "⏱️", label: "時間軸同步", desc: "把字幕時間對齊到剪接 XML 的剪接點", ready: true },
-  { path: "resize", icon: "📏", label: "雙語字幕大小", desc: "上下兩行不同字級，轉成 TTML/XML", ready: true },
-  { path: "correct", icon: "📝", label: "錯字修正", desc: "依自訂詞彙表修正地名、人名與錯字", ready: true },
-  { path: "exactsub", icon: "🎯", label: "ExactSub 精準字幕", desc: "ElevenLabs 時間戳 + GPT 斷句（搬遷中）", ready: false },
+  { path: "exactsub", icon: "🎯", label: "ExactSub 精準字幕", desc: "ElevenLabs 逐字時間 + AI 斷句，時間軸最準", group: "make" },
+  { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "Groq、Gemini、ElevenLabs 等六家任選", group: "make" },
+  { path: "translate", icon: "🌐", label: "雙語字幕翻譯", desc: "一次翻成兩種語言，五種下載格式", group: "edit" },
+  { path: "correct", icon: "📝", label: "錯字修正", desc: "依詞彙表修正人名、地名和錯字", group: "edit" },
+  { path: "sync", icon: "⏱️", label: "時間軸同步", desc: "字幕對齊到剪接 XML 的剪接點", group: "edit" },
+  { path: "resize", icon: "📏", label: "雙語字幕大小", desc: "上下兩行不同字級，輸出 TTML", group: "edit" },
 ];
 
+export const GROUPS: { id: Route["group"]; label: string }[] = [
+  { id: "make", label: "製作字幕" },
+  { id: "edit", label: "處理字幕" },
+];
+
+const ALIASES: Record<string, string> = { whisper: "transcribe" };
+
 function currentPath() {
-  return window.location.hash.replace(/^#\/?/, "") || "";
+  const p = window.location.hash.replace(/^#\/?/, "") || "";
+  return ALIASES[p] ?? p;
 }
 
 export default function App() {
   const [path, setPath] = useState(currentPath());
   const [menuOpen, setMenuOpen] = useState(false);
+  const keyCount = useKeyCount();
   useEffect(() => {
     const on = () => {
       setPath(currentPath());
@@ -39,6 +48,10 @@ export default function App() {
   }, []);
 
   const route = ROUTES.find((r) => r.path === path);
+  useEffect(() => {
+    document.title = route ? `${route.label} · AT字幕神器` : "AT字幕神器 · AI 字幕工具";
+  }, [route]);
+
   let page;
   switch (path) {
     case "translate":
@@ -54,11 +67,10 @@ export default function App() {
       page = <Correct />;
       break;
     case "transcribe":
-    case "whisper":
       page = <Transcribe />;
       break;
     case "exactsub":
-      page = <Fallback route={route!} />;
+      page = <ExactSub />;
       break;
     default:
       page = <Home />;
@@ -67,33 +79,57 @@ export default function App() {
   return (
     <div className="layout">
       <header className="topbar">
-        <button className="menu-btn" aria-label="開啟選單" onClick={() => setMenuOpen((v) => !v)}>
+        <button className="icon-btn" aria-label="開啟選單" onClick={() => setMenuOpen((v) => !v)}>
           ☰
         </button>
         <a href="#/" className="brand">
-          🎬 AT字幕神器
+          <span className="logo" aria-hidden>
+            AT
+          </span>
+          字幕神器
         </a>
+        <button className="icon-btn" aria-label="API Key" onClick={() => openKeys()}>
+          🔑
+        </button>
       </header>
+      {menuOpen && <div className="backdrop mobile-only" onClick={() => setMenuOpen(false)} />}
       <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
         <a href="#/" className="brand brand-side">
-          🎬 AT字幕神器
+          <span className="logo" aria-hidden>
+            AT
+          </span>
+          字幕神器
         </a>
-        <nav>
-          <a href="#/" className={path === "" ? "active" : ""}>
-            🏠 首頁
-          </a>
-          {ROUTES.map((r) => (
-            <a key={r.path} href={`#/${r.path}`} className={path === r.path ? "active" : ""}>
-              {r.icon} {r.label}
-              {!r.ready && <span className="badge">搬遷中</span>}
-            </a>
+        <nav aria-label="工具">
+          {GROUPS.map((g) => (
+            <div key={g.id} className="nav-group">
+              <div className="nav-title">{g.label}</div>
+              {ROUTES.filter((r) => r.group === g.id).map((r) => (
+                <a key={r.path} href={`#/${r.path}`} className={path === r.path ? "active" : ""} aria-current={path === r.path ? "page" : undefined}>
+                  <span className="nav-icon" aria-hidden>
+                    {r.icon}
+                  </span>
+                  {r.label}
+                </a>
+              ))}
+            </div>
           ))}
         </nav>
-        <KeyPanel />
+        <div className="sidebar-foot">
+          <button className="key-btn" onClick={() => openKeys()}>
+            <span aria-hidden>🔑</span>
+            <span>API Key</span>
+            <span className={`pill ${keyCount ? "ok" : ""}`}>{keyCount ? `已填 ${keyCount}` : "未填"}</span>
+          </button>
+          <a className="side-link" href="https://subtitlex.streamlit.app" target="_blank" rel="noreferrer">
+            舊版（Streamlit 備用）↗
+          </a>
+        </div>
       </aside>
       <main className="content">
-        <Suspense fallback={<p className="hint">載入中…</p>}>{page}</Suspense>
+        <Suspense fallback={<div className="loading">載入中…</div>}>{page}</Suspense>
       </main>
+      <KeyDrawer />
     </div>
   );
 }

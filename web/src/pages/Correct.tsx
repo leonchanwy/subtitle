@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Alert, Card, FileDrop, NeedKey, PageHeader, Progress } from "../components";
+import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, Progress, RunButton, Section } from "../components";
 import { useKeys } from "../lib/keys";
 import { friendlyError } from "../lib/llm";
 import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_TERMS, buildSrt, correctAll, loadTerms, saveTerms, validateSrt } from "../lib/corrector";
@@ -51,59 +51,66 @@ export default function Correct() {
 
   return (
     <div>
-      <PageHeader icon="📝" title="錯字修正" desc="依自訂詞彙表修正地名、人名、民族名和明顯錯字，並轉成繁體。" />
-      <Card title="詞彙表（一行一個）">
-        <textarea rows={6} value={terms} onChange={(e) => (setTerms(e.target.value), setSaved(false))} />
-        <div className="actions">
-          <button className="btn" onClick={() => (saveTerms(termList()), setSaved(true))}>
-            儲存在這台電腦
-          </button>
-          <button className="btn" onClick={() => (setTerms(DEFAULT_TERMS.join("\n")), setSaved(false))}>
-            還原預設
-          </button>
-          {saved && <span className="ok">已儲存</span>}
-        </div>
-      </Card>
-      <Card title="上傳 SRT">
-        <label className="field">
-          <span>OpenAI 模型</span>
-          <input value={model} onChange={(e) => setModel(e.target.value)} disabled={running} />
-        </label>
-        {!keys.openai && <NeedKey provider="OpenAI" />}
-        <FileDrop accept=".srt" label="上傳 SRT" file={file} onFile={setFile} />
-        <div className="actions">
-          <button className="btn primary" disabled={!file || !keys.openai || running} onClick={run}>
-            {running ? "修正中…" : "開始修正"}
-          </button>
-          {running && (
-            <button className="btn" onClick={() => abort.current?.abort()}>
-              停止
-            </button>
-          )}
-        </div>
-        {running && <Progress value={progress} />}
-        {error && <Alert kind="error">{error}</Alert>}
-      </Card>
-      {cues && (
-        <Card title={changes.length ? `找到 ${changes.length} 處修正（可以再手動改）` : "沒有需要修正的地方"}>
-          {changes.map((c) => (
-            <div key={c.index} className="change">
-              <div className="change-head">#{c.index}</div>
-              <div className="change-orig">{c.original}</div>
-              <textarea rows={2} value={edits[c.index] ?? c.content} onChange={(e) => setEdits({ ...edits, [c.index]: e.target.value })} />
-            </div>
-          ))}
+      <PageHeader icon="📝" title="錯字修正" desc="依你的詞彙表修正人名、地名、民族名和明顯錯字，並轉成繁體。每一處修改都可以再手動調整。" />
+      <Section step={1} title="上傳字幕">
+        <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
+        <Advanced title="詞彙表" summary={`${termList().length} 個詞`}>
+          <Field label="一行一個詞" hint="會優先用這些寫法。儲存後下次打開還在。">
+            <textarea rows={7} value={terms} onChange={(e) => (setTerms(e.target.value), setSaved(false))} />
+          </Field>
           <div className="actions">
-            <button className="btn primary" onClick={() => downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt")}>
-              📥 下載修正後的 SRT
+            <button className="btn small" onClick={() => (saveTerms(termList()), setSaved(true))}>
+              儲存在這台電腦
+            </button>
+            <button className="btn small" onClick={() => (setTerms(DEFAULT_TERMS.join("\n")), setSaved(false))}>
+              還原預設
+            </button>
+            {saved && <span className="pill ok">已儲存</span>}
+          </div>
+        </Advanced>
+        <Advanced title="模型" summary={model}>
+          <Field label="OpenAI 模型">
+            <input value={model} onChange={(e) => setModel(e.target.value)} disabled={running} />
+          </Field>
+        </Advanced>
+        <NeedKeys ids={["openai"]} />
+        <RunButton running={running} disabled={!file || !keys.openai} onRun={run} onStop={() => abort.current?.abort()} label="開始修正" runningLabel="修正中…" />
+        {running && <Progress value={progress} label="修正中" />}
+        {error && <Alert kind="error">{error}</Alert>}
+      </Section>
+      {cues && (
+        <section className="card result">
+          <div className="result-head">
+            <span className="result-check" aria-hidden>
+              ✓
+            </span>
+            <div>
+              <h2>{changes.length ? `找到 ${changes.length} 處修正` : "沒有需要修正的地方"}</h2>
+              <p>{changes.length ? "劃線的是原文，下面的框可以再手動改。" : "字幕裡的字都沒有改動。"}</p>
+            </div>
+          </div>
+          <div className="actions">
+            <button className="btn primary big" onClick={() => downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt")}>
+              下載修正後的 SRT
             </button>
             {Object.keys(edits).length > 0 && (
               <button className="btn" onClick={() => downloadText(autoSrt, "corrected.srt")}>
-                下載自動修正版（不含手動修改）
+                下載自動修正版
               </button>
             )}
           </div>
-        </Card>
+          {changes.length > 0 && (
+            <Advanced title="查看每一處修改" open={changes.length <= 12}>
+              {changes.map((c) => (
+                <div key={c.index} className="change">
+                  <div className="change-head">#{c.index}</div>
+                  <div className="change-orig">{c.original}</div>
+                  <textarea rows={2} value={edits[c.index] ?? c.content} onChange={(e) => setEdits({ ...edits, [c.index]: e.target.value })} />
+                </div>
+              ))}
+            </Advanced>
+          )}
+        </section>
       )}
     </div>
   );

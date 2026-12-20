@@ -55,7 +55,7 @@ describe("每一頁都能打開", () => {
     ["#/sync", "時間軸同步"],
     ["#/resize", "雙語字幕大小"],
     ["#/correct", "錯字修正"],
-    ["#/exactsub", "subtitlex.streamlit.app"],
+    ["#/exactsub", "ElevenLabs 抓出每個字的時間"],
     ["#/transcribe", "影音轉字幕"],
     ["#/whisper", "Gemini Transcribe 1"],
   ])("%s", async (hash, text) => {
@@ -102,5 +102,57 @@ describe("雙語字幕翻譯介面", () => {
     });
     expect(container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value.split("\n")[2]).toContain("粵:");
     expect(container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value.split("\n")[3]).toContain("EN:");
+  }, 20000);
+});
+
+describe("ExactSub 介面", () => {
+  it("上傳、轉錄、斷句、對齊、轉繁體到下載", async () => {
+    const text = "今天我们去吉隆坡吃饭然后回家";
+    const words = [{ text, start: 0, end: 7, type: "word", characters: Array.from(text).map((c, i) => ({ text: c, start: i * 0.5, end: i * 0.5 + 0.5 })) }];
+    const realFetch = globalThis.fetch;
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      seen.push(url);
+      return new Response(JSON.stringify({ text, audio_duration: 7, words }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    setClientOverridesForTests({
+      baseURL: "https://fake.test",
+      fetch: async (input) => {
+        const url = String(input instanceof Request ? input.url : input);
+        seen.push(url);
+        const out = JSON.stringify({ lines: ["今天我们去吉隆坡", "吃饭然后回家"] });
+        return new Response(
+          JSON.stringify({ id: "r", object: "response", created_at: 0, status: "completed", model: "gpt-4.1", output: [{ type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text: out, annotations: [] }] }], usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    try {
+      setKey("openai", "sk-test");
+      setKey("elevenlabs", "el-test");
+      await go("#/exactsub");
+      await wait(() => !!container.querySelector("input[type=file]"));
+      const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
+      await act(async () => {
+        Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp3", { type: "audio/mpeg" })], configurable: true });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const start = () => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "開始產生字幕")!;
+      await wait(() => !!start() && !start().disabled);
+      await act(async () => start().click());
+      await wait(() => container.textContent!.includes("字幕做好了"), 15000);
+      const rows = Array.from(container.querySelectorAll("table.cues tbody tr")).map((r) => Array.from(r.querySelectorAll("td")).map((td) => td.textContent));
+      expect(rows).toEqual([
+        ["1", "00:00:00,000", "00:00:04,000", "今天我們去吉隆坡"],
+        ["2", "00:00:04,000", "00:00:07,000", "吃飯然後回家"],
+      ]);
+      expect(container.textContent).toContain("對齊匹配率 100.0%");
+      expect(seen[0]).toBe("https://api.elevenlabs.io/v1/speech-to-text");
+      expect(seen.some((u) => u.endsWith("/v1/responses"))).toBe(true);
+      expect(Array.from(container.querySelectorAll("button")).some((b) => b.textContent === "只重新斷句")).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   }, 20000);
 });

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Card, FileDrop, NeedKey, PageHeader, Progress } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RunButton, Section, Segmented } from "../components";
 import { useKeys } from "../lib/keys";
 import {
   type ApiProvider,
@@ -126,141 +126,123 @@ export default function Translate() {
   const failed = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
   const active = statuses.filter((s) => s.status !== "pending");
 
+  const done = statuses.filter((s) => s.status === "success" || s.status === "failed").length;
+
   return (
     <div>
-      <PageHeader icon="🌐" title="雙語字幕翻譯" desc="把 SRT 同時翻成兩種語言，可下載原文＋譯文、雙譯文或單一語言。" />
+      <PageHeader icon="🌐" title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。可以下載原文＋譯文、雙譯文或單一語言。" />
 
-      <Card title="1. 模型">
-        <div className="row">
-          <label className="field">
-            <span>API 服務</span>
-            <select value={provider} onChange={(e) => setProvider(e.target.value as ApiProvider)} disabled={running}>
-              <option value="OpenAI">OpenAI</option>
-              <option value="Claude">Claude</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>模型</span>
-            <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
-              {models.map((m) => (
-                <option key={m}>{m}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {!apiKey && <NeedKey provider={provider} />}
-      </Card>
+      <Section step={1} title="上傳字幕">
+        <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
+      </Section>
 
-      <Card title="2. 語言與風格">
+      <Section step={2} title="翻成哪兩種語言">
         <div className="row">
-          <label className="field">
-            <span>語言 1</span>
+          <Field label="第一種語言">
             <select value={lang1} onChange={(e) => setLang1(e.target.value)} disabled={running}>
               {LANGUAGE_OPTIONS.map((l) => (
                 <option key={l}>{l}</option>
               ))}
             </select>
-          </label>
-          <label className="field">
-            <span>語言 2</span>
+          </Field>
+          <Field label="第二種語言">
             <select value={lang2} onChange={(e) => setLang2(e.target.value)} disabled={running}>
               {LANGUAGE_OPTIONS.map((l) => (
                 <option key={l}>{l}</option>
               ))}
             </select>
-          </label>
-        </div>
-        <div className="row">
-          <label className="field">
-            <span>語言 1 風格</span>
-            <input value={prompt1} onChange={(e) => setPrompt1(e.target.value)} disabled={running} />
-          </label>
-          <label className="field">
-            <span>語言 2 風格</span>
-            <input value={prompt2} onChange={(e) => setPrompt2(e.target.value)} disabled={running} />
-          </label>
+          </Field>
         </div>
         {lang1 === lang2 && <Alert kind="warn">兩個語言一樣，下載格式會分不出來，建議選不同的語言。</Alert>}
-      </Card>
-
-      <Card title="3. 上傳 SRT">
-        <FileDrop accept=".srt" label="上傳 SRT 字幕檔" file={file} onFile={setFile} />
-        <details className="advanced">
-          <summary>進階設定</summary>
+        <Advanced title="翻譯風格與模型" summary={`${prompt1}／${prompt2} · ${model}`}>
+          <div className="row">
+            <Field label={`${lang1}的風格`}>
+              <input value={prompt1} onChange={(e) => setPrompt1(e.target.value)} disabled={running} />
+            </Field>
+            <Field label={`${lang2}的風格`}>
+              <input value={prompt2} onChange={(e) => setPrompt2(e.target.value)} disabled={running} />
+            </Field>
+          </div>
+          <Field label="AI 服務">
+            <Segmented
+              label="AI 服務"
+              value={provider}
+              onChange={setProvider}
+              disabled={running}
+              options={[
+                { value: "OpenAI", label: "OpenAI" },
+                { value: "Claude", label: "Claude" },
+              ]}
+            />
+          </Field>
+          <Field label="模型">
+            <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
+              {models.map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+          </Field>
           <label className="check">
             <input type="checkbox" checked={continuous} onChange={(e) => setContinuous(e.target.checked)} disabled={running} />
-            連續上下文（前後更一致，但比較慢；取消勾選會同時翻 5 批，比較快）
-          </label>
-          <label className="field">
             <span>
-              Temperature：{temperature.toFixed(1)}
-              {provider === "Claude" && "（Claude 目前的模型不支援，會忽略）"}
+              連續上下文
+              <small>前後用詞更一致，但比較慢；取消勾選會同時翻 5 批。</small>
             </span>
-            <input type="range" min={0} max={2} step={0.1} value={temperature} onChange={(e) => setTemperature(+e.target.value)} disabled={running} />
-            <small className="hint">數值低（0.1–0.3）翻譯比較一致；數值高比較有創意但可能不穩定。</small>
           </label>
+          <Field
+            label={`Temperature：${temperature.toFixed(1)}${provider === "Claude" ? "（Claude 會忽略）" : ""}`}
+            hint="數值低（0.1–0.3）翻譯比較一致；數值高比較有創意但可能不穩定。"
+          >
+            <input type="range" min={0} max={2} step={0.1} value={temperature} onChange={(e) => setTemperature(+e.target.value)} disabled={running} />
+          </Field>
           {showEffort && (
-            <label className="field">
-              <span>推理強度 Reasoning Effort</span>
+            <Field label="推理強度 Reasoning Effort" hint="none 會使用上面的 Temperature；low 以上會忽略 Temperature。一般翻譯建議 none。">
               <select value={effort} onChange={(e) => setEffort(e.target.value)} disabled={running}>
                 {REASONING_EFFORT_OPTIONS.map((o) => (
                   <option key={o}>{o}</option>
                 ))}
               </select>
-              <small className="hint">none 會使用上面的 Temperature；low 以上會忽略 Temperature。一般翻譯建議 none。</small>
-            </label>
+            </Field>
           )}
-        </details>
-        <div className="actions">
-          <button className="btn primary" disabled={!file || !apiKey || running} onClick={start}>
-            {running ? "翻譯中…" : "開始翻譯"}
-          </button>
-          {running && (
-            <button className="btn" onClick={() => abort.current?.abort()}>
-              停止
-            </button>
-          )}
-        </div>
+        </Advanced>
+        <NeedKeys ids={[provider === "OpenAI" ? "openai" : "anthropic"]} />
+        <RunButton running={running} disabled={!file || !apiKey} onRun={start} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {(running || active.length > 0) && (
-          <div className="status">
-            <Progress value={progress} />
-            <pre>
-              {active.length > 5 && `…（前面 ${active.length - 5} 批已隱藏）\n`}
-              {active
-                .slice(-5)
-                .map((s) => `${ICONS[s.status]} 第 ${s.batchNum} 批（${s.start}–${s.end}）${s.status === "failed" ? `：${s.error}` : ""}`)
-                .join("\n")}
-            </pre>
-          </div>
+          <>
+            <Progress value={progress} label={statuses.length ? `已完成 ${done}／${statuses.length} 批` : "準備中…"} />
+            {active.length > 0 && (
+              <Advanced title="每一批的狀態">
+                <pre className="log">
+                  {active
+                    .map((s) => `${ICONS[s.status]} 第 ${s.batchNum} 批（${s.start}–${s.end}）${s.status === "failed" ? `：${s.error}` : ""}`)
+                    .join("\n")}
+                </pre>
+              </Advanced>
+            )}
+          </>
         )}
         {error && <Alert kind="error">{error}</Alert>}
-        {notice && <Alert kind="success">{notice}</Alert>}
-      </Card>
+      </Section>
 
       {result && fmt && (
-        <Card title="4. 下載">
-          {failed > 0 && <Alert kind="warn">有 {failed} 條翻譯失敗，會在字幕裡標示「[翻譯失敗]」。</Alert>}
-          <label className="field">
-            <span>格式</span>
-            <select value={formatIdx} onChange={(e) => setFormatIdx(+e.target.value)}>
-              {formats.map((f, i) => (
-                <option key={f.label} value={i}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <textarea className="preview" readOnly value={output} rows={14} />
-          <div className="actions">
-            <button className="btn primary" onClick={() => downloadText(output, downloadFileName(fmt))}>
-              📥 下載 SRT
-            </button>
-            <button className="btn" onClick={() => navigator.clipboard?.writeText(output)}>
-              複製
-            </button>
-          </div>
-          <p className="hint">原始檔案：{result.name}.srt</p>
-        </Card>
+        <Result
+          title="翻譯完成"
+          note={notice ?? `共 ${result.subs.length} 條`}
+          preview={output}
+          extra={failed > 0 ? <Alert kind="warn">有 {failed} 條翻譯失敗，字幕裡會標示「[翻譯失敗]」。</Alert> : undefined}
+        >
+          <select className="inline-select" aria-label="下載格式" value={formatIdx} onChange={(e) => setFormatIdx(+e.target.value)}>
+            {formats.map((f, i) => (
+              <option key={f.label} value={i}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+          <button className="btn primary big" onClick={() => downloadText(output, downloadFileName(fmt))}>
+            下載 SRT
+          </button>
+          <CopyButton text={output} />
+        </Result>
       )}
     </div>
   );

@@ -23,6 +23,9 @@ export type ProviderId = "groq" | "elevenlabs" | "gemini" | "xai" | "azure" | "o
 export type ProviderDef = {
   id: ProviderId;
   label: string;
+  short: string;
+  tag?: string;
+  blurb: string;
   keyId: KeyId;
   keyLabel: string;
   models: { id: string; label: string }[];
@@ -97,6 +100,9 @@ export const PROVIDERS: ProviderDef[] = [
   {
     id: "groq",
     label: "Groq · Whisper large-v3",
+    short: "Groq Whisper",
+    tag: "便宜",
+    blurb: "Whisper large-v3，速度快",
     keyId: "groq",
     keyLabel: "Groq",
     models: [
@@ -118,6 +124,9 @@ export const PROVIDERS: ProviderDef[] = [
   {
     id: "elevenlabs",
     label: "ElevenLabs · Scribe v3",
+    short: "ElevenLabs",
+    tag: "準確",
+    blurb: "Scribe v3，逐字時間",
     keyId: "elevenlabs",
     keyLabel: "ElevenLabs",
     models: [
@@ -150,6 +159,9 @@ export const PROVIDERS: ProviderDef[] = [
   {
     id: "gemini",
     label: "Google · Gemini Transcribe 1",
+    short: "Gemini",
+    tag: "有免費額度",
+    blurb: "Gemini Transcribe 1",
     keyId: "google",
     keyLabel: "Google AI Studio",
     models: [{ id: "gemini-transcribe-1", label: "gemini-transcribe-1" }],
@@ -197,6 +209,8 @@ export const PROVIDERS: ProviderDef[] = [
   {
     id: "xai",
     label: "xAI · Grok Voice Transcribe 2.0",
+    short: "Grok",
+    blurb: "Grok Voice Transcribe 2.0",
     keyId: "xai",
     keyLabel: "xAI",
     models: [{ id: "grok-voice-transcribe-2.0", label: "grok-voice-transcribe-2.0" }],
@@ -226,6 +240,8 @@ export const PROVIDERS: ProviderDef[] = [
   {
     id: "azure",
     label: "Microsoft · MAI-Transcribe-2.5",
+    short: "Microsoft",
+    blurb: "MAI-Transcribe-2.5，要 Azure",
     keyId: "azure",
     keyLabel: "Azure Speech",
     models: [
@@ -268,6 +284,9 @@ export const PROVIDERS: ProviderDef[] = [
   {
     id: "openai",
     label: "OpenAI · whisper-1（2027/2/26 停用）",
+    short: "OpenAI",
+    tag: "即將停用",
+    blurb: "whisper-1，2027/2/26 停用",
     keyId: "openai",
     keyLabel: "OpenAI",
     models: [{ id: "whisper-1", label: "whisper-1" }],

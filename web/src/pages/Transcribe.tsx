@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Alert, Card, FileDrop, PageHeader, Progress } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RunButton, Section } from "../components";
 import { decodeToMono16k, splitToChunks } from "../lib/audio";
 import { useKeys } from "../lib/keys";
 import { baseName, downloadText } from "../lib/srt";
@@ -77,7 +77,7 @@ export default function Transcribe() {
         throw new TranscribeError("瀏覽器讀不了這個檔案的聲音。請換成 mp3、m4a、wav 或 mp4，或先用剪接軟體匯出音訊。");
       }
       const chunks = splitToChunks(samples, provider.chunkSec);
-      setStage(`送到 ${provider.label} 轉錄中…`);
+      setStage(`${provider.short} 轉錄中…`);
       const r = await transcribeChunks(
         provider,
         {
@@ -94,7 +94,7 @@ export default function Transcribe() {
           signal: ctrl.signal,
           onProgress: (done, total) => {
             setProgress(total ? done / total : 0);
-            setStage(total > 1 ? `送到 ${provider.label} 轉錄中…（第 ${Math.min(done + 1, total)}／${total} 段）` : `送到 ${provider.label} 轉錄中…`);
+            setStage(total > 1 ? `${provider.short} 轉錄中（第 ${Math.min(done + 1, total)}／${total} 段）` : `${provider.short} 轉錄中…`);
           },
         },
       );
@@ -109,33 +109,53 @@ export default function Transcribe() {
     }
   }
 
-  const srt = useMemo(() => (result && cueOpt ? cuesToSrt(buildCues(result, cueOpt)) : ""), [result, cueOpt]);
+  const cues = useMemo(() => (result && cueOpt ? buildCues(result, cueOpt) : []), [result, cueOpt]);
+  const srt = useMemo(() => cuesToSrt(cues), [cues]);
   const name = file ? baseName(file.name) : "subtitle";
+  const advancedSummary = [provider.models.find((m) => m.id === model)?.id, provider.supportsPrompt && prompt ? `提示詞：${prompt}` : null, provider.supportsTerms && terms.trim() ? `${parseTerms(terms).length} 個專有名詞` : null]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div>
-      <PageHeader icon="🎙️" title="影音轉字幕" desc="上傳影片或音檔，選一家轉錄服務，直接產生 SRT。檔案在你的電腦上轉成音訊，只送到你選的服務。" />
+      <PageHeader icon="🎙️" title="影音轉字幕" desc="上傳影片或音檔，選一家轉錄服務，直接得到 SRT。檔案先在你的電腦上轉成音訊，只送到你選的服務。" />
 
-      <Card title="1. 選轉錄服務">
-        <div className="provider-list">
+      <Section step={1} title="上傳影音檔">
+        <FileDrop accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac" label="選擇影片或音檔" hint="mp4、mov、mp3、m4a、wav 都可以；長檔案會自動切段" file={file} onFile={setFile} />
+      </Section>
+
+      <Section step={2} title="選服務和語言">
+        <div className="provider-list" role="radiogroup" aria-label="轉錄服務">
           {PROVIDERS.map((p) => (
-            <label key={p.id} className={`provider ${p.id === providerId ? "selected" : ""}`}>
-              <input type="radio" name="provider" checked={p.id === providerId} onChange={() => pickProvider(p.id)} disabled={running} />
-              <span>
-                <strong>{p.label}</strong> {keys[p.keyId] ? <span className="ok">● 已填 key</span> : null}
-                <small>{p.note}</small>
+            <button
+              key={p.id}
+              type="button"
+              role="radio"
+              aria-checked={p.id === providerId}
+              className={`provider ${p.id === providerId ? "selected" : ""}`}
+              onClick={() => pickProvider(p.id)}
+              disabled={running}
+            >
+              <span className="provider-top">
+                {p.short}
+                {keys[p.keyId] ? <span className="pill ok">已填 key</span> : p.tag ? <span className={`pill ${p.id === "openai" ? "warn" : "accent"}`}>{p.tag}</span> : null}
               </span>
-            </label>
+              <small>{p.blurb}</small>
+            </button>
           ))}
         </div>
-        {!apiKey && <Alert kind="warn">請先在左側「轉字幕用的 key」填入 {provider.keyLabel} API Key。</Alert>}
-        {provider.needsEndpoint && !endpoint && <Alert kind="warn">請在左側填 Azure 資源網址。</Alert>}
-      </Card>
-
-      <Card title="2. 設定">
-        <div className="row">
-          <label className="field">
-            <span>模型</span>
+        <p className="provider-note">{provider.note}</p>
+        <Field label="影片裡說的語言">
+          <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={running}>
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Advanced summary={advancedSummary}>
+          <Field label="模型">
             <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
               {provider.models.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -143,98 +163,58 @@ export default function Transcribe() {
                 </option>
               ))}
             </select>
-          </label>
-          <label className="field">
-            <span>語言</span>
-            <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={running}>
-              {LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {provider.supportsPrompt && (
-          <label className="field">
-            <span>提示詞（例如「繁體！」讓中文輸出繁體，也可以放專有名詞）</span>
-            <input value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={running} />
-          </label>
-        )}
-        {provider.supportsTerms && (
-          <label className="field">
-            <span>專有名詞（一行一個，選填，幫助辨認人名、地名）</span>
-            <textarea rows={3} value={terms} onChange={(e) => setTerms(e.target.value)} disabled={running} />
-          </label>
-        )}
-      </Card>
-
-      <Card title="3. 上傳影音檔">
-        <FileDrop accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac" label="上傳影片或音檔" file={file} onFile={setFile} />
-        <p className="hint">長的檔案會自動切段送出，再把時間接回來。很大的影片（幾 GB）可能會讓瀏覽器記憶體不夠，建議先匯出音訊。</p>
-        <div className="actions">
-          <button className="btn primary" disabled={!ready || running} onClick={run}>
-            {running ? "轉錄中…" : "開始轉字幕"}
-          </button>
-          {running && (
-            <button className="btn" onClick={() => abort.current?.abort()}>
-              停止
-            </button>
+          </Field>
+          {provider.supportsPrompt && (
+            <Field label="提示詞" hint="例如「繁體！」讓中文輸出繁體，也可以放專有名詞。">
+              <input value={prompt} onChange={(e) => setPrompt(e.target.value)} disabled={running} />
+            </Field>
           )}
-        </div>
-        {running && (
-          <>
-            <p className="hint">{stage}</p>
-            <Progress value={progress} />
-          </>
-        )}
+          {provider.supportsTerms && (
+            <Field label="專有名詞（一行一個）" hint="幫助辨認人名、地名。">
+              <textarea rows={3} value={terms} onChange={(e) => setTerms(e.target.value)} disabled={running} />
+            </Field>
+          )}
+        </Advanced>
+        <NeedKeys ids={provider.needsEndpoint ? [provider.keyId, "azureEndpoint"] : [provider.keyId]} />
+        <RunButton running={running} disabled={!ready} onRun={run} onStop={() => abort.current?.abort()} label="開始轉字幕" runningLabel="轉錄中…" />
+        {running && <Progress value={progress} label={stage ?? ""} />}
         {error && <Alert kind="error">{error}</Alert>}
-      </Card>
+      </Section>
 
       {result && cueOpt && (
-        <Card title="4. 結果">
-          <div className="row">
-            <label className="field">
-              <span>每句最多幾個字</span>
-              <input
-                type="number"
-                min={6}
-                max={80}
-                value={cueOpt.maxChars}
-                onChange={(e) => setCueOpt({ ...cueOpt, maxChars: Math.max(6, +e.target.value || 6) })}
-              />
-            </label>
-            <label className="field">
-              <span>每句最長幾秒</span>
-              <input
-                type="number"
-                min={2}
-                max={15}
-                step={0.5}
-                value={cueOpt.maxDuration}
-                onChange={(e) => setCueOpt({ ...cueOpt, maxDuration: Math.max(2, +e.target.value || 2) })}
-              />
-            </label>
-          </div>
-          <label className="check">
-            <input type="checkbox" checked={cueOpt.stripPunct} onChange={(e) => setCueOpt({ ...cueOpt, stripPunct: e.target.checked })} />
-            把中文標點換成空格（中文字幕常用）
-          </label>
-          {!result.words.length && <p className="hint">這家服務只給整句的時間，上面「每句最多幾個字」不會改變斷句。</p>}
-          <textarea className="preview" readOnly value={srt} rows={14} />
-          <div className="actions">
-            <button className="btn primary" onClick={() => downloadText(srt, `${name}.srt`)}>
-              下載 SRT
-            </button>
-            <button className="btn" onClick={() => downloadText(result.text, `${name}.txt`)}>
-              下載純文字
-            </button>
-            <button className="btn" onClick={() => void navigator.clipboard?.writeText(srt)}>
-              複製 SRT
-            </button>
-          </div>
-          <p className="hint">要翻成雙語字幕，下載後到「雙語字幕翻譯」上傳這個 SRT。</p>
-        </Card>
+        <Result
+          title="字幕做好了"
+          note={`${cues.length} 句，用 ${provider.short} 轉錄`}
+          preview={srt}
+          extra={
+            <Advanced title="斷句設定" summary={`每句最多 ${cueOpt.maxChars} 字、${cueOpt.maxDuration} 秒`}>
+              <div className="row">
+                <Field label="每句最多幾個字">
+                  <input type="number" min={6} max={80} value={cueOpt.maxChars} onChange={(e) => setCueOpt({ ...cueOpt, maxChars: Math.max(6, +e.target.value || 6) })} />
+                </Field>
+                <Field label="每句最長幾秒">
+                  <input type="number" min={2} max={15} step={0.5} value={cueOpt.maxDuration} onChange={(e) => setCueOpt({ ...cueOpt, maxDuration: Math.max(2, +e.target.value || 2) })} />
+                </Field>
+              </div>
+              <label className="check">
+                <input type="checkbox" checked={cueOpt.stripPunct} onChange={(e) => setCueOpt({ ...cueOpt, stripPunct: e.target.checked })} />
+                <span>把中文標點換成空格（中文字幕常用）</span>
+              </label>
+              {!result.words.length && <p className="hint">這家服務只給整句的時間，字數設定不會改變斷句。</p>}
+            </Advanced>
+          }
+        >
+          <button className="btn primary big" onClick={() => downloadText(srt, `${name}.srt`)}>
+            下載 SRT
+          </button>
+          <button className="btn" onClick={() => downloadText(result.text, `${name}.txt`)}>
+            下載純文字
+          </button>
+          <CopyButton text={srt} label="複製 SRT" />
+          <a className="btn" href="#/translate">
+            拿去翻譯 →
+          </a>
+        </Result>
       )}
     </div>
   );
