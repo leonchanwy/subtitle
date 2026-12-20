@@ -37,13 +37,14 @@ export function sttCost(provider: ProviderId, model: string, minutes: number): n
  * 送出：提示詞和專有名詞表、編號加字幕（有第二家就多一份參考）。
  * 回傳：只有要改的句子，大約兩成，加上 AI 思考的 token。
  */
-export function opusCost(minutes: number, withAlt: boolean): number {
+export function opusCost(minutes: number, withAlt: boolean, mixed = false): number {
   const chars = minutes * 60 * 4;
   const lines = chars / 6;
   const chunks = Math.max(1, Math.ceil(chars / 1100));
   const tokensPerChar = 1.3;
-  const input = chunks * 1400 + chars * tokensPerChar * (withAlt ? 2 : 1) + lines * 3;
-  const output = lines * 0.2 * 45 + chunks * 2000;
+  // 華馬混講：每行多一個語言標記，大約一成五的行要改語言
+  const input = chunks * (mixed ? 1700 : 1400) + chars * tokensPerChar * (withAlt ? 2 : 1) + lines * (mixed ? 5 : 3);
+  const output = lines * 0.2 * 45 + chunks * 2000 + (mixed ? lines * 0.15 * 25 : 0);
   return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
 }
 
@@ -69,7 +70,7 @@ export function formatUsd(n: number): string {
 
 export type CostLine = { total: number; parts: { label: string; usd: number | null }[]; unknown: string[] };
 
-export function estimate(o: { minutes: number; main: { id: ProviderId; model: string; label: string }; second?: { id: ProviderId; model: string; label: string } | null; opus: boolean }): CostLine {
+export function estimate(o: { minutes: number; main: { id: ProviderId; model: string; label: string }; second?: { id: ProviderId; model: string; label: string } | null; opus: boolean; mixed?: boolean }): CostLine {
   const parts: CostLine["parts"] = [];
   const unknown: string[] = [];
   const add = (label: string, usd: number | null) => {
@@ -78,7 +79,7 @@ export function estimate(o: { minutes: number; main: { id: ProviderId; model: st
   };
   add(o.main.label, sttCost(o.main.id, o.main.model, o.minutes));
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes));
-  if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second));
+  if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
   return { total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), parts, unknown };
 }
 

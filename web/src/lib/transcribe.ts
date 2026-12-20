@@ -6,12 +6,12 @@ import { msToSrtTime } from "./timesync";
 export type Word = { text: string; start: number; end: number };
 export type Segment = { text: string; start: number; end: number };
 export type ChunkResult = { words: Word[]; segments: Segment[]; text: string };
-export type Cue = { start: number; end: number; text: string };
+export type Cue = { start: number; end: number; text: string; lang?: "zh" | "ms"; langUnsure?: boolean };
 
 export type TranscribeOptions = {
   apiKey: string;
   model: string;
-  language: string; // "" = 自動偵測；其他是 LANGUAGES 的 code
+  language: string; // "" = 自動偵測；"zh+ms" = 華馬混講；其他是 LANGUAGES 的 code
   prompt?: string;
   terms?: string[];
   temperature?: number;
@@ -42,6 +42,7 @@ export type ProviderDef = {
 
 export const LANGUAGES: { code: string; label: string }[] = [
   { code: "", label: "自動偵測" },
+  { code: "zh+ms", label: "華文＋馬來文混講" },
   { code: "zh", label: "中文（普通話）" },
   { code: "yue", label: "粵語" },
   { code: "en", label: "English" },
@@ -60,6 +61,11 @@ const GEMINI_LANG: Record<string, string> = {
 };
 
 // ---------- 小工具 ----------
+/** 只能指定一種語言的服務：混講時不指定，讓服務自己偵測 */
+export function singleLanguage(code: string): string {
+  return code === "zh+ms" ? "" : code;
+}
+
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === "object" ? (v as Json) : {});
@@ -126,7 +132,7 @@ export const PROVIDERS: ProviderDef[] = [
     async buildRequest(o, chunk) {
       return {
         url: "https://api.groq.com/openai/v1/audio/transcriptions",
-        init: { method: "POST", headers: { Authorization: `Bearer ${o.apiKey}` }, body: whisperForm(o, chunk, o.language) },
+        init: { method: "POST", headers: { Authorization: `Bearer ${o.apiKey}` }, body: whisperForm(o, chunk, singleLanguage(o.language)) },
       };
     },
     parse: parseWhisper,
@@ -154,7 +160,11 @@ export const PROVIDERS: ProviderDef[] = [
       form.append("file", chunk, "audio.wav");
       form.append("timestamps_granularity", "word");
       form.append("tag_audio_events", "false");
-      if (o.language) form.append("language_code", o.language);
+      if (o.language === "zh+ms") {
+        // 主要語言華文，第二語言馬來文（只有 scribe_v3 支援第二語言）
+        form.append("language_code", "zh");
+        if (o.model === "scribe_v3") form.append("secondary_language_codes", "ms");
+      } else if (o.language) form.append("language_code", o.language);
       for (const t of o.terms ?? []) form.append("keyterms", t);
       return { url: "https://api.elevenlabs.io/v1/speech-to-text", init: { method: "POST", headers: { "xi-api-key": o.apiKey }, body: form } };
     },
@@ -183,7 +193,8 @@ export const PROVIDERS: ProviderDef[] = [
     note: "逐字時間戳，Google AI Studio 有免費額度（免費額度的資料會被 Google 拿去改進產品）。",
     async buildRequest(o, chunk) {
       const transcription_config: Json = { mode: { type: "verbatim", timestamp_granularities: ["word"] } };
-      if (o.language && GEMINI_LANG[o.language]) transcription_config.language_codes = [GEMINI_LANG[o.language]];
+      if (o.language === "zh+ms") transcription_config.language_codes = [GEMINI_LANG.zh, GEMINI_LANG.ms];
+      else if (o.language && GEMINI_LANG[o.language]) transcription_config.language_codes = [GEMINI_LANG[o.language]];
       const body = {
         model: o.model,
         store: false,
@@ -233,7 +244,7 @@ export const PROVIDERS: ProviderDef[] = [
     async buildRequest(o, chunk) {
       const form = new FormData();
       form.append("model", o.model);
-      if (o.language) {
+      if (singleLanguage(o.language)) {
         form.append("language", o.language);
         form.append("format", "true");
       }
@@ -270,7 +281,7 @@ export const PROVIDERS: ProviderDef[] = [
         enhancedMode: { enabled: true, model: o.model },
         modelOptions: { timestamps: "word" },
       };
-      if (o.language) definition.locales = [o.language];
+      if (singleLanguage(o.language)) definition.locales = [o.language];
       if (o.terms?.length) definition.phraseList = { phrases: o.terms };
       const form = new FormData();
       form.append("audio", chunk, "audio.wav");
@@ -307,7 +318,7 @@ export const PROVIDERS: ProviderDef[] = [
     supportsTerms: false,
     note: "OpenAI 公告 whisper-1 在 2027 年 2 月 26 日停用，新的 gpt-transcribe 不提供時間戳，不能做字幕。建議改用其他服務。",
     async buildRequest(o, chunk) {
-      const lang = o.language === "yue" ? "zh" : o.language;
+      const lang = o.language === "yue" ? "zh" : singleLanguage(o.language);
       return {
         url: "https://api.openai.com/v1/audio/transcriptions",
         init: { method: "POST", headers: { Authorization: `Bearer ${o.apiKey}` }, body: whisperForm(o, chunk, lang) },

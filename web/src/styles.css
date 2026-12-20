@@ -2178,3 +2178,39 @@ p.cost-line {
 .option-row input {
   max-width: 420px;
 }
+
+/* 華馬混講：每句的語言 */
+.lang-chip {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.lang-chip.zh {
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.lang-chip.ms {
+  color: #0f766e;
+  border-color: #5eead4;
+}
+.lang-chip.unsure {
+  background: #fef3c7;
+  color: #92400e;
+  border-color: #f59e0b;
+}
+.cue-meta .lang-chip {
+  align-self: flex-start;
+  margin: 2px 0;
+}
+.advanced summary small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
