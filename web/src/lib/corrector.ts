@@ -59,7 +59,7 @@ function parseTime(t: string): number {
   return +h * 3600 + +m * 60 + +sec + +(ms ?? 0) / 1000;
 }
 
-function systemPrompt(terms: string[]): string {
+export function systemPrompt(terms: string[]): string {
   return `
                 你是一個精確的字幕校對系統。你的唯一任務是根據以下規則校正給定的字幕文本：
 

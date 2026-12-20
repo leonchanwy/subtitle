@@ -1,6 +1,51 @@
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type Provider, clearKeys, setKey, setRemember, useKeys } from "./lib/keys";
 import { CHECKABLE, type CheckResult, cachedCheck, checkKey, rememberCheck } from "./lib/keycheck";
+import { PRICES_CHECKED, aboutUsd, formatUsd, per1000Chars, srtStats } from "./lib/cost";
+
+// ---------- 費用估算 ----------
+
+export type SrtStats = { lines: number; chars: number };
+
+/** 選了 SRT 檔就算出條數和字數，用來估算費用。 */
+export function useSrtStats(file: File | null): SrtStats | null {
+  const [stats, setStats] = useState<SrtStats | null>(null);
+  useEffect(() => {
+    setStats(null);
+    if (!file) return;
+    let alive = true;
+    file
+      .text()
+      .then((t) => alive && setStats(srtStats(t)))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [file]);
+  return stats;
+}
+
+/** 一個模型選項的費用：有檔案就算這次，沒有就給每 1,000 字的單價。 */
+export function modelPrice(fn: (s: SrtStats) => number | null, stats: SrtStats | null): string {
+  const usd = stats ? fn(stats) : per1000Chars(fn);
+  if (usd == null) return "價格未公布";
+  return stats ? aboutUsd(usd) : `每千字${aboutUsd(usd)}`;
+}
+
+/** 選單下面的一行：這次大概多少錢。 */
+export function PriceLine({ fn, stats, model }: { fn: (s: SrtStats) => number | null; stats: SrtStats | null; model: string }) {
+  const usd = stats ? fn(stats) : per1000Chars(fn);
+  return (
+    <p className="price-line">
+      {usd == null
+        ? `${model} 的價格官方沒有公布，沒辦法估算。`
+        : stats
+          ? `用 ${model} 這次大概 ${formatUsd(usd)}（${stats.lines} 條字幕、約 ${stats.chars.toLocaleString()} 字）。`
+          : `用 ${model} 每 1,000 字大約 ${formatUsd(usd)}，選好檔案後會算這次的費用。`}{" "}
+      估算，價格查於 {PRICES_CHECKED}。
+    </p>
+  );
+}
 
 // ---------- API key 面板（從右邊滑出來） ----------
 
@@ -274,7 +319,7 @@ export function Segmented<T extends string>({
   label,
 }: {
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; sub?: string }[];
   onChange: (v: T) => void;
   disabled?: boolean;
   label?: string;
@@ -292,6 +337,7 @@ export function Segmented<T extends string>({
           disabled={disabled}
         >
           {o.label}
+          {o.sub && <small className="seg-sub">{o.sub}</small>}
         </button>
       ))}
     </div>

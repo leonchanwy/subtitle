@@ -21,3 +21,38 @@ describe("成本估算", () => {
     expect(formatUsd(1.234)).toBe("US$1.23");
   });
 });
+
+import { LLM_PRICES, correctCost, per1000Chars, srtStats, sttPriceText, translateCost } from "../lib/cost";
+
+describe("每個選項的費用", () => {
+  const srt = "1\n00:00:01,000 --> 00:00:02,000\n今天天氣很好\n\n2\n00:00:02,500 --> 00:00:04,000\n我們去吃飯\n吧\n";
+  it("算出條數和字數", () => {
+    expect(srtStats(srt)).toEqual({ lines: 2, chars: 12 });
+  });
+  it("27 分鐘的字幕（約 6,500 字、1,080 條）用 Opus 翻譯大概一兩塊美金，Sonnet 便宜一半", () => {
+    const s = { lines: 1080, chars: 6500 };
+    const opus = translateCost("claude-opus-5-5", s)!;
+    const sonnet = translateCost("claude-sonnet-5-5", s)!;
+    expect(opus).toBeGreaterThan(0.2);
+    expect(opus).toBeLessThan(2.5);
+    expect(sonnet).toBeCloseTo(opus / 2, 5);
+  });
+  it("查不到官方價的模型回傳 null", () => {
+    expect(translateCost("gemini-helium", { lines: 10, chars: 60 })).toBeNull();
+    expect(correctCost("some-new-model", { lines: 10, chars: 60 }, 500)).toBeNull();
+  });
+  it("錯字修正每條都送一次規則，條數越多越貴", () => {
+    const a = correctCost("claude-sonnet-5-5", { lines: 100, chars: 600 }, 800)!;
+    const b = correctCost("claude-sonnet-5-5", { lines: 200, chars: 600 }, 800)!;
+    expect(b).toBeGreaterThan(a * 1.5);
+  });
+  it("沒檔案時給單價", () => {
+    expect(per1000Chars((s) => translateCost("claude-opus-5-5", s))).toBeGreaterThan(0);
+    expect(sttPriceText("elevenlabs", "scribe_v3", null)).toBe("每小時 US$0.20");
+    expect(sttPriceText("gemini", "gemini-transcribe-1", null)).toBe("價格未公布");
+    expect(sttPriceText("elevenlabs", "scribe_v3", 27)).toBe("約 US$0.09");
+  });
+  it("清單上的 Claude 模型都有價格", () => {
+    for (const m of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6-luna", "gemini-3.8-flash"]) expect(LLM_PRICES[m]).toBeTruthy();
+  });
+});
