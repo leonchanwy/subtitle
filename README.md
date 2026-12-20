@@ -4,6 +4,8 @@
 
 **網站：https://subtitle.leonc.jp**
 
+接手開發請先讀 [交接文件](web/docs/HANDOFF.md)。
+
 - **免安裝、免費：** 網站只是靜態檔案，放在 Cloudflare 免費方案。
 - **用你自己的 API key：** key 只存在你的瀏覽器，檔案直接送到你選的 AI 服務，不經過任何我們的伺服器。你只付自己 AI 服務的用量。
 
