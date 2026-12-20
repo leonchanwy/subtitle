@@ -210,6 +210,60 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     clearKeys();
   });
 
+  it("三家分工：預設主稿 ElevenLabs、對照 Gemini、第三家 GPT Transcribe；缺 OpenAI key 退回兩家並說明；時間範圍格式不對不能開始", async () => {
+    localStorage.removeItem("atsub.transcribeProvider");
+    localStorage.removeItem("atsub.thirdListen");
+    setKey("elevenlabs", "el-test");
+    setKey("google", "g-test");
+    setKey("anthropic", "sk-ant-test");
+    await go("#/transcribe");
+    await wait(() => !!container.querySelector("input[type=file]"));
+    const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await wait(() => container.textContent!.includes("這是什麼影片？"));
+    await clickText("下一步");
+    await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+    const main = container.querySelector('[aria-label="轉錄服務"] button[aria-checked="true"]')!;
+    expect(main.textContent).toContain("ElevenLabs");
+    const second = container.querySelector('[aria-label="第二家轉錄服務"] button[aria-checked="true"]')!;
+    expect(second.textContent).toContain("Gemini");
+    const thirdSwitch = container.querySelector<HTMLInputElement>('input[aria-label="有分歧的片段請第三家再聽一次"]')!;
+    expect(thirdSwitch.checked).toBe(true);
+    expect(container.textContent).toContain("還沒填 OpenAI 的 key，這次用兩家加 Claude Opus");
+    const roles = () => container.querySelector('[aria-label="這次的分工"]')!.textContent!;
+    expect(roles()).toContain("主稿：ElevenLabs（文字、逐字時間、說話者）");
+    expect(roles()).not.toContain("第三家");
+    await act(async () => setKey("openai", "sk-test"));
+    expect(container.textContent).not.toContain("還沒填 OpenAI 的 key");
+    expect(roles()).toContain("第三家：GPT Transcribe（只重聽有分歧的片段）");
+    expect(roles()).toContain("看三個版本");
+    // 關掉第三家：記在瀏覽器
+    await act(async () => thirdSwitch.click());
+    expect(roles()).not.toContain("第三家");
+    expect(localStorage.getItem("atsub.thirdListen")).toBe("off");
+    // 進階：時間範圍
+    const ranges = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="只跑這幾段的時間範圍"]')!;
+    const setVal = async (el: HTMLTextAreaElement, v: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      await act(async () => {
+        setter.call(el, v);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    const start = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始轉字幕")!;
+    await setVal(ranges, "11:00-9:00");
+    expect(container.textContent).toContain("結束時間要比開始晚");
+    expect(start().disabled).toBe(true);
+    await setVal(ranges, "9:00–11:00\n23:20–26:20");
+    expect(container.textContent).toContain("只送 9:00–11:00、23:20–26:20，共 5:00");
+    expect(start().disabled).toBe(false);
+    clearKeys();
+    localStorage.removeItem("atsub.thirdListen");
+  });
+
   it("CCY 長影片：依停頓斷句、轉繁體、不加標點、句句相接，預覽可以合併", async () => {
     const text = "對，今天我们去吉隆坡吃饭。然后回家";
     const words = elevenWords(text, [0, 12]);
@@ -442,7 +496,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       await wait(() => container.textContent!.includes("這次大概"));
       expect(container.textContent).toContain("ElevenLabs");
       expect(container.textContent).toContain("價格查於 2026-12-20");
-      expect(container.textContent).toContain("Gemini Transcribe 1 的價格我還沒在 Google 官方頁確認");
+      expect(container.textContent).toContain("Gemini Transcribe 1 照 Google 官方的估算");
     } finally {
       globalThis.fetch = realFetch;
     }

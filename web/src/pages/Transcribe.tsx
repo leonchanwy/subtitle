@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, useLeaveWarning } from "../components";
 import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
-import { AudioReadError, decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
+import { AudioReadError, decodeToMono16k, encodeWav } from "../lib/audio";
+import { formatClock, parseRanges, rangesSeconds } from "../lib/ranges";
+import { GPT_TRANSCRIBE_MODEL } from "../lib/thirdListen";
 import { FOREIGN_MODES, type ForeignMode, MIXED, cleanForLang, labelLangs, zhOnlyText } from "../lib/lang";
 import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName } from "../lib/work";
-import { PRICES_CHECKED, PRICE_NOTES, aboutUsd, estimate, formatUsd, opusCost, sttPriceText } from "../lib/cost";
+import { PRICES_CHECKED, PRICE_NOTES, THIRD_SHARE, aboutUsd, estimate, formatUsd, opusCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
 import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryEntries, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
 import { GlossaryIO } from "../GlossaryIO";
@@ -49,6 +51,7 @@ import {
   LANGUAGES,
   PROVIDERS,
   TranscribeError,
+  chunksFor,
   cuesToSrt,
   getProvider,
   isMostlyCjk,
@@ -58,6 +61,8 @@ import {
 import SubtitlePreview, { type PreviewLook, loadLook, needsCheck, saveLook } from "./SubtitlePreview";
 
 const PROVIDER_KEY = "atsub.transcribeProvider";
+/** 第三家（GPT Transcribe 只聽分歧片段）開或關，記在瀏覽器 */
+const THIRD_KEY = "atsub.thirdListen";
 const PRESET_KEY = "atsub.preset";
 /** 節目名：每個風格各記一個 */
 const showKey = (id: string) => `atsub.showName.${id}`;
@@ -214,6 +219,12 @@ export default function Transcribe() {
   const [showMore, setShowMore] = useState(false);
   const [dual, setDual] = useState(true);
   const [secondId, setSecondId] = useState<ProviderId>("gemini");
+  // 第三家：前兩家有分歧的片段請 GPT Transcribe 再聽一次（預設開，缺 OpenAI key 時退回兩家）
+  const [third, setThirdState] = useState<boolean>(() => stored<string>(THIRD_KEY, (v) => v === "on" || v === "off", "on") === "on");
+  // 分辨說話者：只有混音、沒有分軌，說話者一律靠轉錄服務分
+  const [diarize, setDiarize] = useState(true);
+  // 只跑幾段：例如「9:00–11:00, 23:20–26:20」，空白就是整集
+  const [rangesText, setRangesText] = useState("");
 
   const [stage, setStage] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -275,12 +286,18 @@ export default function Transcribe() {
   const autoSecondId = secondCandidates.find((id) => hasKeyFor(getProvider(id)));
   const secondProvider = getProvider(autoSecondId ?? secondId);
   const useDual = effectiveMode === "opus" && dual && !!autoSecondId;
+  const useThird = useDual && third && !!keys.openai;
+  const parsedRanges = useMemo(() => parseRanges(rangesText, minutes != null ? minutes * 60 : null), [rangesText, minutes]);
+  const ranges = parsedRanges.ranges.length && !parsedRanges.errors.length ? parsedRanges.ranges : null;
+  // 費用和進度照實際送出的長度算：有選時間範圍就只算那幾段
+  const runMinutes = minutes == null ? null : ranges ? Math.min(minutes, rangesSeconds(ranges) / 60) : minutes;
   const fallbackNotes = [
     mode === "opus" && !keys.anthropic ? "還沒填 Claude 的 key，這次先用依停頓斷句；填了就會交給 Claude Opus 校對。" : null,
     effectiveMode === "opus" && dual && !autoSecondId ? "還沒有第二家轉錄服務的 key，這次只用一家；填 Gemini 或 Groq 的 key 就會自動加上比對。" : null,
     useDual && autoSecondId !== secondId ? `${getProvider(secondId).short} 還沒填 key，這次改用 ${secondProvider.short} 當第二家。` : null,
+    useDual && third && !keys.openai ? "還沒填 OpenAI 的 key，這次用兩家加 Claude Opus；填了就會請 GPT Transcribe 重聽兩家有分歧的片段。" : null,
   ].filter(Boolean) as string[];
-  const ready = !!file && hasKeyFor(provider);
+  const ready = !!file && hasKeyFor(provider) && !parsedRanges.errors.length;
   const running = stage !== null;
   const rules = useMemo(() => glossaryRules(glossary, episodeNames(names)), [glossary, names]);
   // 送給轉錄服務的名單：這集人名排最前面，名單有上限時先截掉後面的
@@ -397,6 +414,10 @@ export default function Transcribe() {
     store(PROVIDER_KEY, id);
     if (id === secondId) setSecondId(RECOMMENDED_ORDER.find((x) => x !== id && getProvider(x).recommended) ?? "gemini");
   }
+  function setThird(on: boolean) {
+    setThirdState(on);
+    store(THIRD_KEY, on ? "on" : "off");
+  }
   function changeSeg(p: Partial<SegmentOptions>) {
     if (!okToResegment()) return;
     setSegOpt((o) => ({ ...o, ...p }));
@@ -415,8 +436,10 @@ export default function Transcribe() {
         terms: p.supportsTerms && terms.length ? terms : undefined,
         temperature: p.supportsPrompt ? 0 : undefined,
         endpoint,
+        diarize,
       },
-      splitToChunks(samples, p.chunkSec),
+      // 有選時間範圍就只送那幾段，回來的時間已經加回整集的位置
+      chunksFor(samples, p.chunkSec, ranges),
       { signal, onProgress: (done, total) => onProgress(total ? done / total : 0) },
     );
     if (!r.words.length && !r.segments.length) throw new TranscribeError(`${p.short} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
@@ -593,17 +616,25 @@ export default function Transcribe() {
   const pending = cues.filter(needsCheck).length;
   const aiStale = mode === "opus" && !!ai && (ai.maxChars !== segOpt.maxChars || ai.presetId !== presetId);
   const reviewNote = mode === "opus" && ai && !aiStale ? `Claude 改了 ${ai.fixed + ai.unsure} 句，都已經先套用${ai.unsure ? `，其中 ${ai.unsure} 句它沒把握，標成「要確認」` : ""}。` : null;
-  const cost = minutes
+  const cost = runMinutes
     ? estimate({
-        minutes,
+        minutes: runMinutes,
         main: { id: provider.id, model, label: provider.short },
         second: useDual ? { id: secondProvider.id, model: secondProvider.models[0].id, label: secondProvider.short } : null,
+        third: useThird ? { id: "openai", model: GPT_TRANSCRIBE_MODEL, label: "GPT Transcribe", share: THIRD_SHARE } : null,
         opus: effectiveMode === "opus",
         mixed,
+        terms: provider.supportsTerms && sttTerms.length > 0,
       })
     : null;
 
-  const advancedSummary = [provider.models.find((m) => m.id === model)?.id, toTraditional ? "轉繁體" : null, mode === "opus" && extraPrompt.trim() ? "有額外指令" : null]
+  const advancedSummary = [
+    provider.models.find((m) => m.id === model)?.id,
+    toTraditional ? "轉繁體" : null,
+    provider.speakers ? (diarize ? "分說話者" : "不分說話者") : null,
+    ranges ? `只跑 ${ranges.length} 段` : null,
+    mode === "opus" && extraPrompt.trim() ? "有額外指令" : null,
+  ]
     .filter(Boolean)
     .join(" · ");
 
@@ -908,7 +939,7 @@ export default function Transcribe() {
           <h2 className="wizard-title">用哪一家轉錄？</h2>
           <div className="provider-list" role="radiogroup" aria-label="轉錄服務">
             {[...recommended, ...(showMore ? others : others.filter((p) => p.id === providerId))].map((p) => (
-              <ProviderCard key={p.id} p={p} selected={p.id === providerId} hasKey={hasKeyFor(p)} onPick={() => pickProvider(p.id)} disabled={running} price={sttPriceText(p.id, p.id === providerId ? model : p.models[0].id, minutes)} />
+              <ProviderCard key={p.id} p={p} selected={p.id === providerId} hasKey={hasKeyFor(p)} onPick={() => pickProvider(p.id)} disabled={running} price={sttPriceText(p.id, p.id === providerId ? model : p.models[0].id, runMinutes)} />
             ))}
           </div>
           {!showMore && (
@@ -956,7 +987,7 @@ export default function Transcribe() {
                       icon: <IconSparkle size={18} />,
                       label: "Claude Opus",
                       tip: "斷句加校對・要 Claude key",
-                      price: minutes == null ? `每小時影片${aboutUsd(opusCost(60, dual && !!autoSecondId, mixed))}` : aboutUsd(opusCost(minutes, dual && !!autoSecondId, mixed)),
+                      price: runMinutes == null ? `每小時影片${aboutUsd(opusCost(60, dual && !!autoSecondId, mixed))}` : aboutUsd(opusCost(runMinutes, dual && !!autoSecondId, mixed)),
                     },
                   ] as const
                 ).map((o) => (
@@ -991,12 +1022,47 @@ export default function Transcribe() {
                 <span className="option-label">第二家</span>
                 <div className="provider-list compact" role="radiogroup" aria-label="第二家轉錄服務">
                   {[...recommended, ...others].filter((p) => p.id !== providerId && (p.recommended || p.id === secondProvider.id)).map((p) => (
-                    <ProviderCard key={p.id} p={p} compact selected={p.id === secondProvider.id} hasKey={hasKeyFor(p)} onPick={() => setSecondId(p.id)} disabled={running} price={sttPriceText(p.id, p.models[0].id, minutes)} />
+                    <ProviderCard key={p.id} p={p} compact selected={p.id === secondProvider.id} hasKey={hasKeyFor(p)} onPick={() => setSecondId(p.id)} disabled={running} price={sttPriceText(p.id, p.models[0].id, runMinutes)} />
                   ))}
                 </div>
               </div>
             )}
+            {useDual && (
+              <div className="option-row">
+                <span className="option-label">第三家</span>
+                <label className="switch-row">
+                  <input type="checkbox" role="switch" checked={third} onChange={(e) => setThird(e.target.checked)} disabled={running} aria-label="有分歧的片段請第三家再聽一次" />
+                  <span>
+                    有分歧的片段請第三家再聽一次
+                    <small>
+                      OpenAI GPT Transcribe 只聽兩家說法不同的幾秒，不轉整集・
+                      {runMinutes == null ? `每小時 ${formatUsd(sttCost("openai", GPT_TRANSCRIBE_MODEL, 60)!)}，只算重聽的片段` : `預估${aboutUsd(sttCost("openai", GPT_TRANSCRIBE_MODEL, runMinutes * THIRD_SHARE)!)}（假設一成五的時間有分歧）`}
+                    </small>
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
+          {effectiveMode === "opus" && (
+            <ul className="role-list" aria-label="這次的分工">
+              <li>
+                <strong>主稿</strong>：{provider.short}（文字、逐字時間{provider.speakers && diarize ? "、說話者" : ""}）
+              </li>
+              {useDual && (
+                <li>
+                  <strong>對照</strong>：{secondProvider.short}（另一家獨立聽一次，比對哪裡不同）
+                </li>
+              )}
+              {useThird && (
+                <li>
+                  <strong>第三家</strong>：GPT Transcribe（只重聽有分歧的片段）
+                </li>
+              )}
+              <li>
+                <strong>定案</strong>：Claude Opus（看{useThird ? "三" : useDual ? "兩" : "這一"}個版本決定每句寫法，沒把握的標出來）
+              </li>
+            </ul>
+          )}
 
           <Advanced summary={advancedSummary}>
             <p className="provider-note">{provider.note}</p>
@@ -1023,6 +1089,29 @@ export default function Transcribe() {
                 <small>用 OpenCC 在你的電腦上轉，不花 AI 費用。</small>
               </span>
             </label>
+            {provider.speakers && (
+              <label className="check">
+                <input type="checkbox" checked={diarize} onChange={(e) => setDiarize(e.target.checked)} disabled={running} aria-label="分辨說話者" />
+                <span>
+                  分辨說話者
+                  <small>只有混音也可以，由轉錄服務分辨。{provider.short}：{provider.speakers.note}。</small>
+                </span>
+              </label>
+            )}
+            <Field
+              label="只跑這幾段（可以不填）"
+              hint={
+                parsedRanges.errors.length ? (
+                  <span className="error-text">{parsedRanges.errors.join(" ")}</span>
+                ) : ranges ? (
+                  `只送 ${ranges.map((r) => `${formatClock(r.start)}–${formatClock(r.end)}`).join("、")}，共 ${formatClock(rangesSeconds(ranges))}；字幕的時間照整集算。`
+                ) : (
+                  "一行一組「開始–結束」，格式 m:ss 或 h:mm:ss，例如 9:00–11:00。不填就是整集。"
+                )
+              }
+            >
+              <textarea rows={2} value={rangesText} onChange={(e) => setRangesText(e.target.value)} disabled={running} placeholder={"9:00–11:00\n23:20–26:20"} aria-label="只跑這幾段的時間範圍" />
+            </Field>
             {mode === "opus" && (
               <Field label="給 Claude 的額外指令" hint="例如：人名「Zaza」不要改；保留語氣詞。">
                 <input value={extraPrompt} onChange={(e) => setExtraPrompt(e.target.value)} disabled={running} />
@@ -1040,7 +1129,7 @@ export default function Transcribe() {
               {n}
             </p>
           ))}
-          <CostLine cost={cost} providers={[provider.id, ...(useDual ? [secondProvider.id] : [])]} />
+          <CostLine cost={cost} providers={[...new Set<ProviderId>([provider.id, ...(useDual ? [secondProvider.id] : []), ...(useThird ? (["openai"] as ProviderId[]) : [])])]} />
           {!names.trim() && !running && (
             <Alert kind="warn">這集人名還沒填。來賓的名字最常被聽錯，填了之後轉錄服務和 Claude 都會照著寫；不填也可以開始。</Alert>
           )}

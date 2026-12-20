@@ -13,11 +13,18 @@ const STT_PER_HOUR: Record<string, number | null> = {
   "azure:MAI-Transcribe-2.5": 0.1,
   "azure:MAI-Transcribe-2": 0.1,
   "openai:whisper-1": 0.36,
-  "gemini:gemini-transcribe-1": null,
+  // 官方模型頁：每分鐘 US$0.0045
+  "openai:gpt-transcribe": 0.27,
+  // 官方定價頁照「每秒 25 個音訊 token、每分鐘輸出 175 個 token」估的合計：約每分鐘 US$0.0032（每小時 US$0.19）
+  "gemini:gemini-transcribe-1": 0.19,
 };
 
+/** ElevenLabs 送專有名詞（keyterms）每小時另外加 US$0.05（官方 API 價格頁） */
+const ELEVEN_KEYTERMS_PER_HOUR = 0.05;
+
 export const PRICE_NOTES: Partial<Record<ProviderId, string>> = {
-  gemini: "Gemini Transcribe 1 的價格我還沒在 Google 官方頁確認，沒算進去；AI Studio 有免費額度。",
+  gemini: "Gemini Transcribe 1 照 Google 官方的估算（每小時約 US$0.19，實際照 token 算）；AI Studio 有免費額度，但免費額度的資料會被 Google 拿去改進產品。",
+  openai: "GPT Transcribe 每分鐘 US$0.0045，只算送出去重聽的片段。",
   azure: "Microsoft 的 US$0.10／小時是限時價格。",
   groq: "Groq 每次請求最少算 10 秒。",
 };
@@ -26,9 +33,11 @@ export const PRICE_NOTES: Partial<Record<ProviderId, string>> = {
 const OPUS_IN = 4;
 const OPUS_OUT = 20;
 
-export function sttCost(provider: ProviderId, model: string, minutes: number): number | null {
+export function sttCost(provider: ProviderId, model: string, minutes: number, o: { terms?: boolean } = {}): number | null {
   const p = STT_PER_HOUR[`${provider}:${model}`];
-  return p == null ? null : (p * minutes) / 60;
+  if (p == null) return null;
+  const extra = o.terms && provider === "elevenlabs" ? ELEVEN_KEYTERMS_PER_HOUR : 0;
+  return ((p + extra) * minutes) / 60;
 }
 
 /**
@@ -71,15 +80,25 @@ export function formatUsd(n: number): string {
 
 export type CostLine = { total: number; parts: { label: string; usd: number | null }[]; unknown: string[] };
 
-export function estimate(o: { minutes: number; main: { id: ProviderId; model: string; label: string }; second?: { id: ProviderId; model: string; label: string } | null; opus: boolean; mixed?: boolean }): CostLine {
+/** 第三家（只聽分歧片段）預估要重聽的時間比例：假設一成五（含每段前後的上下文），實際看兩家差多少 */
+export const THIRD_SHARE = 0.15;
+
+type CostService = { id: ProviderId; model: string; label: string };
+
+/**
+ * 這次的總費用：主稿和對照都是整段（或選的時間範圍）的分鐘數；
+ * 第三家只算 share 比例的時間（預設 THIRD_SHARE）；terms 表示有送專有名詞（ElevenLabs 會加價）。
+ */
+export function estimate(o: { minutes: number; main: CostService; second?: CostService | null; third?: (CostService & { share?: number }) | null; opus: boolean; mixed?: boolean; terms?: boolean }): CostLine {
   const parts: CostLine["parts"] = [];
   const unknown: string[] = [];
   const add = (label: string, usd: number | null) => {
     parts.push({ label, usd });
     if (usd == null) unknown.push(label);
   };
-  add(o.main.label, sttCost(o.main.id, o.main.model, o.minutes));
-  if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes));
+  add(o.main.label, sttCost(o.main.id, o.main.model, o.minutes, { terms: o.terms }));
+  if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes, { terms: o.terms }));
+  if (o.third) add(o.third.label, sttCost(o.third.id, o.third.model, o.minutes * (o.third.share ?? THIRD_SHARE)));
   if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
   return { total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), parts, unknown };
 }

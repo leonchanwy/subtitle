@@ -5,7 +5,12 @@ describe("成本估算", () => {
   it("轉錄依每小時價格算", () => {
     expect(sttCost("elevenlabs", "scribe_v3", 60)).toBeCloseTo(0.2);
     expect(sttCost("groq", "whisper-large-v3-turbo", 30)).toBeCloseTo(0.02);
-    expect(sttCost("gemini", "gemini-transcribe-1", 60)).toBeNull();
+    expect(sttCost("gemini", "gemini-transcribe-1", 60)).toBeCloseTo(0.19);
+    expect(sttCost("openai", "gpt-transcribe", 60)).toBeCloseTo(0.27);
+    expect(sttCost("azure", "沒有這個模型", 60)).toBeNull();
+    // ElevenLabs 送專有名詞每小時多 US$0.05，其他家不加
+    expect(sttCost("elevenlabs", "scribe_v3", 60, { terms: true })).toBeCloseTo(0.25);
+    expect(sttCost("gemini", "gemini-transcribe-1", 60, { terms: true })).toBeCloseTo(0.19);
   });
   it("Claude Opus 只回傳修改，提示詞變長後仍比整份重寫便宜四成以上", () => {
     expect(opusCost(60, false)).toBeGreaterThan(0.5);
@@ -15,8 +20,10 @@ describe("成本估算", () => {
   });
   it("加總，未知價格另外列出", () => {
     const c = estimate({ minutes: 27, main: { id: "elevenlabs", model: "scribe_v3", label: "ElevenLabs" }, second: { id: "gemini", model: "gemini-transcribe-1", label: "Gemini" }, opus: true });
-    expect(c.unknown).toEqual(["Gemini"]);
-    expect(c.total).toBeCloseTo(0.09 + opusCost(27, true), 2);
+    expect(c.unknown).toEqual([]);
+    expect(c.total).toBeCloseTo(0.09 + 0.0855 + opusCost(27, true), 3);
+    const u = estimate({ minutes: 27, main: { id: "azure", model: "不知道", label: "Microsoft" }, opus: false });
+    expect(u.unknown).toEqual(["Microsoft"]);
     expect(formatUsd(0.004)).toBe("不到 US$0.01");
     expect(formatUsd(1.234)).toBe("US$1.23");
   });
@@ -69,7 +76,8 @@ describe("每個選項的費用", () => {
   it("沒檔案時給單價", () => {
     expect(per1000Chars((s) => translateCost("claude-opus-5-5", s))).toBeGreaterThan(0);
     expect(sttPriceText("elevenlabs", "scribe_v3", null)).toBe("每小時 US$0.20");
-    expect(sttPriceText("gemini", "gemini-transcribe-1", null)).toBe("價格未公布");
+    expect(sttPriceText("gemini", "gemini-transcribe-1", null)).toBe("每小時 US$0.19");
+    expect(sttPriceText("azure", "不知道", null)).toBe("價格未公布");
     expect(sttPriceText("elevenlabs", "scribe_v3", 27)).toBe("約 US$0.09");
   });
   it("清單上的 Claude 模型都有價格", () => {
