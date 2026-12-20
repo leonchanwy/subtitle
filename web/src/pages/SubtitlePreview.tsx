@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Segmented } from "../components";
 import { displayLength, mergeCues, splitCue } from "../lib/presets";
 import type { ReviewedCue } from "../lib/review";
@@ -92,6 +92,7 @@ export default function SubtitlePreview({
   onLook,
   kind,
   maxChars,
+  fallbackAudio,
 }: {
   file: File;
   cues: ReviewedCue[];
@@ -100,21 +101,53 @@ export default function SubtitlePreview({
   onLook: (l: PreviewLook) => void;
   kind: "long" | "short";
   maxChars: number;
+  /** 影片播不了時，改播轉錄時解出的聲音 */
+  fallbackAudio?: () => Blob | null;
 }) {
-  const url = useMemo(() => {
+  const [fallback, setFallback] = useState<Blob | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const source: Blob = fallback ?? file;
+  // 在 effect 裡建立和釋放網址，React 開發模式重跑 effect 時也不會拿到已經釋放的網址
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    let u = "";
     try {
-      return URL.createObjectURL(file);
+      u = URL.createObjectURL(source);
     } catch {
-      return "";
+      u = "";
     }
-  }, [file]);
-  useEffect(
-    () => () => {
-      if (url) URL.revokeObjectURL(url);
-    },
-    [url],
-  );
-  const video = isVideoFile(file);
+    setUrl(u);
+    setLoaded(false);
+    return () => {
+      if (u) URL.revokeObjectURL(u);
+    };
+  }, [source]);
+  const video = !fallback && isVideoFile(file);
+  function onMediaError() {
+    if (fallback) {
+      setMediaError("這個檔案的聲音也播不了。字幕還是可以改，但沒辦法邊聽邊校對。");
+      return;
+    }
+    const audio = fallbackAudio?.() ?? null;
+    const what = video ? "這支影片的畫面" : "這個音檔";
+    const why = video ? "常見原因是影片用了 HEVC（H.265）或 ProRes 編碼，例如 iPhone 或剪接軟體匯出的 .mov。" : "可能是格式瀏覽器不支援。";
+    if (audio) {
+      setFallback(audio);
+      setMediaError(`瀏覽器播不了${what}。${why}我改播轉錄時解出的聲音，一樣可以邊聽邊校對。想看畫面，請先轉成 H.264 的 mp4。`);
+    } else {
+      setMediaError(`瀏覽器播不了${what}。${why}字幕還是可以改；想邊看邊校對，請先轉成 H.264 的 mp4。`);
+    }
+  }
+  // 有些格式瀏覽器不會報錯，只是一直讀不出來：8 秒還沒讀到長度就當作播不了
+  useEffect(() => {
+    if (!url || loaded) return;
+    const t = window.setTimeout(() => {
+      const m = media.current;
+      if (m && m.readyState === 0) onMediaError();
+    }, 8000);
+    return () => window.clearTimeout(t);
+  }, [url, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [time, setTime] = useState(0);
@@ -425,23 +458,32 @@ export default function SubtitlePreview({
   return (
     <div className={`preview-wrap ${aspect < 1 ? "vertical" : ""}`}>
       <div className="preview-main">
+        {mediaError && (
+          <div className="alert warn media-error" role="status">
+            {mediaError}
+          </div>
+        )}
         <div className={`stage ${video ? "" : "audio-only"}`} style={{ aspectRatio: String(aspect) }}>
           {video ? (
             <video
               ref={media}
-              src={url}
+              src={url || undefined}
               controls
               playsInline
               preload="metadata"
+              onError={onMediaError}
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
+                setLoaded(true);
+                // 只有聲音、沒有畫面能解碼時，videoWidth 會是 0
                 if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
+                else onMediaError();
               }}
             />
           ) : (
             <>
-              <div className="audio-note">只有聲音的檔案：邊聽邊看斷點</div>
-              <audio ref={media} src={url} controls preload="metadata" />
+              <div className="audio-note">{fallback ? "只播聲音：邊聽邊看斷點" : "只有聲音的檔案：邊聽邊看斷點"}</div>
+              <audio ref={media} src={url || undefined} controls preload="metadata" onError={onMediaError} onLoadedMetadata={() => setLoaded(true)} />
             </>
           )}
           {look.safeArea && (

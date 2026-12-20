@@ -1,18 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented } from "../components";
 import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
-import { decodeToMono16k, splitToChunks } from "../lib/audio";
-import {
-  CostTracker,
-  OPENAI_MODELS,
-  REASONING_OPTIONS,
-  alignTranscript,
-  applyReplacementsToLines,
-  convertLinesToTraditional,
-  makeSegCaller,
-  parseKeywordRules,
-  segmentTextWithLlm,
-} from "../lib/exactsub";
+import { decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
+import { PRICES_CHECKED, PRICE_NOTES, estimate, formatUsd } from "../lib/cost";
+import { applyReplacementsToLines, convertLinesToTraditional, parseKeywordRules } from "../lib/exactsub";
 import { useKeys } from "../lib/keys";
 import { friendlyError } from "../lib/llm";
 import {
@@ -20,15 +11,14 @@ import {
   type SegmentOptions,
   type VideoKind,
   buildPresetCues,
+  cleanText,
   displayLength,
-  finishAlignedCues,
+  finishTimes,
   getPreset,
   optionsFromPreset,
-  presetAiPrompt,
   presetsFor,
-  toAlignRaw,
 } from "../lib/presets";
-import { type ReviewedCue, altTextForCues, reviewCues } from "../lib/review";
+import { type ReviewedCue, opusSegment } from "../lib/review";
 import { baseName, downloadText, handOff } from "../lib/srt";
 import {
   type ChunkResult,
@@ -112,8 +102,25 @@ function ProviderCard({ p, selected, hasKey, onPick, disabled, compact }: { p: P
   );
 }
 
-type SegMode = "rule" | "ai";
-type AiOutcome = { items: { start: string; end: string; text: string }[]; matchRate: number; maxChars: number; presetId: PresetId; cost: CostTracker };
+function CostLine({ cost, providers }: { cost: ReturnType<typeof estimate> | null; providers: ProviderId[] }) {
+  if (!cost) return <p className="cost-line">選好檔案後會顯示這次大概要花多少錢。</p>;
+  const known = cost.parts.filter((p) => p.usd != null);
+  const notes = providers.map((id) => PRICE_NOTES[id]).filter(Boolean);
+  return (
+    <div className="cost-line">
+      <span>
+        這次大概 <strong>{formatUsd(cost.total)}</strong>
+        {known.length > 1 && <span className="cost-parts">（{known.map((p) => `${p.label} ${formatUsd(p.usd!)}`).join(" + ")}）</span>}
+      </span>
+      <small>
+        估算，價格查於 {PRICES_CHECKED}，用你自己的 key 付費。{notes.join(" ")}
+      </small>
+    </div>
+  );
+}
+
+type SegMode = "rule" | "opus";
+type AiOutcome = { cues: ReviewedCue[]; matchRate: number; maxChars: number; presetId: PresetId; fixed: number; unsure: number };
 
 export default function Transcribe() {
   const { keys } = useKeys();
@@ -130,10 +137,8 @@ export default function Transcribe() {
   const [prompt, setPrompt] = useState("繁體！");
   const [glossary, setGlossary] = useState("");
   const [toTraditional, setToTraditional] = useState(true);
-  const [mode, setMode] = useState<SegMode>(window.location.hash.includes("exactsub") ? "ai" : "rule");
-  const [aiModel, setAiModel] = useState("gpt-4.1");
-  const [effort, setEffort] = useState<string>("none");
-  const [extraPrompt, setExtraPrompt] = useState("保留語氣詞。");
+  const [mode, setMode] = useState<SegMode>(window.location.hash.includes("exactsub") ? "opus" : "rule");
+  const [extraPrompt, setExtraPrompt] = useState("");
   const [showMore, setShowMore] = useState(false);
   const [dual, setDual] = useState(false);
   const [secondId, setSecondId] = useState<ProviderId>("gemini");
@@ -146,16 +151,43 @@ export default function Transcribe() {
   const [segOpt, setSegOpt] = useState<SegmentOptions>(() => optionsFromPreset(getPreset(initialPreset)));
   const [ai, setAi] = useState<AiOutcome | null>(null);
   const [edits, setEdits] = useState<ReviewedCue[] | null>(null);
-  const [reviewNote, setReviewNote] = useState<string | null>(null);
-  const [reviewedBase, setReviewedBase] = useState<ReviewedCue[] | null>(null);
+  const [minutes, setMinutes] = useState<number | null>(null);
   const [look, setLookState] = useState<PreviewLook>(() => loadLook(getPreset(initialPreset).kind));
   const abort = useRef<AbortController | null>(null);
+  const samples = useRef<Float32Array | null>(null);
   const top = useRef<HTMLDivElement>(null);
+
+  // 選好檔案就讀出長度，開始前可以估算費用
+  useEffect(() => {
+    setMinutes(null);
+    samples.current = null;
+    if (!file) return;
+    let url = "";
+    try {
+      url = URL.createObjectURL(file);
+    } catch {
+      return;
+    }
+    const el = document.createElement(file.type.startsWith("video/") ? "video" : "audio");
+    el.preload = "metadata";
+    el.onloadedmetadata = () => {
+      if (Number.isFinite(el.duration) && el.duration > 0) setMinutes(el.duration / 60);
+      URL.revokeObjectURL(url);
+    };
+    el.onerror = () => URL.revokeObjectURL(url);
+    el.src = url;
+    return () => {
+      el.onloadedmetadata = null;
+      el.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
 
   const secondProvider = getProvider(secondId);
   const endpoint = keys.azureEndpoint;
   const hasKeyFor = (p: ProviderDef) => !!keys[p.keyId] && (!p.needsEndpoint || !!endpoint);
-  const ready = !!file && hasKeyFor(provider) && (mode === "rule" || !!keys.openai) && (!dual || (hasKeyFor(secondProvider) && !!keys.anthropic && secondId !== providerId));
+  const useDual = mode === "opus" && dual;
+  const ready = !!file && hasKeyFor(provider) && (mode === "rule" || !!keys.anthropic) && (!useDual || (hasKeyFor(secondProvider) && secondId !== providerId));
   const running = stage !== null;
   const rules = useMemo(() => parseKeywordRules(glossary), [glossary]);
   const reachable = result ? 5 : file ? 3 : 1;
@@ -173,9 +205,8 @@ export default function Transcribe() {
   /** 改斷句設定前，如果使用者已經改過字幕（或 AI 校對過），先問一下 */
   function okToResegment(): boolean {
     if (!edits) return true;
-    if (!window.confirm("重新斷句會蓋掉你改過的字幕和 AI 校對的結果，要繼續嗎？")) return false;
+    if (!window.confirm("重新斷句會蓋掉你改過的字幕，要繼續嗎？")) return false;
     setEdits(null);
-    setReviewNote(null);
     return true;
   }
 
@@ -229,50 +260,37 @@ export default function Transcribe() {
     return r;
   }
 
-  async function runAi(r: ChunkResult, opt: SegmentOptions, ctrl: AbortController): Promise<AiOutcome> {
-    const cost = new CostTracker();
-    const raw = toAlignRaw(r);
-    setStage(`${aiModel} 依語意斷句中…`);
-    const seg = makeSegCaller(keys.openai, () => {}, ctrl.signal);
-    const segmented = await segmentTextWithLlm(
-      String(raw.text ?? ""),
-      { maxChars: opt.maxChars, style: preset.aiStyle, extraPrompt, model: aiModel, reasoningEffort: aiModel.startsWith("gpt-5") ? effort : null, systemPrompt: presetAiPrompt(preset, opt.maxChars, extraPrompt) },
-      seg,
-      cost,
-      () => {},
-      (d, t) => setProgress(t ? d / t : 1),
-    );
-    setStage("對齊時間軸…");
-    const aligned = alignTranscript(raw, segmented);
-    const out = { items: aligned.srt, matchRate: aligned.total ? (aligned.matched / aligned.total) * 100 : 0, maxChars: opt.maxChars, presetId, cost };
+  async function runOpus(r: ChunkResult, alt: ChunkResult | null, opt: SegmentOptions, ctrl: AbortController): Promise<AiOutcome> {
+    setStage(alt ? "Claude Opus 比對兩份轉錄、斷句和校對中…" : "Claude Opus 斷句和校對中…");
+    setProgress(0);
+    const res = await opusSegment(r, alt, {
+      apiKey: keys.anthropic,
+      preset,
+      maxChars: opt.maxChars,
+      extraPrompt,
+      signal: ctrl.signal,
+      onProgress: (d, t) => setProgress(t ? d / t : 1),
+    });
+    const out = {
+      cues: res.cues,
+      matchRate: res.matchRate,
+      maxChars: opt.maxChars,
+      presetId,
+      fixed: res.cues.filter((c) => c.review?.status === "fixed").length,
+      unsure: res.cues.filter((c) => c.review?.status === "unsure").length,
+    };
     setAi(out);
     return out;
   }
 
   function buildCues(r: ChunkResult, opt: SegmentOptions, aiOut: AiOutcome | null): ReviewedCue[] {
-    const base = mode === "ai" && aiOut ? finishAlignedCues(aiOut.items, opt) : buildPresetCues(r, opt);
+    const base: ReviewedCue[] = mode === "opus" && aiOut ? finishTimes(aiOut.cues.map((c) => ({ ...c, text: cleanText(c.text, opt.punct) })), opt) : buildPresetCues(r, opt);
     if (!rules.replacements.length) return base;
     const texts = applyReplacementsToLines(
       base.map((c) => c.text),
       rules.replacements,
     );
     return base.map((c, i) => ({ ...c, text: texts[i] ?? c.text }));
-  }
-
-  async function runReview(base: ReviewedCue[], alt: ChunkResult, ctrl: AbortController) {
-    setStage("Claude Opus 比對兩份字幕中…");
-    setProgress(0);
-    const reviewed = await reviewCues(base, altTextForCues(base, alt), {
-      apiKey: keys.anthropic,
-      styleRules: preset.id === "ccy-long" ? preset.rules : [],
-      signal: ctrl.signal,
-      onProgress: (d, t) => setProgress(t ? d / t : 1),
-    });
-    const fixed = reviewed.filter((c) => c.review?.status === "fixed").length;
-    const unsure = reviewed.filter((c) => c.review?.status === "unsure").length;
-    setEdits(reviewed);
-    setReviewedBase(reviewed);
-    setReviewNote(`AI 改了 ${fixed} 句，有 ${unsure} 句要你確認。`);
   }
 
   async function run() {
@@ -282,36 +300,36 @@ export default function Transcribe() {
     setSecond(null);
     setAi(null);
     setEdits(null);
-    setReviewNote(null);
     const ctrl = new AbortController();
     abort.current = ctrl;
     try {
       setStage("在你的電腦上把檔案轉成音訊…");
       setProgress(0);
-      let samples: Float32Array;
+      let pcm: Float32Array;
       try {
-        samples = await decodeToMono16k(file);
+        pcm = await decodeToMono16k(file);
+        samples.current = pcm;
+        setMinutes(pcm.length / 16000 / 60);
       } catch {
         throw new TranscribeError("瀏覽器讀不了這個檔案的聲音。請換成 mp3、m4a、wav 或 mp4，或先用剪接軟體匯出音訊。");
       }
-      setStage(dual ? `${provider.short} 和 ${secondProvider.short} 同時轉錄中…` : `${provider.short} 轉錄中…`);
+      setStage(useDual ? `${provider.short} 和 ${secondProvider.short} 同時轉錄中…` : `${provider.short} 轉錄中…`);
       const prog = [0, 0];
-      const report = () => setProgress(dual ? (prog[0] + prog[1]) / 2 : prog[0]);
+      const report = () => setProgress(useDual ? (prog[0] + prog[1]) / 2 : prog[0]);
       const [r, r2] = await Promise.all([
-        transcribeWith(provider, model, samples, ctrl.signal, (f) => ((prog[0] = f), report())),
-        dual ? transcribeWith(secondProvider, secondProvider.models[0].id, samples, ctrl.signal, (f) => ((prog[1] = f), report())) : Promise.resolve(null),
+        transcribeWith(provider, model, pcm, ctrl.signal, (f) => ((prog[0] = f), report())),
+        useDual ? transcribeWith(secondProvider, secondProvider.models[0].id, pcm, ctrl.signal, (f) => ((prog[1] = f), report())) : Promise.resolve(null),
       ]);
       const opt = optionsFromPreset(preset, r.text || r.words.map((w) => w.text).join(""));
       setSegOpt(opt);
       setResult(r);
       setSecond(r2);
-      const aiOut = mode === "ai" ? await runAi(r, opt, ctrl) : null;
-      if (r2) {
+      if (mode === "opus") {
         try {
-          await runReview(buildCues(r, opt, aiOut), r2, ctrl);
+          await runOpus(r, r2, opt, ctrl);
         } catch (e) {
           if ((e as Error)?.name === "AbortError") throw e;
-          setReviewNote(`AI 校對沒有完成：${friendlyError(e)} 字幕還是可以照常校對和下載。`);
+          setError(`Claude 斷句和校對沒有完成：${friendlyError(e)} 先用依停頓斷句的結果，你可以在校對步驟按「重新交給 Claude」再試。`);
         }
       }
       go(4);
@@ -323,14 +341,13 @@ export default function Transcribe() {
     }
   }
 
-  async function rerun(kindOfRun: "ai" | "review") {
+  async function rerunOpus() {
     if (!result || !okToResegment()) return;
     const ctrl = new AbortController();
     abort.current = ctrl;
     setError(null);
     try {
-      const aiOut = kindOfRun === "ai" ? await runAi(result, segOpt, ctrl) : ai;
-      if (kindOfRun === "review" && second) await runReview(buildCues(result, segOpt, aiOut), second, ctrl);
+      await runOpus(result, second, segOpt, ctrl);
     } catch (e) {
       if ((e as Error)?.name === "AbortError") setError("已停止。");
       else setError(friendlyError(e));
@@ -345,9 +362,18 @@ export default function Transcribe() {
   const name = file ? baseName(file.name) : "subtitle";
   const overCount = cues.filter((c) => displayLength(c.text) > segOpt.maxChars).length;
   const pending = cues.filter(needsCheck).length;
-  const aiStale = mode === "ai" && !!ai && (ai.maxChars !== segOpt.maxChars || ai.presetId !== presetId);
+  const aiStale = mode === "opus" && !!ai && (ai.maxChars !== segOpt.maxChars || ai.presetId !== presetId);
+  const reviewNote = mode === "opus" && ai && !aiStale ? `Claude 改了 ${ai.fixed} 句，有 ${ai.unsure} 句要你確認。` : null;
+  const cost = minutes
+    ? estimate({
+        minutes,
+        main: { id: provider.id, model, label: provider.short },
+        second: useDual ? { id: secondProvider.id, model: secondProvider.models[0].id, label: secondProvider.short } : null,
+        opus: mode === "opus",
+      })
+    : null;
 
-  const advancedSummary = [provider.models.find((m) => m.id === model)?.id, toTraditional ? "轉繁體" : null, glossary.trim() ? `詞彙表 ${rules.replacements.length + rules.keepTerms.length} 個` : null, mode === "ai" ? aiModel : null]
+  const advancedSummary = [provider.models.find((m) => m.id === model)?.id, toTraditional ? "轉繁體" : null, glossary.trim() ? `詞彙表 ${rules.replacements.length + rules.keepTerms.length} 個` : null, mode === "opus" && extraPrompt.trim() ? "有額外指令" : null]
     .filter(Boolean)
     .join(" · ");
 
@@ -446,12 +472,12 @@ export default function Transcribe() {
               </select>
             </div>
             <div className="option-row">
-              <span className="option-label">斷句</span>
+              <span className="option-label">斷句校對</span>
               <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
                 {(
                   [
                     { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "免費、即時" },
-                    { m: "ai", icon: <IconSparkle size={18} />, label: "AI 語意", tip: "較準・要 OpenAI" },
+                    { m: "opus", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: "斷句加校對・要 Claude key" },
                   ] as const
                 ).map((o) => (
                   <button key={o.m} type="button" role="radio" aria-checked={mode === o.m} className={`mode-card ${mode === o.m ? "selected" : ""}`} onClick={() => setMode(o.m)} disabled={running}>
@@ -459,7 +485,7 @@ export default function Transcribe() {
                     <span>
                       <span className="mode-label">
                         {o.label}
-                        {o.m === "ai" && <span className="pill beta">Beta</span>}
+                        {o.m === "opus" && <span className="pill accent">推薦</span>}
                       </span>
                       <small>{o.tip}</small>
                     </span>
@@ -467,17 +493,19 @@ export default function Transcribe() {
                 ))}
               </div>
             </div>
-            <div className="option-row">
-              <span className="option-label">AI 校對</span>
-              <label className="switch-row">
-                <input type="checkbox" role="switch" checked={dual} onChange={(e) => setDual(e.target.checked)} disabled={running} aria-label="AI 雙重校對" />
-                <span>
-                  再請一家轉錄，交給 Claude Opus 比對
-                  <small>不確定的地方會標出來給你確認</small>
-                </span>
-              </label>
-            </div>
-            {dual && (
+            {mode === "opus" && (
+              <div className="option-row">
+                <span className="option-label">參考</span>
+                <label className="switch-row">
+                  <input type="checkbox" role="switch" checked={dual} onChange={(e) => setDual(e.target.checked)} disabled={running} aria-label="再請一家轉錄當參考" />
+                  <span>
+                    再請一家轉錄，給 Claude 比對
+                    <small>兩家說法不同的地方更容易抓到</small>
+                  </span>
+                </label>
+              </div>
+            )}
+            {useDual && (
               <div className="option-row">
                 <span className="option-label">第二家</span>
                 <div className="provider-list compact" role="radiogroup" aria-label="第二家轉錄服務">
@@ -517,51 +545,21 @@ export default function Transcribe() {
                 <small>用 OpenCC 在你的電腦上轉，不花 AI 費用。</small>
               </span>
             </label>
-            {mode === "ai" && (
-              <>
-                <p className="hint">AI 語意斷句就是原本的 ExactSub：OpenAI 依意思斷句，再對回每個字的時間。</p>
-                <div className="row">
-                  <Field label="斷句模型（OpenAI）">
-                    <select
-                      value={aiModel}
-                      onChange={(e) => {
-                        setAiModel(e.target.value);
-                        setEffort(REASONING_OPTIONS[e.target.value]?.[0] ?? "none");
-                      }}
-                      disabled={running}
-                    >
-                      {OPENAI_MODELS.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                  {REASONING_OPTIONS[aiModel] && (
-                    <Field label="推理強度" hint="越低越快；最低就夠用。">
-                      <select value={effort} onChange={(e) => setEffort(e.target.value)} disabled={running}>
-                        {REASONING_OPTIONS[aiModel].map((o) => (
-                          <option key={o}>{o}</option>
-                        ))}
-                      </select>
-                    </Field>
-                  )}
-                </div>
-                <Field label="給斷句 AI 的額外指令">
-                  <input value={extraPrompt} onChange={(e) => setExtraPrompt(e.target.value)} disabled={running} />
-                </Field>
-              </>
+            {mode === "opus" && (
+              <Field label="給 Claude 的額外指令" hint="例如：人名「Zaza」不要改；保留語氣詞。">
+                <input value={extraPrompt} onChange={(e) => setExtraPrompt(e.target.value)} disabled={running} />
+              </Field>
             )}
-            {dual && <p className="hint">AI 校對用 Claude Opus 5.5，每 1,000 句字幕大約花 US$0.3–1（用你的 Claude key）。</p>}
           </Advanced>
 
           <NeedKeys
             ids={[
               ...(provider.needsEndpoint ? [provider.keyId, "azureEndpoint" as const] : [provider.keyId]),
-              ...(mode === "ai" ? (["openai"] as const) : []),
-              ...(dual ? [secondProvider.keyId, "anthropic" as const] : []),
+              ...(mode === "opus" ? (["anthropic"] as const) : []),
+              ...(useDual ? [secondProvider.keyId] : []),
             ]}
           />
+          <CostLine cost={cost} providers={[provider.id, ...(useDual ? [secondProvider.id] : [])]} />
           {running && <Progress value={progress} label={stage ?? ""} />}
           {error && <Alert kind="error">{error}</Alert>}
           <div className="wizard-nav">
@@ -592,30 +590,30 @@ export default function Transcribe() {
             <h2 className="wizard-title">在影片上校對</h2>
             <span className="result-note">
               {cues.length} 句 · {preset.label}
-              {mode === "ai" && ai ? ` · AI 對齊 ${Math.round(ai.matchRate)}%` : ""}
-              {edits && edits !== reviewedBase ? " · 有修改" : edits ? " · AI 校對過" : ""}
+              {mode === "opus" && ai ? ` · Claude 校對過 · 對齊 ${Math.round(ai.matchRate)}%` : ""}
+              {edits ? " · 有修改" : ""}
             </span>
           </div>
           {reviewNote && <Alert kind={pending ? "warn" : "info"}>{pending ? `${reviewNote}按「只看要確認的」一句一句看。` : reviewNote}</Alert>}
           {aiStale && (
             <Alert kind="info">
-              你改了字數，AI 斷句要重跑才會照新的設定。
-              <button className="btn small" style={{ marginLeft: 8 }} disabled={running || !keys.openai} onClick={() => rerun("ai")}>
-                重新 AI 斷句
+              你改了斷句設定，要重新交給 Claude 才會照新的設定斷句。
+              <button className="btn small" style={{ marginLeft: 8 }} disabled={running || !keys.anthropic} onClick={rerunOpus}>
+                重新交給 Claude
               </button>
             </Alert>
           )}
-          {second && !edits && !running && (
+          {mode === "opus" && !ai && !running && (
             <Alert kind="info">
-              斷句改過了，AI 校對的結果已經清掉。
-              <button className="btn small" style={{ marginLeft: 8 }} disabled={!keys.anthropic} onClick={() => rerun("review")}>
-                重新 AI 校對
+              現在是依停頓斷句的結果。
+              <button className="btn small" style={{ marginLeft: 8 }} disabled={!keys.anthropic} onClick={rerunOpus}>
+                重新交給 Claude
               </button>
             </Alert>
           )}
           {running && <Progress value={progress} label={stage ?? ""} />}
           {error && <Alert kind="error">{error}</Alert>}
-          <SubtitlePreview file={file} cues={cues} onChange={setEdits} look={look} onLook={setLook} kind={kind} maxChars={segOpt.maxChars} />
+          <SubtitlePreview file={file} cues={cues} onChange={setEdits} fallbackAudio={() => (samples.current ? encodeWav(samples.current) : null)} look={look} onLook={setLook} kind={kind} maxChars={segOpt.maxChars} />
           <Advanced title="斷句設定" summary={`每句最多 ${segOpt.maxChars} 字、${segOpt.maxDuration} 秒${overCount ? ` · ${overCount} 句超過字數` : ""}`}>
             <div className="seg-controls">
               <label className="mini">

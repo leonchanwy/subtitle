@@ -1,10 +1,10 @@
-// 雙服務比對：用第二家轉錄的結果當參考，請 Claude 逐句校對主字幕，標出改過和不確定的句子。
+// Claude Opus 一次做完斷句和校對；有第二家轉錄時當參考，標出改過和不確定的句子。
+import { alignTranscript } from "./exactsub";
 import { anthropicClient } from "./llm";
 import type { Cue, Word } from "./transcribe";
-import { joinWords, wordsFromSegments } from "./presets";
+import { type Preset, cleanText, joinWords, parseSrtTime, toAlignRaw, wordsFromSegments } from "./presets";
 
 export const REVIEW_MODEL = "claude-opus-5-5";
-const BATCH = 60;
 
 export type ReviewFlag = {
   status: "fixed" | "unsure";
@@ -43,101 +43,176 @@ export function altTextForCues(cues: Cue[], alt: { words: Word[]; segments: { te
   return out;
 }
 
-export function reviewSystemPrompt(styleRules: string[]): string {
-  return [
-    "你是影片字幕的校對員。每一行有兩份轉錄：a 是主字幕（時間軸已經排好），b 是另一家語音辨識服務在同一段時間聽到的內容。",
-    "請比對兩份，找出 a 裡聽錯的字、錯的人名或專有名詞、漏字或多字，校對成正確的繁體中文。",
-    "規則：",
-    "1. 只回傳要改的行或你不確定的行；沒問題的行不要回傳。",
-    "2. 每一行各自校對，不要合併或拆開行，也不要把字移到別的行。",
-    "3. 你有把握的改法，status 填 fixed；兩份說法不同、你也無法判斷哪個對，或者聽起來怪但你不確定，status 填 unsure，text 填你覺得最可能的寫法。",
-    "4. reason 用繁體中文，十五個字以內，說明為什麼改或為什麼不確定。",
-    "5. 不要改寫語氣、不要把口語改成書面語，也不要加減語氣詞。",
-    styleRules.length ? `6. 字幕格式：${styleRules.join("；")}。` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+
+type Transcript = { words: Word[]; segments: { text: string; start: number; end: number }[]; text: string };
+
+/** 一段送給 Claude 的文字：主字幕 a 和這段時間第二家聽到的 b */
+export type OpusChunk = { a: string; b: string; start: number; end: number };
+
+const CHUNK_CHARS = 450;
+const CHUNK_MAX = 650;
+
+/** 把逐字結果切成幾段，盡量在停頓或句尾切開 */
+export function chunkTranscript(main: Transcript, alt: Transcript | null): OpusChunk[] {
+  const words = main.words.length ? main.words : wordsFromSegments(main.segments);
+  const altWords = alt ? (alt.words.length ? alt.words : wordsFromSegments(alt.segments)) : [];
+  const out: OpusChunk[] = [];
+  let cur: Word[] = [];
+  let len = 0;
+  const flush = () => {
+    if (!cur.length) return;
+    const start = cur[0].start;
+    const end = cur[cur.length - 1].end;
+    out.push({ a: cur.reduce((t, w) => joinWords(t, w.text.trim()), "").trim(), b: "", start, end });
+    cur = [];
+    len = 0;
+  };
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    cur.push(w);
+    len += [...w.text.trim()].length;
+    const next = words[i + 1];
+    const gap = next ? next.start - w.end : 0;
+    const sentenceEnd = /[。！？!?.]$/.test(w.text.trim());
+    if (len >= CHUNK_MAX || (len >= CHUNK_CHARS && (gap >= 0.5 || sentenceEnd))) flush();
+  }
+  flush();
+  if (altWords.length) {
+    // 每個字依中間時間分到某一段；段和段之間的字給前一段
+    let j = 0;
+    for (let i = 0; i < out.length; i++) {
+      const until = i + 1 < out.length ? out[i + 1].start : Infinity;
+      let text = "";
+      while (j < altWords.length && (altWords[j].start + altWords[j].end) / 2 < until) {
+        text = joinWords(text, altWords[j].text.trim());
+        j++;
+      }
+      out[i].b = text.trim();
+    }
+  }
+  return out;
+}
+
+export function opusSystemPrompt(p: Preset, maxChars: number, hasAlt: boolean, extra = ""): string {
+  const style = p.aiRules.map((r) => r.replace(/最多 \d+ 個字|不超過 \d+ 個(中文)?字/, (m) => m.replace(/\d+/, String(maxChars))));
+  const lines = [
+    "你是影片字幕的編輯和校對員。輸入是一段語音辨識的逐字稿 a" + (hasAlt ? "，以及另一家語音辨識服務在同一段時間聽到的內容 b（只當參考，時間不一定完全對齊）" : "") + "。",
+    "請一次做完兩件事：把 a 斷成一行一行的字幕，並校對每一行。",
+    "斷句風格：",
+    ...style.map((r, i) => `${i + 1}. ${r}`),
+    "校對規則：",
+    "1. 改正聽錯的字、錯的人名或專有名詞、漏字或多字；輸出繁體中文。" + (hasAlt ? "a 和 b 說法不同時，依上下文判斷哪個對。" : ""),
+    "2. 不要改寫語氣、不要把口語改成書面語，也不要加減語氣詞。",
+    "3. 每一行輸出 orig 和 text：orig 是這一行在 a 裡的原文，一字不差照抄（包括繁簡體和錯字），所有行的 orig 依序接起來要等於 a（空格和標點可以不同）；text 是校對後、照斷句風格整理好的字幕。",
+    "4. status：text 和 orig 只差標點或空格就填 ok；有把握的改字填 fixed；" + (hasAlt ? "兩份說法不同、你也無法判斷，或者" : "") + "聽起來怪但你不確定，填 unsure，text 填你覺得最可能的寫法。",
+    "5. reason 用繁體中文，十五個字以內，說明為什麼改或為什麼不確定；ok 的行留空字串。",
+    "6. 不要漏掉 a 的任何部分，也不要加入 a 沒有的句子。",
+  ];
+  if (extra.trim()) lines.push(`額外指令：${extra.trim()}`);
+  return lines.join("\n");
 }
 
 const SCHEMA = {
   type: "object",
   properties: {
-    items: {
+    lines: {
       type: "array",
       items: {
         type: "object",
         properties: {
-          id: { type: "integer" },
+          orig: { type: "string" },
           text: { type: "string" },
-          status: { type: "string", enum: ["fixed", "unsure"] },
+          status: { type: "string", enum: ["ok", "fixed", "unsure"] },
           reason: { type: "string" },
         },
-        required: ["id", "text", "status", "reason"],
+        required: ["orig", "text", "status", "reason"],
         additionalProperties: false,
       },
     },
   },
-  required: ["items"],
+  required: ["lines"],
   additionalProperties: false,
 } as const;
 
-type Item = { id: number; text: string; status: "fixed" | "unsure"; reason: string };
+export type OpusLine = { orig: string; text: string; status: "ok" | "fixed" | "unsure"; reason: string };
 
-export function parseReviewItems(raw: string): Item[] {
+export function parseOpusLines(raw: string): OpusLine[] {
   try {
-    const j = JSON.parse(raw) as { items?: unknown };
-    if (!Array.isArray(j.items)) return [];
-    return j.items.filter(
-      (x): x is Item =>
-        !!x && typeof x === "object" && Number.isInteger((x as Item).id) && typeof (x as Item).text === "string" && ((x as Item).status === "fixed" || (x as Item).status === "unsure"),
+    const j = JSON.parse(raw) as { lines?: unknown };
+    if (!Array.isArray(j.lines)) return [];
+    return j.lines.filter(
+      (x): x is OpusLine =>
+        !!x && typeof x === "object" && typeof (x as OpusLine).orig === "string" && typeof (x as OpusLine).text === "string" && ["ok", "fixed", "unsure"].includes((x as OpusLine).status),
     );
   } catch {
     return [];
   }
 }
 
-export class ReviewError extends Error {}
+export class OpusError extends Error {}
+
+export type OpusResult = { cues: ReviewedCue[]; matchRate: number };
+
+const hasText = (s: string) => /[\p{L}\p{N}]/u.test(s);
 
 /**
- * 分批送給 Claude，回傳每一句的校對結果。
- * fixed 會直接套用建議的文字（原文留在 review.original，可以還原）；unsure 保留原文，等使用者決定。
+ * 請 Claude Opus 斷句加校對，再用 orig 對回每個字的時間。
+ * fixed 直接套用（原文留著可以還原）；unsure 保留原文，等使用者決定。
  */
-export async function reviewCues(
-  cues: Cue[],
-  alts: string[],
-  opts: { apiKey: string; styleRules: string[]; signal?: AbortSignal; onProgress?: (done: number, total: number) => void },
-): Promise<ReviewedCue[]> {
+export async function opusSegment(
+  main: Transcript,
+  alt: Transcript | null,
+  opts: { apiKey: string; preset: Preset; maxChars: number; extraPrompt?: string; signal?: AbortSignal; onProgress?: (done: number, total: number) => void; concurrency?: number },
+): Promise<OpusResult> {
   const client = anthropicClient(opts.apiKey);
-  const system = reviewSystemPrompt(opts.styleRules);
-  const out: ReviewedCue[] = cues.map((c) => ({ ...c }));
-  const batches = Math.ceil(cues.length / BATCH);
-  for (let b = 0; b < batches; b++) {
-    opts.onProgress?.(b, batches);
-    const lines = cues.slice(b * BATCH, (b + 1) * BATCH).map((c, i) => ({ id: b * BATCH + i + 1, a: c.text, b: alts[b * BATCH + i] ?? "" }));
-    const res = await client.beta.messages.create(
-      {
-        model: REVIEW_MODEL,
-        max_tokens: 16000,
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
-        output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA as unknown as Record<string, unknown> } },
-        system,
-        messages: [{ role: "user", content: JSON.stringify(lines) }],
-      },
-      { signal: opts.signal },
-    );
-    if (res.stop_reason === "refusal") throw new ReviewError("Claude 拒絕處理這一批字幕，沒有完成校對。");
-    const text = res.content.map((c) => (c.type === "text" ? c.text : "")).join("");
-    for (const it of parseReviewItems(text)) {
-      const idx = it.id - 1;
-      const cue = out[idx];
-      if (!cue || idx < b * BATCH || idx >= (b + 1) * BATCH) continue;
-      const suggestion = it.text.trim();
-      if (!suggestion || (suggestion === cue.text && it.status === "fixed")) continue;
-      const flag: ReviewFlag = { status: it.status, suggestion, original: cues[idx].text, alt: alts[idx] ?? "", reason: it.reason.trim().slice(0, 40) };
-      out[idx] = { ...cue, text: it.status === "fixed" ? suggestion : cue.text, review: flag };
+  const chunks = chunkTranscript(main, alt);
+  const system = opusSystemPrompt(opts.preset, opts.maxChars, !!alt, opts.extraPrompt);
+  const results: OpusLine[][] = new Array(chunks.length);
+  let done = 0;
+  opts.onProgress?.(0, chunks.length);
+  let next = 0;
+  async function worker() {
+    while (next < chunks.length) {
+      const i = next++;
+      const c = chunks[i];
+      const res = await client.beta.messages.create(
+        {
+          model: REVIEW_MODEL,
+          max_tokens: 16000,
+          betas: ["server-side-fallback-2026-07-01"],
+          fallbacks: "default",
+          output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA as unknown as Record<string, unknown> } },
+          system,
+          messages: [{ role: "user", content: JSON.stringify(alt ? { a: c.a, b: c.b } : { a: c.a }) }],
+        },
+        { signal: opts.signal },
+      );
+      if (res.stop_reason === "refusal") throw new OpusError("Claude 拒絕處理其中一段字幕，沒有完成。");
+      const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+      const lines = parseOpusLines(text).filter((l) => hasText(l.orig) || hasText(l.text));
+      if (!lines.length) throw new OpusError("Claude 回傳的格式看不懂，請再試一次。");
+      results[i] = lines;
+      opts.onProgress?.(++done, chunks.length);
     }
   }
-  opts.onProgress?.(batches, batches);
-  return out;
+  await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? 4, chunks.length) }, worker));
+
+  const all = results.flat().map((l) => ({ ...l, orig: hasText(l.orig) ? l.orig : l.text }));
+  const aligned = alignTranscript(toAlignRaw(main), all.map((l) => l.orig.replace(/\n/g, " ")).join("\n"));
+  const punct = opts.preset.punct;
+  const cues: ReviewedCue[] = aligned.srt.map((item, i) => {
+    const l = all[i];
+    const base = { start: parseSrtTime(item.start), end: parseSrtTime(item.end) };
+    if (!l) return { ...base, text: cleanText(item.text, punct) };
+    const original = cleanText(l.orig, punct);
+    const suggestion = cleanText(l.text, punct) || original;
+    if (l.status === "ok" || suggestion === original) return { ...base, text: l.status === "ok" ? suggestion : original };
+    const review: ReviewFlag = { status: l.status, suggestion, original, alt: "", reason: l.reason.trim().slice(0, 40) };
+    return { ...base, text: l.status === "fixed" ? suggestion : original, review };
+  });
+  if (alt) {
+    const alts = altTextForCues(cues, alt);
+    cues.forEach((c, i) => c.review && (c.review.alt = alts[i]));
+  }
+  return { cues, matchRate: aligned.total ? (aligned.matched / aligned.total) * 100 : 0 };
 }
