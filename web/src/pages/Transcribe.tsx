@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, useLeaveWarning } from "../components";
 import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
 import { AudioReadError, decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
 import { MIXED, cleanForLang, labelLangs } from "../lib/lang";
+import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName } from "../lib/work";
 import { PRICES_CHECKED, PRICE_NOTES, aboutUsd, estimate, formatUsd, opusCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
 import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
@@ -137,10 +138,20 @@ function CostLine({ cost, providers }: { cost: ReturnType<typeof estimate> | nul
 type SegMode = "rule" | "opus";
 type AiOutcome = { cues: ReviewedCue[]; maxChars: number; presetId: PresetId; fixed: number; unsure: number };
 
+/** 網址裡的步驟：#/transcribe/4 */
+function stepFromHash(): number {
+  const m = window.location.hash.match(/^#\/?(?:transcribe|exactsub|whisper)\/(\d)/);
+  return m ? Math.min(5, Math.max(1, +m[1])) : 1;
+}
+
 export default function Transcribe() {
   const { keys } = useKeys();
   const [step, setStep] = useState(1);
   const [file, setFile] = useState<File | null>(null);
+  // 上次沒做完的工作（自動存在瀏覽器）
+  const [resume, setResume] = useState<SavedWork | null>(() => loadWork());
+  const [downloaded, setDownloaded] = useState(false);
+  const reachableRef = useRef(1);
   const initialPreset = stored<PresetId>(PRESET_KEY, (v) => ["ccy-long", "long", "short"].includes(v), "ccy-long");
   const [presetId, setPresetId] = useState<PresetId>(initialPreset);
   const [presetVersion, setPresetVersion] = useState(0);
@@ -222,10 +233,43 @@ export default function Transcribe() {
   const running = stage !== null;
   const rules = useMemo(() => glossaryRules(glossary, episodeNames(names)), [glossary, names]);
   const reachable = result ? 5 : file ? 3 : 1;
+  reachableRef.current = Math.max(reachableRef.current, reachable);
 
+  // 每一步有自己的網址，瀏覽器的上一頁、下一頁就是流程的上一步、下一步
   function go(n: number) {
+    // 程式自己往前走（例如轉錄完到校對），這一步一定可以去
+    reachableRef.current = Math.max(reachableRef.current, n);
     setStep(n);
+    const h = n > 1 ? `#/transcribe/${n}` : "#/transcribe";
+    if (window.location.hash !== h) window.location.hash = h;
     top.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }
+  useEffect(() => {
+    const on = () => {
+      if (!/^#\/?(transcribe|exactsub|whisper)/.test(window.location.hash)) return;
+      const n = stepFromHash();
+      if (n <= reachableRef.current) setStep(n);
+      else window.history.replaceState(null, "", n > 1 ? `#/transcribe/${Math.min(n, reachableRef.current)}` : "#/transcribe");
+    };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+
+  /** 接著上次的工作：影片要重新選同一個檔案（同一個分頁裡切換頁面回來就不用） */
+  function restore(w: SavedWork, f: File, at = 4) {
+    setFile(f);
+    keepFile(f);
+    if (["ccy-long", "long", "short"].includes(w.presetId)) setPresetId(w.presetId as PresetId);
+    setLanguage(w.language);
+    if (w.mode === "rule" || w.mode === "opus") setMode(w.mode);
+    setResult(w.result ?? { words: [], segments: [], text: "" });
+    setSecond(w.second ?? null);
+    setAi(null);
+    setEdits(w.cues);
+    setDownloaded(w.downloaded);
+    setResume(null);
+    reachableRef.current = 5;
+    go(at >= 4 ? at : 4);
   }
 
   function setLook(l: PreviewLook) {
@@ -340,6 +384,7 @@ export default function Transcribe() {
 
   async function run() {
     if (!file || !ready) return;
+    setDownloaded(false);
     setError(null);
     setResult(null);
     setSecond(null);
@@ -402,9 +447,35 @@ export default function Transcribe() {
     }
   }
 
+  useEffect(() => setDownloaded(false), [edits]);
   const autoCues = useMemo<ReviewedCue[]>(() => (result ? buildCues(result, segOpt, ai) : []), [result, segOpt, mode, ai, rules]); // eslint-disable-line react-hooks/exhaustive-deps
   const cues = edits ?? autoCues;
   const srt = useMemo(() => cuesToSrt(cues), [cues]);
+
+  // 自動存檔：字幕、每句的修改、在哪一步、設定。停下來半秒就存一次
+  useEffect(() => {
+    if (!file || !result || !cues.length) return;
+    const t = setTimeout(() => {
+      saveWork({ fileName: file.name, fileSize: file.size, fileModified: file.lastModified, step, presetId, language, mode, cues, result, second, downloaded });
+      keepFile(file);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [file, result, second, cues, step, presetId, language, mode, downloaded]);
+
+  // 剛打開這一頁：同一個分頁裡從別頁回來，影片還在，就直接接著做；不然停在第一步，問要不要接著上次的工作
+  useEffect(() => {
+    const kept = getKeptFile();
+    if (resume && kept && sameFile(kept, resume)) restore(resume, kept, stepFromHash());
+    else if (stepFromHash() > 1) window.history.replaceState(null, "", "#/transcribe");
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 還有沒下載的字幕：關閉或離開頁面前提醒（字幕也有自動存，提醒只是保險）
+  useLeaveWarning(!!result && cues.length > 0 && !downloaded);
+  function downloadSrt() {
+    downloadText(srt, `${name}.srt`);
+    setDownloaded(true);
+    markDownloaded();
+  }
   const name = file ? baseName(file.name) : "subtitle";
   const overCount = cues.filter((c) => displayLength(c.text) > segOpt.maxChars).length;
   const pending = cues.filter(needsCheck).length;
@@ -434,6 +505,44 @@ export default function Transcribe() {
 
       {step === 1 && (
         <section className="card wizard-card">
+          {resume && (
+            <div className="resume-card" role="status">
+              <p>
+                <strong>要接著上次的工作嗎？</strong>
+                <br />
+                {resume.fileName}・{resume.cues.length} 句・{savedTime(resume)} 自動存的{resume.downloaded ? "" : "（還沒下載）"}
+              </p>
+              <div className="actions">
+                <label className="btn primary">
+                  選同一支影片，接著校對
+                  <input
+                    type="file"
+                    hidden
+                    accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      if (!sameFile(f, resume) && !window.confirm(`這支檔案和上次的「${resume.fileName}」不一樣，還是要用它接著校對嗎？`)) return;
+                      restore(resume, f);
+                    }}
+                  />
+                </label>
+                <button className="btn" onClick={() => downloadText(savedSrt(resume), `${workName(resume)}.srt`)}>
+                  下載那份字幕
+                </button>
+                <button
+                  className="btn"
+                  onClick={() => {
+                    if (!window.confirm("確定不要上次的字幕了嗎？刪掉就找不回來。")) return;
+                    clearWork();
+                    setResume(null);
+                  }}
+                >
+                  不用了
+                </button>
+              </div>
+            </div>
+          )}
           <h2 className="wizard-title">上傳影片</h2>
           <FileDrop
             accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac"
@@ -442,6 +551,11 @@ export default function Transcribe() {
             file={file}
             onFile={(f) => {
               setFile(f);
+              // 換了影片：後面的步驟要重新做
+              reachableRef.current = f ? 3 : 1;
+              setResult(null);
+              setEdits(null);
+              setAi(null);
               if (f) go(2);
             }}
           />
@@ -801,7 +915,7 @@ export default function Transcribe() {
             {cues.length} 句 · {preset.label}
           </p>
           <div className="actions">
-            <button className="btn primary big" onClick={() => downloadText(srt, `${name}.srt`)}>
+            <button className="btn primary big" onClick={downloadSrt}>
               下載 SRT
             </button>
             <button className="btn" onClick={() => downloadText(cues.map((c) => c.text).join("\n"), `${name}.txt`)}>

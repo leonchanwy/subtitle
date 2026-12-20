@@ -3,6 +3,21 @@ import { type Provider, clearKeys, setKey, setRemember, useKeys } from "./lib/ke
 import { CHECKABLE, type CheckResult, cachedCheck, checkKey, rememberCheck } from "./lib/keycheck";
 import { PRICES_CHECKED, aboutUsd, formatUsd, per1000Chars, srtStats } from "./lib/cost";
 
+// ---------- 離開前提醒 ----------
+
+/** 有還沒下載的結果時，關閉或離開頁面前請瀏覽器提醒 */
+export function useLeaveWarning(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [active]);
+}
+
 // ---------- 費用估算 ----------
 
 export type SrtStats = { lines: number; chars: number };
