@@ -2243,6 +2243,26 @@ p.cost-line {
 .fallback-note::before {
   content: "ⓘ ";
 }
+/* 第 3 步：三家轉錄和 Claude 的分工 */
+.role-list {
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  list-style: none;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--panel-2);
+  border-radius: var(--radius-sm);
+}
+.role-list li + li {
+  margin-top: 2px;
+}
+.role-list strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.error-text {
+  color: var(--err);
+}
 .error-screen {
   padding: 28px;
 }
