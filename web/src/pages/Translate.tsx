@@ -32,6 +32,7 @@ import {
   CCY_MALAY_STYLE,
   type TranslateOptions,
 } from "../lib/translator";
+import { recordTranslate, subsToSrt, takePendingOpen } from "../lib/history";
 
 const MS = "馬來語";
 
@@ -68,6 +69,8 @@ export default function Translate() {
   const [model, setModel] = useState(DEFAULT_TRANSLATE_MODEL);
   // 從影音轉字幕（CCY 長影片）接過來時，預設翻成馬來文、下載 CCY 雙語格式
   const [handoff] = useState(() => takeHandoff());
+  // 從「紀錄」打開：帶回上次的翻譯結果
+  const [reopen] = useState(() => takePendingOpen("translate"));
   const ccy = handoff?.preset === "ccy-long";
   // 華馬混講：講的那個語言保留原話，只翻另一種語言
   const [mixed, setMixed] = useState(!!handoff?.langs);
@@ -83,18 +86,28 @@ export default function Translate() {
   const hasMalay = lang1 === MS || lang2 === MS;
   const useStandard = standard && hasMalay;
   const toTrad = useToTraditional();
-  const [file, setFile] = useState<File | null>(handoff?.file ?? null);
+  const [file, setFile] = useState<File | null>(handoff?.file ?? (reopen ? new File([subsToSrt(reopen.data.subs)], reopen.sourceName, { type: "text/plain" }) : null));
 
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statuses, setStatuses] = useState<BatchStatus[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [result, setResult] = useState<{ subs: Subtitle[]; trans: Translation[]; lang1: string; lang2: string; name: string; standard: boolean; mixed: boolean } | null>(null);
+  const [notice, setNotice] = useState<string | null>(reopen ? `從紀錄打開的翻譯結果（${new Date(reopen.updatedAt).toLocaleString()}），共 ${reopen.data.subs.length} 條。可以換格式下載，或重新翻譯。` : null);
+  const [result, setResult] = useState<{ subs: Subtitle[]; trans: Translation[]; lang1: string; lang2: string; name: string; standard: boolean; mixed: boolean } | null>(() =>
+    reopen ? { ...reopen.data, name: baseName(reopen.sourceName) } : null,
+  );
   const [formatIdx, setFormatIdx] = useState(0);
   const abort = useRef<AbortController | null>(null);
-  const [downloaded, setDownloaded] = useState(false);
+  const [downloaded, setDownloaded] = useState(!!reopen);
   useLeaveWarning(!!result && !downloaded);
+  // 從「紀錄」打開：語言和選項回到當時的設定，重新翻譯時也一樣
+  useEffect(() => {
+    if (!reopen) return;
+    setLang1(reopen.data.lang1);
+    setLang2(reopen.data.lang2);
+    setMixed(reopen.data.mixed);
+    setStandard(reopen.data.standard);
+  }, [reopen]);
 
   // 取得 OpenAI 可用模型（失敗就用預設值）
   useEffect(() => {
@@ -172,7 +185,9 @@ export default function Translate() {
       });
       const { results, fatalError } = await translator.translateAll(subs);
       const trans = mixed ? keepSpokenLines(subs, results, langs) : results;
-      setResult({ subs, trans, lang1, lang2, name: baseName(file.name), standard: useStandard, mixed });
+      const done = { subs, trans, lang1, lang2, name: baseName(file.name), standard: useStandard, mixed };
+      setResult(done);
+      void recordTranslate(done, `${provider} ${model}`, handoff?.preset).catch(() => {});
       setDownloaded(false);
       setFormatIdx(0);
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);

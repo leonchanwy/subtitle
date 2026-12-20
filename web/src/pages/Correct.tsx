@@ -5,6 +5,7 @@ import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
 import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, DEFAULT_TERMS, buildSrt, correctAll, loadTerms, saveTerms, systemPrompt, validateSrt } from "../lib/corrector";
 import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
+import { recordCorrect, takePendingOpen } from "../lib/history";
 
 export default function Correct() {
   const { keys } = useKeys();
@@ -13,18 +14,24 @@ export default function Correct() {
   const [model, setModel] = useState(DEFAULT_CORRECT_MODEL);
   const apiKey = provider === "Claude" ? keys.anthropic : provider === "Gemini" ? keys.google : keys.openai;
   const [handoff] = useState(() => takeHandoff());
-  const [file, setFile] = useState<File | null>(handoff?.file ?? null);
+  // 從「紀錄」打開：帶回上次修正的結果和手動改的地方
+  const [reopen] = useState(() => takePendingOpen("correct"));
+  const [file, setFile] = useState<File | null>(
+    handoff?.file ?? (reopen ? new File([reopen.data.cues.map((c, i) => `${i + 1}\n${c.start} --> ${c.end}\n${c.original}\n`).join("\n") + "\n"], reopen.sourceName, { type: "text/plain" }) : null),
+  );
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const [cues, setCues] = useState<CorrectedCue[] | null>(null);
+  const [cues, setCues] = useState<CorrectedCue[] | null>(reopen?.data.cues ?? null);
   const stats = useSrtStats(file);
-  const [downloaded, setDownloaded] = useState(false);
+  const [downloaded, setDownloaded] = useState(!!reopen);
   useLeaveWarning(!!cues && !downloaded);
   const systemChars = systemPrompt(terms.split("\n").map((t) => t.trim()).filter(Boolean)).length;
   const costFor = (m: string) => (s: { lines: number; chars: number }) => correctCost(m, s, systemChars);
-  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [edits, setEdits] = useState<Record<string, string>>(reopen?.data.edits ?? {});
+  // 存進「紀錄」：完成時和下載時（下載時連同手動改的地方）
+  const record = (c: CorrectedCue[], e: Record<string, string>) => void recordCorrect(file?.name ?? "subtitle.srt", c, e, `${provider} ${model}`, handoff?.preset).catch(() => {});
   const abort = useRef<AbortController | null>(null);
 
   const termList = () => terms.split("\n").map((t) => t.trim()).filter(Boolean);
@@ -48,6 +55,7 @@ export default function Correct() {
       const r = await correctAll(provider, apiKey, model, srt, termList(), setProgress, ctrl.signal);
       setCues(r.cues);
       setDownloaded(false);
+      record(r.cues, {});
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -131,8 +139,9 @@ export default function Correct() {
               <p>{changes.length ? "劃線的是原文，下面的框可以再手動改。" : "字幕裡的字都沒有改動。"}</p>
             </div>
           </div>
+          {reopen && cues === reopen.data.cues && <Alert kind="info">這是從紀錄打開的修正結果，可以繼續改、再下載。</Alert>}
           <div className="actions">
-            <button className="btn primary big" onClick={() => (downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt"), setDownloaded(true))}>
+            <button className="btn primary big" onClick={() => (downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt"), setDownloaded(true), cues && record(cues, edits))}>
               下載修正後的 SRT
             </button>
             {Object.keys(edits).length > 0 && (
