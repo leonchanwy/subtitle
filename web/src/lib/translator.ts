@@ -326,10 +326,16 @@ export class SubtitleTranslator {
   }
 }
 
-export type DownloadFormat = { label: string; type: "bilingual" | "dual_lang" | "single"; l1: string; l2?: string };
+export type DownloadFormat = { label: string; type: "bilingual" | "dual_lang" | "single"; l1: string; l2?: string; color?: string };
+
+/** CCY 定稿字幕：上面中文、下面馬來文，兩行都是深藍色字 */
+export const CCY_COLOR = "#32347CFF";
+export const CCY_MALAY_STYLE = "馬來西亞口語馬來文，自然好懂；每句開頭大寫，問句保留問號，不加句號；人名和 LRT、OK 這類英文照原文";
 
 export function downloadFormats(lang1: string, lang2: string): DownloadFormat[] {
+  const ccy: DownloadFormat[] = [lang1, lang2].includes("馬來語") ? [{ label: "CCY 雙語：原文 + 馬來語（深藍字）", type: "bilingual", l1: "馬來語", color: CCY_COLOR }] : [];
   return [
+    ...ccy,
     { label: `原文 + ${lang1}`, type: "bilingual", l1: lang1 },
     { label: `原文 + ${lang2}`, type: "bilingual", l1: lang2 },
     { label: `${lang1} + ${lang2}`, type: "dual_lang", l1: lang1, l2: lang2 },
@@ -339,5 +345,6 @@ export function downloadFormats(lang1: string, lang2: string): DownloadFormat[] 
 }
 
 export function downloadFileName(f: DownloadFormat): string {
+  if (f.color) return `subtitle_CCY_${f.l1}.srt`;
   return `subtitle_${f.l1}_${f.l2 ?? ""}.srt`.replace("__", "_");
 }

@@ -66,18 +66,21 @@ export function formatSrt(
   formatType: FormatType,
   lang1: string,
   lang2?: string,
+  color?: string,
 ): string {
   const output: string[] = [];
+  // CCY 定稿字幕每一行都包一層字色（Premiere 等軟體會讀）
+  const paint = (text: string) => (color ? text.split("\n").map((l) => `<font color=${color}>${l.trim()}</font>`).join("\n") : text);
   subtitles.forEach((sub, i) => {
     const t: Translation =
       translations[i] ?? ({ original: sub.text, [lang1]: MISSING_MARKER_ZH, [lang2 ?? ""]: MISSING_MARKER_EN } as Translation);
     output.push(`${sub.id}\n${sub.timestamp}`);
     if (formatType === "bilingual") {
-      output.push(`${t.original ?? sub.text}\n${t[lang1] ?? MISSING_MARKER_ZH}`);
+      output.push(paint(`${t.original ?? sub.text}\n${t[lang1] ?? MISSING_MARKER_ZH}`));
     } else if (formatType === "dual_lang") {
-      output.push(`${t[lang1] ?? MISSING_MARKER_ZH}\n${(lang2 && t[lang2]) ?? MISSING_MARKER_EN}`);
+      output.push(paint(`${t[lang1] ?? MISSING_MARKER_ZH}\n${(lang2 && t[lang2]) ?? MISSING_MARKER_EN}`));
     } else {
-      output.push(t[lang1] ?? MISSING_MARKER_ZH);
+      output.push(paint(t[lang1] ?? MISSING_MARKER_ZH));
     }
     output.push("");
   });
@@ -103,4 +106,31 @@ export async function readFileText(file: File): Promise<string> {
 export function baseName(fileName: string): string {
   const i = fileName.lastIndexOf(".");
   return i > 0 ? fileName.slice(0, i) : fileName;
+}
+
+// ---------- 頁面之間交接字幕（例如轉好字幕後直接拿去翻譯） ----------
+
+const HANDOFF_KEY = "atsub.handoff";
+
+export function handOff(name: string, content: string, preset?: string) {
+  try {
+    sessionStorage.setItem(HANDOFF_KEY, JSON.stringify({ name, content, preset }));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 取出交接的字幕檔，取一次就清掉；preset 是上一步用的斷句風格（例如 ccy-long） */
+export function takeHandoff(): { file: File; preset?: string } | null {
+  try {
+    const raw = sessionStorage.getItem(HANDOFF_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(HANDOFF_KEY);
+    const { name, content, preset } = JSON.parse(raw) as { name: string; content: string; preset?: string };
+    if (typeof content !== "string" || !content) return null;
+    const file = new File([content], typeof name === "string" && name ? name : "subtitle.srt", { type: "text/plain" });
+    return { file, preset: typeof preset === "string" ? preset : undefined };
+  } catch {
+    return null;
+  }
 }

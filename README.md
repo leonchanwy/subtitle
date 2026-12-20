@@ -1,22 +1,48 @@
-# AT字幕神器 · AI 字幕工具
+# 字幕台
 
-在瀏覽器裡執行的 AI 字幕工具箱：影音轉字幕、雙語字幕翻譯、時間軸同步、雙語字幕大小、錯字修正。
+在瀏覽器裡做字幕的工具：影片轉字幕、在影片上預覽斷句、雙語翻譯、錯字修正、時間軸同步。
 
-- **網站：** https://subtitle.leonc.jp
-- **API key 只留在你的瀏覽器**，直接送到你選的 AI 服務，不經過任何我們的伺服器。網站本身只是靜態檔案，放在 Cloudflare 免費方案。
+**網站：https://subtitle.leonc.jp**
 
-## 功能
+- **免安裝、免費：** 網站只是靜態檔案，放在 Cloudflare 免費方案。
+- **用你自己的 API key：** key 只存在你的瀏覽器，檔案直接送到你選的 AI 服務，不經過任何我們的伺服器。你只付自己 AI 服務的用量。
 
-| 工具 | 說明 | 狀態 |
-|------|------|------|
-| 🎙️ 影音轉字幕 | 影片或音檔在瀏覽器裡轉成 16kHz 音訊、自動切段，送到你選的服務：Groq（Whisper large-v3）、ElevenLabs Scribe v3、Google Gemini Transcribe 1、xAI Grok Voice Transcribe 2.0、Microsoft MAI-Transcribe-2.5，或 OpenAI whisper-1（2027/2/26 停用） | ✅ |
-| 🌐 雙語字幕翻譯 | 用 OpenAI 或 Claude 把 SRT 同時翻成兩種語言；連續上下文或並行、自動重試、5 種下載格式 | ✅ |
-| ⏱️ 時間軸同步 | 把字幕起訖時間對齊到 Premiere／Final Cut XML 的剪接點 | ✅ |
-| 📏 雙語字幕大小 | 上下兩行不同字級，轉成 TTML（XML） | ✅ |
-| 🎯 ExactSub 精準字幕 | ElevenLabs Scribe 逐字時間 + OpenAI 語意斷句再對齊；YouTube／TikTok 風格、詞彙表、校正、翻譯或 OpenCC 轉繁體、只重新斷句 | 🧪 實驗功能 |
-| 📝 錯字修正 | 依自訂詞彙表修正地名、人名與錯字 | ✅ |
+## 工具
 
-翻譯、ExactSub、時間軸同步、字幕大小、錯字修正的輸出，都用自動測試和原本 Python 版逐字比對過（`web/src/test/`）。
+| 工具 | 做什麼 |
+|------|--------|
+| 🎙️ 影音轉字幕 | 上傳影片 → 選長影片或短影片、選斷句風格 → 轉錄 → **在影片上預覽字幕**、逐句修改 → 下載 SRT |
+| 🌐 雙語字幕翻譯 | 用 OpenAI 或 Claude 把 SRT 翻成兩種語言，可下載原文＋譯文、雙譯文、單一語言，或 CCY 雙語格式 |
+| 📝 錯字修正 | 依自訂詞彙表修正人名、地名和錯字，每一處都可以再手動改 |
+| ⏱️ 時間軸同步 | 把字幕起訖時間對齊到 Premiere／Final Cut XML 的剪接點 |
+| 📏 雙語字幕大小 | 上下兩行不同字級，輸出 TTML |
+
+### 影音轉字幕
+
+一頁走完五個步驟：
+
+1. **上傳影片或音檔**：檔案先在你的電腦上轉成 16 kHz 音訊、在停頓處自動切段，只送到你選的轉錄服務。
+2. **影片類型和斷句風格**：
+   - 長影片：**CCY 長影片**（訪談、節目正片）或**一般長影片**（YouTube、課程）
+   - 短影片：**短影片**（Reels、Shorts、TikTok）
+3. **轉錄和斷句**：
+   - 轉錄服務六選一：Groq（Whisper large-v3）、ElevenLabs Scribe v3、Google Gemini Transcribe 1、xAI Grok Voice Transcribe 2.0、Microsoft MAI-Transcribe-2.5、OpenAI whisper-1（2027/2/26 停用）
+   - 斷句方式：**依停頓斷句**（免費、即時）或 **AI 語意斷句 Beta**（原本的 ExactSub：OpenAI 依意思斷句，再對回每個字的時間）
+   - 進階：詞彙表（取代或保留人名）、OpenCC 轉繁體、AI 斷句模型
+4. **預覽和調整斷點**：影片上直接顯示字幕，可以調大小、位置、樣式（白字黑邊、白字黑底、黃字黑邊），短影片可以顯示平台按鈕遮擋區。逐句清單：點一句跳到那裡、直接改字、合併、拆開、刪除，超過字數的會標紅。改每句字數或秒數會馬上重新斷句。
+5. **下載**：SRT、純文字，或接著到「錯字修正」「雙語字幕翻譯」（字幕會自動帶過去）。
+
+### CCY 長影片的字幕規則
+
+從 CCY 定稿字幕（27 分鐘、1,233 句）歸納：
+
+- 一行字，每句大多 4–11 字，最多 13 字
+- 每句通常 1–2 秒，最長 3.5 秒
+- 逗號換成空格，不加句號和驚嘆號；問句句尾用全形「？」
+- 英文詞（人名、LRT、OK）和中文之間空一格；金額寫 RM18
+- 停頓不到 0.6 秒，字幕一句接一句；停比較久才留空檔
+
+CCY 的流程是**先修好中文 → 再翻馬來文 → 合併成雙語**：轉好字幕後在預覽裡修中文，接著到「雙語字幕翻譯」，會自動選馬來文；下載「CCY 雙語」就是上中文、下馬來文、兩行都包深藍色（`#32347CFF`）的 SRT。
 
 ## 本機開發
 
@@ -24,26 +50,34 @@
 cd web
 npm install
 npm run dev      # http://localhost:5173
-npm test         # 單元測試、和 Python 版的比對、介面測試
+npm test         # 單元測試、和原本 Python 版的比對、介面測試
 npm run build    # 輸出到 web/dist
 ```
 
-## 部署到 Cloudflare（免費）
+程式結構：
 
-網站是純靜態檔案，用 Cloudflare Workers 的靜態資源功能，免費方案就夠用，沒有伺服器程式、不會產生運算費用。
+| 位置 | 內容 |
+|------|------|
+| `web/src/pages/` | 每個工具一頁；`Transcribe.tsx` 是影音轉字幕，`SubtitlePreview.tsx` 是影片預覽 |
+| `web/src/lib/transcribe.ts` | 六家轉錄服務的請求和回應格式 |
+| `web/src/lib/presets.ts` | 斷句風格（CCY 長影片、一般長影片、短影片）和依停頓斷句 |
+| `web/src/lib/exactsub.ts` | AI 語意斷句和逐字對齊 |
+| `web/src/lib/translator.ts` | 雙語翻譯 |
+| `web/src/test/` | 測試 |
 
-**用 Cloudflare 後台連 GitHub（推薦，之後 push 到 main 會自動更新）：**
+## 部署（Cloudflare，免費）
 
-1. Cloudflare 後台 → Workers & Pages → Create → Import a repository，連接 `leonchanwy/subtitle`。
-2. 設定：
-   - Project name：`subtitle`
-   - Root directory：`web`
-   - Build command：`npm run build`
-   - Deploy command：`npx wrangler deploy`
-3. 部署完成後，到這個 Worker 的 Settings → Domains & Routes → Add → Custom domain，填 `subtitle.leonc.jp`。Cloudflare 會自動建立 DNS 紀錄和憑證。
-   - 如果 subtitle.leonc.jp 之前加過轉址（AAAA 100:: 和 Redirect Rule），要先刪掉那筆 DNS 紀錄和那條 Redirect Rule。
+網站用 Cloudflare Workers 的靜態資源功能，沒有伺服器程式，不會產生運算費用。
 
-**或用指令部署：**
+Cloudflare 後台已經連到這個 repo（Workers Builds）：
+
+- Root directory：`web`
+- Build command：`npm run build`
+- Deploy command：`npx wrangler deploy`
+- 正式分支：`main`（push 到 main 就會更新網站；其他分支和 PR 會建預覽版）
+- 自訂網域：`subtitle.leonc.jp`
+
+也可以用指令部署：
 
 ```bash
 cd web
@@ -51,17 +85,17 @@ npx wrangler login
 npm run deploy
 ```
 
-設定在 `web/wrangler.jsonc`，安全標頭（只允許連到用得到的 AI 服務）在 `web/public/_headers`。
+設定在 `web/wrangler.jsonc`；安全標頭（只允許連到用得到的 AI 服務）在 `web/public/_headers`。
 
 ## 舊網址
 
-| 網址 | 狀態 |
+| 網址 | 現在 |
 |------|------|
-| subtitle.streamlit.app | 這個 repo 根目錄的 `app.py` 只剩搬家提示，指向新網站和備用版 |
-| subtitlex.streamlit.app | Streamlit 備用版（[leonchanwy/SubtitleX](https://github.com/leonchanwy/SubtitleX)），保留所有舊工具，頁面上提示即將關閉 |
-| exactsub.streamlit.app | 提示即將關閉，指向新網站和備用版的 ExactSub 頁 |
+| subtitle.streamlit.app | 搬家提示，指向 subtitle.leonc.jp（這個 repo 根目錄的 `app.py`） |
+| subtitlex.streamlit.app | Streamlit 備用版（[leonchanwy/SubtitleX](https://github.com/leonchanwy/SubtitleX)），之後會關閉 |
+| exactsub.streamlit.app | 搬家提示；ExactSub 已經併進「影音轉字幕」的 AI 語意斷句 |
 
-原本的 Python／Streamlit 程式都保留在這個 repo 的 git 歷史裡。
+原本的 Python／Streamlit 程式都留在 git 歷史裡。
 
 ## 授權
 

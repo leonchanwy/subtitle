@@ -26,6 +26,8 @@ export type ProviderDef = {
   short: string;
   tag?: string;
   blurb: string;
+  /** 推薦的服務排前面 */
+  recommended?: boolean;
   keyId: KeyId;
   keyLabel: string;
   models: { id: string; label: string }[];
@@ -79,6 +81,7 @@ function whisperForm(o: TranscribeOptions, chunk: Blob, whisperLang: string) {
   form.append("model", o.model);
   form.append("response_format", "verbose_json");
   form.append("timestamp_granularities[]", "segment");
+  form.append("timestamp_granularities[]", "word");
   if (whisperLang) form.append("language", whisperLang);
   if (o.prompt) form.append("prompt", o.prompt);
   if (o.temperature !== undefined) form.append("temperature", String(o.temperature));
@@ -91,7 +94,13 @@ function parseWhisper(json: unknown): ChunkResult {
     const x = obj(s);
     return { text: str(x.text).trim(), start: num(x.start), end: num(x.end) };
   });
-  return { words: [], segments: segments.filter((s) => s.text), text: str(j.text).trim() };
+  const words = arr(j.words)
+    .map((w) => {
+      const x = obj(w);
+      return { text: str(x.word).trim(), start: num(x.start), end: num(x.end) };
+    })
+    .filter((w) => w.text);
+  return { words, segments: segments.filter((s) => s.text), text: str(j.text).trim() };
 }
 
 // ---------- 各家服務 ----------
@@ -101,8 +110,9 @@ export const PROVIDERS: ProviderDef[] = [
     id: "groq",
     label: "Groq · Whisper large-v3",
     short: "Groq Whisper",
-    tag: "便宜",
-    blurb: "Whisper large-v3，速度快",
+    tag: "最便宜",
+    recommended: true,
+    blurb: "Whisper large-v3，很快",
     keyId: "groq",
     keyLabel: "Groq",
     models: [
@@ -125,7 +135,8 @@ export const PROVIDERS: ProviderDef[] = [
     id: "elevenlabs",
     label: "ElevenLabs · Scribe v3",
     short: "ElevenLabs",
-    tag: "準確",
+    tag: "最準",
+    recommended: true,
     blurb: "Scribe v3，逐字時間",
     keyId: "elevenlabs",
     keyLabel: "ElevenLabs",
@@ -136,7 +147,7 @@ export const PROVIDERS: ProviderDef[] = [
     chunkSec: 1800,
     supportsPrompt: false,
     supportsTerms: true,
-    note: "逐字時間戳，ExactSub 用的就是它。填專有名詞會多收約 20%。",
+    note: "逐字時間戳最準，依停頓斷句和 AI 語意斷句都適合用它。填專有名詞會多收約 20%。",
     async buildRequest(o, chunk) {
       const form = new FormData();
       form.append("model_id", o.model);
@@ -161,6 +172,7 @@ export const PROVIDERS: ProviderDef[] = [
     label: "Google · Gemini Transcribe 1",
     short: "Gemini",
     tag: "有免費額度",
+    recommended: true,
     blurb: "Gemini Transcribe 1",
     keyId: "google",
     keyLabel: "Google AI Studio",
@@ -285,8 +297,8 @@ export const PROVIDERS: ProviderDef[] = [
     id: "openai",
     label: "OpenAI · whisper-1（2027/2/26 停用）",
     short: "OpenAI",
-    tag: "即將停用",
-    blurb: "whisper-1，2027/2/26 停用",
+    tag: "2027/2/26 停用",
+    blurb: "whisper-1，2027/2/26 停",
     keyId: "openai",
     keyLabel: "OpenAI",
     models: [{ id: "whisper-1", label: "whisper-1" }],

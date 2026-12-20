@@ -10,14 +10,14 @@ export const KEY_GROUPS: { title: string; fields: KeyField[] }[] = [
   {
     title: "翻譯、斷句、錯字修正",
     fields: [
-      { id: "openai", label: "OpenAI", placeholder: "sk-...", hint: "翻譯、ExactSub 斷句、錯字修正" },
+      { id: "openai", label: "OpenAI", placeholder: "sk-...", hint: "翻譯、AI 語意斷句、錯字修正" },
       { id: "anthropic", label: "Claude", placeholder: "sk-ant-...", hint: "翻譯（可代替 OpenAI）" },
     ],
   },
   {
     title: "轉字幕",
     fields: [
-      { id: "elevenlabs", label: "ElevenLabs", placeholder: "Scribe", hint: "ExactSub、影音轉字幕" },
+      { id: "elevenlabs", label: "ElevenLabs", placeholder: "Scribe", hint: "影音轉字幕（逐字時間最準）" },
       { id: "groq", label: "Groq", placeholder: "gsk_...", hint: "Whisper large-v3，便宜又快" },
       { id: "google", label: "Google AI Studio", placeholder: "AIza...", hint: "Gemini Transcribe 1，有免費額度" },
       { id: "xai", label: "xAI", placeholder: "xai-...", hint: "Grok Voice Transcribe 2.0" },

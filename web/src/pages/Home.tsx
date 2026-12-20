@@ -6,12 +6,11 @@ export default function Home() {
       <section className="hero">
         <span className="hero-kicker">免安裝 · 用你自己的 API key</span>
         <h1>做字幕、翻字幕，一個網頁搞定</h1>
-        <p>上傳影片或 SRT，選好語言就能開始。所有處理都在你的瀏覽器裡進行，檔案和 key 只會送到你選的 AI 服務。</p>
+        <p>上傳影片，選長片或短片的斷句風格，直接在影片上看字幕效果再下載。所有處理都在你的瀏覽器裡進行，檔案和 key 只會送到你選的 AI 服務。</p>
       </section>
       {GROUPS.map((g) => (
         <section key={g.id}>
           <h2 className="group-title">{g.label}</h2>
-          {g.id === "lab" && <p className="group-note">還在測試中的工具，結果可能不穩定，介面也可能會改。</p>}
           <div className="tool-grid">
             {ROUTES.filter((r) => r.group === g.id).map((r) => (
               <a key={r.path} href={`#/${r.path}`} className="tool">
@@ -19,7 +18,7 @@ export default function Home() {
                   {r.icon}
                 </span>
                 <strong>
-                  {r.label} {r.group === "lab" && <span className="pill beta">Beta</span>}
+                  {r.label}
                 </strong>
                 <span>{r.desc}</span>
                 <span className="arrow" aria-hidden>

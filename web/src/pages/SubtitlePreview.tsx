@@ -1,0 +1,647 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Segmented } from "../components";
+import { displayLength, mergeCues, splitCue } from "../lib/presets";
+import type { ReviewedCue } from "../lib/review";
+import {
+  ACTION_GROUPS,
+  ACTION_LABELS,
+  type Action,
+  type Bindings,
+  DEFAULT_BINDINGS,
+  type StoredShortcuts,
+  actionFor,
+  formatBinding,
+  loadShortcuts,
+  parseKys,
+  saveShortcuts,
+} from "../lib/shortcuts";
+
+export type LookId = "outline" | "box" | "yellow";
+export type PreviewLook = { size: number; position: number; look: LookId; safeArea: boolean };
+
+export const LOOKS: { value: LookId; label: string }[] = [
+  { value: "outline", label: "白字黑邊" },
+  { value: "box", label: "白字黑底" },
+  { value: "yellow", label: "黃字黑邊" },
+];
+
+export function defaultLook(kind: "long" | "short"): PreviewLook {
+  return kind === "short" ? { size: 5.5, position: 30, look: "outline", safeArea: true } : { size: 5.5, position: 10, look: "outline", safeArea: false };
+}
+
+const LOOK_KEY = "atsub.previewLook";
+export function loadLook(kind: "long" | "short"): PreviewLook {
+  try {
+    const v = JSON.parse(localStorage.getItem(`${LOOK_KEY}.${kind}`) ?? "null");
+    if (v && typeof v.size === "number" && typeof v.position === "number") return { ...defaultLook(kind), ...v };
+  } catch {
+    /* ignore */
+  }
+  return defaultLook(kind);
+}
+export function saveLook(kind: "long" | "short", l: PreviewLook) {
+  try {
+    localStorage.setItem(`${LOOK_KEY}.${kind}`, JSON.stringify(l));
+  } catch {
+    /* ignore */
+  }
+}
+
+const FPS = 30;
+const fmt = (s: number) => {
+  const m = Math.floor(s / 60);
+  const r = s - m * 60;
+  return `${String(m).padStart(2, "0")}:${r.toFixed(1).padStart(4, "0")}`;
+};
+
+const isVideoFile = (f: File) => f.type.startsWith("video/") || /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name);
+
+export function findCue(cues: { start: number; end: number }[], t: number): number {
+  let lo = 0;
+  let hi = cues.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].end <= t) lo = mid + 1;
+    else if (cues[mid].start > t) hi = mid - 1;
+    else return mid;
+  }
+  return -1;
+}
+
+/** 在某個時間點把一句切成兩句，文字依時間比例分 */
+export function splitCueAt(c: ReviewedCue, t: number): [ReviewedCue, ReviewedCue] | null {
+  if (t <= c.start + 0.05 || t >= c.end - 0.05) return null;
+  const chars = [...c.text];
+  const at = Math.round(chars.length * ((t - c.start) / (c.end - c.start)));
+  const r = splitCue(c, Math.min(chars.length - 1, Math.max(1, at)));
+  if (!r) return null;
+  const mid = Math.round(t * 1000) / 1000;
+  return [
+    { ...r[0], end: mid },
+    { ...r[1], start: mid },
+  ];
+}
+
+export const needsCheck = (c: ReviewedCue) => !!c.review && !c.review.resolved && c.review.status === "unsure";
+
+export default function SubtitlePreview({
+  file,
+  cues,
+  onChange,
+  look,
+  onLook,
+  kind,
+  maxChars,
+}: {
+  file: File;
+  cues: ReviewedCue[];
+  onChange: (c: ReviewedCue[]) => void;
+  look: PreviewLook;
+  onLook: (l: PreviewLook) => void;
+  kind: "long" | "short";
+  maxChars: number;
+}) {
+  const url = useMemo(() => {
+    try {
+      return URL.createObjectURL(file);
+    } catch {
+      return "";
+    }
+  }, [file]);
+  useEffect(
+    () => () => {
+      if (url) URL.revokeObjectURL(url);
+    },
+    [url],
+  );
+  const video = isVideoFile(file);
+  const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const [time, setTime] = useState(0);
+  const [aspect, setAspect] = useState(kind === "short" ? 9 / 16 : 16 / 9);
+  const [selected, setSelected] = useState(0);
+  const [onlyFlags, setOnlyFlags] = useState(false);
+  const [panel, setPanel] = useState<"none" | "keys" | "look">("none");
+  const [stored, setStored] = useState<StoredShortcuts | null>(() => loadShortcuts());
+  const [kysError, setKysError] = useState<string | null>(null);
+  const bindings: Bindings = stored?.bindings ?? DEFAULT_BINDINGS;
+  const caret = useRef<{ i: number; pos: number } | null>(null);
+  const history = useRef<{ undo: ReviewedCue[][]; redo: ReviewedCue[][] }>({ undo: [], redo: [] });
+  const cuesRef = useRef(cues);
+  cuesRef.current = cues;
+
+  /** 改字幕：先把現在的狀態放進復原清單 */
+  const commit = useCallback(
+    (next: ReviewedCue[]) => {
+      history.current.undo.push(cuesRef.current);
+      if (history.current.undo.length > 200) history.current.undo.shift();
+      history.current.redo = [];
+      onChange(next);
+    },
+    [onChange],
+  );
+
+  // 播放時用 requestAnimationFrame 更新時間，字幕切換比較準
+  useEffect(() => {
+    const el = media.current;
+    if (!el) return;
+    let raf = 0;
+    const tick = () => {
+      setTime(el.currentTime);
+      if (!el.paused) raf = requestAnimationFrame(tick);
+    };
+    const onPlay = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(tick);
+    };
+    const onSeek = () => setTime(el.currentTime);
+    el.addEventListener("play", onPlay);
+    el.addEventListener("seeked", onSeek);
+    el.addEventListener("timeupdate", onSeek);
+    return () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener("play", onPlay);
+      el.removeEventListener("seeked", onSeek);
+      el.removeEventListener("timeupdate", onSeek);
+    };
+  }, [url]);
+
+  const active = findCue(cues, time);
+  const shown = active >= 0 ? cues[active] : null;
+  const flagged = cues.map((c, i) => (needsCheck(c) ? i : -1)).filter((i) => i >= 0);
+  const reviewed = cues.some((c) => c.review);
+
+  // 選到的那一句捲到清單可見範圍（只捲清單，不捲整頁）
+  useEffect(() => {
+    const target = active >= 0 ? active : selected;
+    if (!list.current) return;
+    const row = list.current.querySelector<HTMLElement>(`[data-i="${target}"]`);
+    if (!row) return;
+    const box = list.current;
+    if (row.offsetTop < box.scrollTop || row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight) {
+      box.scrollTop = row.offsetTop - box.clientHeight / 3;
+    }
+  }, [active, selected]);
+
+  const seekTo = (t: number) => {
+    const el = media.current;
+    const v = Math.max(0, t);
+    if (el) el.currentTime = v;
+    setTime(v);
+  };
+  function seek(i: number) {
+    if (!cues[i]) return;
+    setSelected(i);
+    seekTo(cues[i].start + 0.01);
+  }
+  const current = () => (active >= 0 ? active : Math.min(selected, cues.length - 1));
+  const target = () => (selected >= 0 && selected < cues.length ? selected : current());
+
+  function edit(i: number, text: string) {
+    const next = cues.slice();
+    next[i] = { ...next[i], text };
+    onChange(next); // 打字不逐字記錄，開始改的時候已經存過一次
+  }
+  function merge(i: number) {
+    if (i < 0 || i >= cues.length - 1) return;
+    const next = cues.slice();
+    next.splice(i, 2, mergeCues(cues[i], cues[i + 1]));
+    commit(next);
+    setSelected(i);
+  }
+  function splitAtCaret(i: number) {
+    const c = cues[i];
+    const at = caret.current?.i === i ? caret.current.pos : Math.ceil([...c.text].length / 2);
+    const r = splitCue(c, at);
+    if (!r) return;
+    const next = cues.slice();
+    next.splice(i, 1, ...r);
+    commit(next);
+    setSelected(i);
+  }
+  function remove(i: number) {
+    if (!cues[i]) return;
+    const next = cues.slice();
+    next.splice(i, 1);
+    commit(next);
+    setSelected(Math.min(i, next.length - 1));
+  }
+  function resolve(i: number, how: "accepted" | "kept") {
+    const c = cues[i];
+    if (!c?.review) return;
+    const text = how === "accepted" ? c.review.suggestion : c.review.original;
+    const next = cues.slice();
+    next[i] = { ...c, text, review: { ...c.review, resolved: how } };
+    commit(next);
+  }
+  function setEdge(which: "start" | "end") {
+    const i = target();
+    const c = cues[i];
+    if (!c) return;
+    const t = Math.round(time * 1000) / 1000;
+    const next = cues.slice();
+    if (which === "start") {
+      if (t >= c.end - 0.05) return;
+      next[i] = { ...c, start: t };
+      if (i > 0 && next[i - 1].end > t) next[i - 1] = { ...next[i - 1], end: Math.max(next[i - 1].start + 0.05, t) };
+    } else {
+      if (t <= c.start + 0.05) return;
+      next[i] = { ...c, end: t };
+      if (i + 1 < next.length && next[i + 1].start < t) next[i + 1] = { ...next[i + 1], start: Math.min(next[i + 1].end - 0.05, t) };
+    }
+    commit(next);
+  }
+
+  function run(a: Action) {
+    const el = media.current;
+    switch (a) {
+      case "togglePlay":
+        if (el) {
+          el.playbackRate = 1;
+          if (el.paused) void el.play().catch(() => {});
+          else el.pause();
+        }
+        break;
+      case "shuttleRight":
+        if (el) {
+          if (el.paused) {
+            el.playbackRate = 1;
+            void el.play().catch(() => {});
+          } else el.playbackRate = Math.min(8, el.playbackRate * 2);
+        }
+        break;
+      case "shuttleLeft":
+        // 瀏覽器不能倒著播，改成每按一次往回跳 2 秒
+        if (el) {
+          el.playbackRate = 1;
+          seekTo(el.currentTime - 2);
+        }
+        break;
+      case "stop":
+        if (el) {
+          el.pause();
+          el.playbackRate = 1;
+        }
+        break;
+      case "stepBack":
+      case "stepBack5":
+      case "stepForward":
+      case "stepForward5": {
+        el?.pause();
+        const n = a.endsWith("5") ? 5 : 1;
+        seekTo(time + ((a.startsWith("stepBack") ? -1 : 1) * n) / FPS);
+        break;
+      }
+      case "prevCue":
+      case "nextCue": {
+        const i = current();
+        const cur = cues[i];
+        let to = a === "nextCue" ? i + 1 : i - 1;
+        // 在一句的中間按「上一句」先回到這一句的開頭
+        if (a === "prevCue" && cur && time - cur.start > 0.3) to = i;
+        if (active < 0 && a === "nextCue") to = cues.findIndex((c) => c.start > time);
+        if (to >= 0 && to < cues.length) seek(to);
+        break;
+      }
+      case "prevFlag":
+      case "nextFlag": {
+        const i = current();
+        const to = a === "nextFlag" ? flagged.find((f) => f > i) : [...flagged].reverse().find((f) => f < i);
+        if (to !== undefined) seek(to);
+        break;
+      }
+      case "split": {
+        const i = findCue(cues, time);
+        if (i < 0) break;
+        const r = splitCueAt(cues[i], time);
+        if (!r) break;
+        const next = cues.slice();
+        next.splice(i, 1, ...r);
+        commit(next);
+        setSelected(i + 1);
+        break;
+      }
+      case "merge":
+        merge(target());
+        break;
+      case "setStart":
+        setEdge("start");
+        break;
+      case "setEnd":
+        setEdge("end");
+        break;
+      case "deleteCue":
+        remove(target());
+        break;
+      case "editText": {
+        const i = target();
+        el?.pause();
+        const input = list.current?.querySelector<HTMLInputElement>(`[data-i="${i}"] .cue-text`);
+        input?.focus();
+        input?.setSelectionRange(input.value.length, input.value.length);
+        break;
+      }
+      case "playCue": {
+        const c = cues[target()];
+        if (!c || !el) break;
+        seekTo(c.start + 0.01);
+        el.playbackRate = 1;
+        void el.play().catch(() => {});
+        const stopAt = c.end;
+        const onTime = () => {
+          if (el.currentTime >= stopAt) {
+            el.pause();
+            el.removeEventListener("timeupdate", onTime);
+          }
+        };
+        el.addEventListener("timeupdate", onTime);
+        break;
+      }
+      case "undo": {
+        const prev = history.current.undo.pop();
+        if (prev) {
+          history.current.redo.push(cuesRef.current);
+          onChange(prev);
+        }
+        break;
+      }
+      case "redo": {
+        const nxt = history.current.redo.pop();
+        if (nxt) {
+          history.current.undo.push(cuesRef.current);
+          onChange(nxt);
+        }
+        break;
+      }
+      case "acceptSuggestion":
+        resolve(target(), "accepted");
+        break;
+      case "keepOriginal":
+        resolve(target(), "kept");
+        break;
+    }
+  }
+  const runRef = useRef(run);
+  runRef.current = run;
+
+  // 鍵盤：在清單或影片上都可以用；正在打字時只接 Esc 和 Enter
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+      if (typing) {
+        if (t!.classList.contains("cue-text") && (e.key === "Escape" || e.key === "Enter") && !e.isComposing) {
+          e.preventDefault();
+          t!.blur();
+        }
+        return;
+      }
+      if (document.querySelector(".drawer")) return; // API key 面板開著
+      const a = actionFor(e, bindings);
+      if (!a) return;
+      e.preventDefault();
+      runRef.current(a);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [bindings]);
+
+  async function loadKys(f: File) {
+    setKysError(null);
+    try {
+      const parsed = parseKys(await f.text());
+      const s = { name: f.name, bindings: parsed.bindings, found: parsed.found };
+      saveShortcuts(s);
+      setStored(s);
+    } catch (e) {
+      setKysError((e as Error).message);
+    }
+  }
+
+  const set = (p: Partial<PreviewLook>) => onLook({ ...look, ...p });
+  const keyOf = (a: Action) => (bindings[a][0] ? formatBinding(bindings[a][0]) : "—");
+  const rows = cues.map((c, i) => ({ c, i })).filter(({ c }) => !onlyFlags || needsCheck(c));
+
+  return (
+    <div className={`preview-wrap ${aspect < 1 ? "vertical" : ""}`}>
+      <div className="preview-main">
+        <div className={`stage ${video ? "" : "audio-only"}`} style={{ aspectRatio: String(aspect) }}>
+          {video ? (
+            <video
+              ref={media}
+              src={url}
+              controls
+              playsInline
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
+              }}
+            />
+          ) : (
+            <>
+              <div className="audio-note">只有聲音的檔案：邊聽邊看斷點</div>
+              <audio ref={media} src={url} controls preload="metadata" />
+            </>
+          )}
+          {look.safeArea && (
+            <div className="safe-area" aria-hidden>
+              <span>短影片平台的按鈕和說明文字會蓋住這裡</span>
+            </div>
+          )}
+          {shown && (
+            <div className={`sub-overlay look-${look.look}`} style={{ bottom: `${look.position}%`, fontSize: `max(14px, ${look.size}cqh)` }} data-testid="sub-overlay">
+              <span>{shown.text}</span>
+            </div>
+          )}
+        </div>
+        <div className="key-hints" aria-label="常用快捷鍵">
+          <span>
+            <kbd>{keyOf("togglePlay")}</kbd> 播放
+          </span>
+          <span>
+            <kbd>{keyOf("prevCue")}</kbd>
+            <kbd>{keyOf("nextCue")}</kbd> 上／下一句
+          </span>
+          <span>
+            <kbd>{keyOf("editText")}</kbd> 改字
+          </span>
+          <span>
+            <kbd>{keyOf("split")}</kbd> 切開
+          </span>
+          <span className="key-hints-actions">
+            <button type="button" className={`chip-btn ${panel === "keys" ? "on" : ""}`} onClick={() => setPanel(panel === "keys" ? "none" : "keys")}>
+              ⌨︎ 快捷鍵
+            </button>
+            <button type="button" className={`chip-btn ${panel === "look" ? "on" : ""}`} onClick={() => setPanel(panel === "look" ? "none" : "look")}>
+              Aa 字幕樣式
+            </button>
+          </span>
+        </div>
+        {panel === "look" && (
+          <div className="look-controls">
+            <label className="mini">
+              <span>字幕大小</span>
+              <input type="range" min={3} max={10} step={0.5} value={look.size} onChange={(e) => set({ size: +e.target.value })} aria-label="字幕大小" />
+            </label>
+            <label className="mini">
+              <span>離底部</span>
+              <input type="range" min={2} max={45} step={1} value={look.position} onChange={(e) => set({ position: +e.target.value })} aria-label="字幕位置" />
+            </label>
+            <Segmented label="字幕樣式" value={look.look} onChange={(v) => set({ look: v })} options={LOOKS} />
+            <label className="check inline">
+              <input type="checkbox" checked={look.safeArea} onChange={(e) => set({ safeArea: e.target.checked })} />
+              <span>顯示短影片遮擋區</span>
+            </label>
+          </div>
+        )}
+        {panel === "keys" && (
+          <div className="keys-panel">
+            <div className="keys-head">
+              <span>{stored ? `用你的 Premiere 設定：${stored.name}` : "用 Premiere 的預設鍵"}</span>
+              <label className="btn small">
+                上傳 Premiere 快捷鍵（.kys）
+                <input type="file" accept=".kys,.xml,text/xml" hidden onChange={(e) => e.target.files?.[0] && loadKys(e.target.files[0])} />
+              </label>
+              {stored && (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => {
+                    saveShortcuts(null);
+                    setStored(null);
+                  }}
+                >
+                  恢復預設
+                </button>
+              )}
+            </div>
+            {kysError && <p className="key-msg bad">{kysError}</p>}
+            <p className="hint">Premiere 的「鍵盤快速鍵」視窗可以匯出 .kys 檔。瀏覽器不能倒著播，倒退鍵改成每按一次往回 2 秒。</p>
+            <div className="keys-grid">
+              {ACTION_GROUPS.map((g) => (
+                <div key={g.title}>
+                  <strong>{g.title}</strong>
+                  {g.actions.map((a) => (
+                    <div key={a} className="keys-row">
+                      <span>{ACTION_LABELS[a]}</span>
+                      <span>
+                        {bindings[a].length ? bindings[a].slice(0, 3).map((b, i) => <kbd key={i}>{formatBinding(b)}</kbd>) : <em>沒有設定</em>}
+                        {stored?.found.includes(a) && (
+                          <span className="from-file" title="來自你的 .kys">
+                            ●
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="cue-panel">
+        <div className="cue-panel-head">
+          <strong>{cues.length} 句</strong>
+          {reviewed && (
+            <button type="button" className={`chip-btn ${onlyFlags ? "on" : ""}`} onClick={() => setOnlyFlags(!onlyFlags)}>
+              {flagged.length ? `只看要確認的（${flagged.length}）` : "全部確認完了 ✓"}
+            </button>
+          )}
+        </div>
+        <div className="cue-list" ref={list} role="list">
+          {rows.map(({ c, i }) => {
+            const len = displayLength(c.text);
+            const long = len > maxChars;
+            const r = c.review;
+            return (
+              <div
+                key={`${i}-${c.start}`}
+                data-i={i}
+                role="listitem"
+                className={`cue-row ${i === active ? "playing" : ""} ${i === selected ? "selected" : ""} ${r && !r.resolved ? `flag-${r.status}` : ""}`}
+                onClick={() => seek(i)}
+              >
+                <div className="cue-meta">
+                  <span className="time">{fmt(c.start)}</span>
+                  <span className={`len ${long ? "over" : ""}`} title={long ? `超過 ${maxChars} 字` : undefined}>
+                    {len} 字 · {(c.end - c.start).toFixed(1)}s
+                  </span>
+                </div>
+                <div className="cue-main">
+                  <input
+                    className="cue-text"
+                    value={c.text}
+                    aria-label={`第 ${i + 1} 句`}
+                    onFocus={() => {
+                      setSelected(i);
+                      history.current.undo.push(cuesRef.current);
+                      history.current.redo = [];
+                    }}
+                    onChange={(e) => edit(i, e.target.value)}
+                    onSelect={(e) => {
+                      caret.current = { i, pos: [...e.currentTarget.value.slice(0, e.currentTarget.selectionStart ?? 0)].length };
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                  />
+                  {r && !r.resolved && (
+                    <div className={`review-note ${r.status}`}>
+                      {r.status === "fixed" ? (
+                        <>
+                          <span className="review-badge">AI 改過</span>
+                          <span className="review-text">
+                            原本「<s>{r.original}</s>」・{r.reason}
+                          </span>
+                          <button type="button" className="link-btn" onClick={(e) => (e.stopPropagation(), resolve(i, "kept"))}>
+                            還原
+                          </button>
+                          <button type="button" className="link-btn" onClick={(e) => (e.stopPropagation(), resolve(i, "accepted"))}>
+                            沒問題
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <span className="review-badge">要確認</span>
+                          <span className="review-text">
+                            AI 建議「{r.suggestion}」・{r.reason}
+                            {r.alt && r.alt !== r.suggestion ? `・另一家聽到「${r.alt}」` : ""}
+                          </span>
+                          <button type="button" className="link-btn" onClick={(e) => (e.stopPropagation(), resolve(i, "accepted"))}>
+                            用建議
+                          </button>
+                          <button type="button" className="link-btn" onClick={(e) => (e.stopPropagation(), resolve(i, "kept"))}>
+                            保留原文
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="cue-actions">
+                  <button type="button" className="icon-btn" title="在游標的位置拆成兩句" aria-label="拆開" onClick={(e) => (e.stopPropagation(), splitAtCaret(i))}>
+                    ✂︎
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="和下一句合併"
+                    aria-label="和下一句合併"
+                    disabled={i === cues.length - 1}
+                    onClick={(e) => (e.stopPropagation(), merge(i))}
+                  >
+                    ⤓
+                  </button>
+                  <button type="button" className="icon-btn" title="刪掉這句" aria-label="刪掉這句" onClick={(e) => (e.stopPropagation(), remove(i))}>
+                    ✕
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
