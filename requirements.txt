@@ -1,15 +1,1 @@
-streamlit>=1.40.0
-openai>=2.14.0
-anthropic>=2.0.0
-opencc>=1.1.8
-pandas
-requests>=2.32.5
-tenacity
-pydub==0.25.1
-gdown==4.7.1
-configparser==5.3.0
-chardet==5.2.0
-ffmpeg-python==0.2.0
-yt-dlp
-python-dotenv
-audioop-lts; python_version >= "3.13"
+streamlit

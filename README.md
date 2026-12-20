@@ -1,75 +1,67 @@
-# AT字幕神器 · AI Subtitle Toolkit
+# AT字幕神器 · AI 字幕工具
 
-一站式 AI 字幕工具箱（Streamlit）：轉字幕、斷句、翻譯、校正、時間軸同步，一個網頁全部搞定。
+在瀏覽器裡執行的 AI 字幕工具箱：雙語字幕翻譯、時間軸同步、雙語字幕大小、錯字修正。
 
-> 本 repo 已整合 **ExactSub** 與 **SubtitleX**，之後只在這裡更新。
+- **網站：** https://subtitle.leonc.jp
+- **API key 只留在你的瀏覽器**，直接送到 OpenAI／Anthropic，不經過任何我們的伺服器。網站本身只是靜態檔案，放在 Cloudflare 免費方案。
 
 ## 功能
 
-| 頁面 | 說明 |
+| 工具 | 說明 | 狀態 |
+|------|------|------|
+| 🌐 雙語字幕翻譯 | 用 OpenAI 或 Claude 把 SRT 同時翻成兩種語言；連續上下文或並行、自動重試、5 種下載格式 | ✅ |
+| ⏱️ 時間軸同步 | 把字幕起訖時間對齊到 Premiere／Final Cut XML 的剪接點 | ✅ |
+| 📏 雙語字幕大小 | 上下兩行不同字級，轉成 TTML（XML） | ✅ |
+| 📝 錯字修正 | 依自訂詞彙表修正地名、人名與錯字 | ✅ |
+| 🎯 ExactSub 精準字幕 | ElevenLabs Scribe 時間戳 + GPT 斷句 | 搬遷中，先用 [Streamlit 備用版](https://subtitlex.streamlit.app) |
+| 🚀 轉字幕 | 影音檔轉字幕 | 搬遷中，先用 [Streamlit 備用版](https://subtitlex.streamlit.app) |
+
+翻譯、時間軸同步、字幕大小、錯字修正的輸出，都用自動測試和原本 Python 版逐字比對過（`web/src/test/`）。
+
+## 本機開發
+
+```bash
+cd web
+npm install
+npm run dev      # http://localhost:5173
+npm test         # 單元測試、和 Python 版的比對、介面測試
+npm run build    # 輸出到 web/dist
+```
+
+## 部署到 Cloudflare（免費）
+
+網站是純靜態檔案，用 Cloudflare Workers 的靜態資源功能，免費方案就夠用，沒有伺服器程式、不會產生運算費用。
+
+**用 Cloudflare 後台連 GitHub（推薦，之後 push 到 main 會自動更新）：**
+
+1. Cloudflare 後台 → Workers & Pages → Create → Import a repository，連接 `leonchanwy/subtitle`。
+2. 設定：
+   - Project name：`subtitle`
+   - Root directory：`web`
+   - Build command：`npm run build`
+   - Deploy command：`npx wrangler deploy`
+3. 部署完成後，到這個 Worker 的 Settings → Domains & Routes → Add → Custom domain，填 `subtitle.leonc.jp`。Cloudflare 會自動建立 DNS 紀錄和憑證。
+   - 如果 subtitle.leonc.jp 之前加過轉址（AAAA 100:: 和 Redirect Rule），要先刪掉那筆 DNS 紀錄和那條 Redirect Rule。
+
+**或用指令部署：**
+
+```bash
+cd web
+npx wrangler login
+npm run deploy
+```
+
+設定在 `web/wrangler.jsonc`，安全標頭（只允許連到 OpenAI、Anthropic、ElevenLabs）在 `web/public/_headers`。
+
+## 舊網址
+
+| 網址 | 狀態 |
 |------|------|
-| 🎯 **ExactSub 精準字幕**（推薦） | ElevenLabs Scribe 字元級時間戳 + OpenAI 語意斷句，產出時間精準、斷句自然的 SRT。支援 YouTube／TikTok 字幕風格、多語言、講者辨識、關鍵字規則、錯字修正、翻譯、簡轉繁、即時費用估算 |
-| 🚀 AI 字幕生成 (Whisper) | 上傳影音或貼 Google Drive 連結，用 OpenAI Whisper 轉字幕，可翻成英文 |
-| 🌐 雙語翻譯 | 用 OpenAI 或 Claude 把 SRT 翻成雙語字幕 |
-| ⏱️ 時間軸同步 | 修正與畫面對不上的字幕時間 |
-| 📝 錯字修正 | 用 LLM 加自訂詞表（`correction_terms.json`）修正錯字 |
-| 📏 字幕大小調整 | 調整雙語字幕上下兩行的字級 |
-| 🎙️ Whisper 測試工具 | 直接測試 Whisper API 參數 |
+| subtitle.streamlit.app | 這個 repo 根目錄的 `app.py` 只剩搬家提示，指向新網站和備用版 |
+| subtitlex.streamlit.app | Streamlit 備用版（[leonchanwy/SubtitleX](https://github.com/leonchanwy/SubtitleX)），保留所有舊工具，頁面上提示即將關閉 |
+| exactsub.streamlit.app | 提示即將關閉，指向新網站和備用版的 ExactSub 頁 |
 
-## 開啟方法
-
-### 網頁
-
-https://subtitle.streamlit.app/
-
-### 本機
-
-```bash
-git clone https://github.com/leonchanwy/subtitle.git
-cd subtitle
-pip install -r requirements.txt
-streamlit run app.py
-```
-
-需要 Python 3.9+ 與 ffmpeg。
-
-### Docker
-
-```bash
-docker build -t subtitle .
-docker run -p 8080:8080 subtitle
-```
-
-## API 金鑰
-
-金鑰都是在網頁左側欄自行輸入，不會存進程式碼：
-
-- **OpenAI**：Whisper、斷句、翻譯、校正
-- **ElevenLabs**：ExactSub 轉錄
-- **Claude**（選用）：雙語翻譯
-
-## ExactSub 運作方式
-
-```
-音訊 → ElevenLabs Scribe（字元級時間戳）
-     → OpenAI LLM（語意斷句）
-     → 對齊引擎（把每行字幕對回精準時間）
-     → 後處理（校正／翻譯／簡轉繁／清理標點）
-     → SRT
-```
-
-關鍵字規則格式：
-
-```
-# 取代（一行一條）
-王小明=>小明
-# 保留詞（沒有箭頭，原樣保留，也會送給 ElevenLabs 提高辨識率）
-Hokage
-```
-
-## 舊版
-
-最早的單檔版本與相關小腳本（SRT 轉 XML、剪接點對齊等）放在 `legacy/`。
+原本的 Python／Streamlit 程式都保留在這個 repo 的 git 歷史裡。
 
 ## 授權
 

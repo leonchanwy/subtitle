@@ -1,0 +1,11 @@
+{
+  // Cloudflare Workers 靜態網站（只放檔案，沒有伺服器程式，免費方案即可）
+  // 部署：npm run deploy，或在 Cloudflare 後台連接 GitHub，根目錄設為 web
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "subtitle",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
