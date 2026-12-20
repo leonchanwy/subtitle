@@ -2291,6 +2291,43 @@ p.cost-line {
   flex-wrap: wrap;
 }
 
+/* 測試模式的結果檔 */
+.test-result {
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+}
+.test-result p {
+  margin: 0 0 8px;
+}
+
+/* 下載：原話版、全中文版、雙語版 */
+.srt-outputs {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+.srt-output {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.srt-output small {
+  display: block;
+  color: var(--muted);
+}
+.srt-output .actions {
+  flex-wrap: wrap;
+  margin: 0;
+}
+
 /* 交片前檢查 */
 .check-panel {
   margin: 12px 0;
@@ -2683,6 +2720,35 @@ button.check-item:hover {
 .speaker-tag {
   color: var(--muted);
   font-weight: 600;
+}
+button.speaker-tag {
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  background: none;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+button.speaker-tag:hover {
+  color: var(--text);
+}
+.speaker-pick {
+  font-size: 12px;
+  max-width: 12em;
+}
+.risk-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+.risk-chip.on {
+  border-color: var(--warn);
+  color: var(--warn);
 }
 .mark-btn.on {
   color: var(--mark);

@@ -27,6 +27,7 @@ import {
   versionsOf,
 } from "../lib/proofread";
 import { LANG_LABEL, LANG_NAME, nextLang } from "../lib/lang";
+import { RISK_LABEL, assignSpeaker, riskFlags, speakerLabel } from "../lib/lineCues";
 import { breakpoints, detectCuts, searchRanges, snapToCuts } from "../lib/shotcut";
 import { etaText, readyFor, scannedSeconds, snapWithTable } from "../lib/cutscan";
 import type { CutScanView } from "../lib/useCutScan";
@@ -153,6 +154,7 @@ export default function SubtitlePreview({
   fresh = false,
   glossary,
   onAddGlossary,
+  speakerChoices,
 }: {
   file: File;
   cues: ProofCue[];
@@ -179,6 +181,8 @@ export default function SubtitlePreview({
   glossary?: Glossary;
   /** 使用者按了「加進名詞表」 */
   onAddGlossary?: (s: GlossarySuggestion) => void;
+  /** 指定說話者是誰時的選單（這集人名、腳本人名）；有給才顯示「這是誰」 */
+  speakerChoices?: string[];
 }) {
   const [fallback, setFallback] = useState<Blob | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -233,6 +237,10 @@ export default function SubtitlePreview({
   /** 只看使用者按 M 標記的句子 */
   const [onlyMarks, setOnlyMarks] = useState(false);
   const [speakerFilter, setSpeakerFilter] = useState<string | null>(null);
+  /** 只看有人名、數字、品牌、笑點旗標的句子 */
+  const [onlyRisk, setOnlyRisk] = useState(false);
+  /** 正在指定「這是誰」的那一句 */
+  const [naming, setNaming] = useState<number | null>(null);
   const [speed, setSpeedState] = useState(() => loadSpeed());
   const speedRef = useRef(speed);
   speedRef.current = speed;
@@ -326,6 +334,8 @@ export default function SubtitlePreview({
   const flagged = cues.map((c, i) => (needsCheck(c) ? i : -1)).filter((i) => i >= 0);
   const marks = markedIndexes(cues);
   const speakers = [...new Set(cues.map((c) => c.speaker).filter((x): x is string => !!x))];
+  const speakerShown = (id: string) => cues.find((c) => c.speaker === id && c.speakerName)?.speakerName ?? speakerLabel(id);
+  const risky = cues.map((c, i) => (riskFlags(c).length ? i : -1)).filter((i) => i >= 0);
   const reviewed = cues.some((c) => c.review);
 
   // 選到的那一句捲到清單可見範圍（只捲清單，不捲整頁）
@@ -929,7 +939,7 @@ export default function SubtitlePreview({
   // 篩選：剛改完、拿掉標記的那一句先留在畫面上，免得改到一半整行不見
   const rows = cues
     .map((c, i) => ({ c, i }))
-    .filter(({ c, i }) => (!onlyFlags || needsCheck(c)) && (!onlyMarks || c.marked || i === selected) && (!speakerFilter || c.speaker === speakerFilter));
+    .filter(({ c, i }) => (!onlyFlags || needsCheck(c)) && (!onlyMarks || c.marked || i === selected) && (!speakerFilter || c.speaker === speakerFilter) && (!onlyRisk || riskFlags(c).length > 0));
   const focusRow = current();
   const versions = cues[focusRow] ? versionsOf(cues[focusRow]) : [];
   const duration = Math.max(media.current?.duration || 0, cues[cues.length - 1]?.end ?? 0, 1);
@@ -1263,6 +1273,16 @@ export default function SubtitlePreview({
               {marks.length ? `只看標記的（還剩 ${marks.length}）` : "標記都處理完了 ✓"}
             </button>
           )}
+          {(risky.length > 0 || onlyRisk) && (
+            <button
+              type="button"
+              className={`chip-btn risk-chip ${onlyRisk ? "on" : ""}`}
+              onClick={() => setOnlyRisk(!onlyRisk)}
+              title="人名、數字、品牌、笑點最容易錯，錯了也最明顯；已經先套用定案，不看也可以下一步"
+            >
+              只看人名、數字、品牌、笑點（{risky.length}）
+            </button>
+          )}
           {speakers.length > 0 && (
             <label className="speaker-filter">
               <span>說話者</span>
@@ -1270,7 +1290,7 @@ export default function SubtitlePreview({
                 <option value="">全部</option>
                 {speakers.map((sp) => (
                   <option key={sp} value={sp}>
-                    {sp}
+                    {speakerShown(sp)}
                   </option>
                 ))}
               </select>
@@ -1297,7 +1317,49 @@ export default function SubtitlePreview({
                       回來看
                     </span>
                   )}
-                  {c.speaker && <span className="speaker-tag">{c.speaker}</span>}
+                  {c.speaker &&
+                    (speakerChoices ? (
+                      naming === i ? (
+                        <select
+                          className="speaker-pick"
+                          autoFocus
+                          value={c.speakerName ?? ""}
+                          aria-label={`${speakerLabel(c.speaker)}是誰`}
+                          onClick={(e) => e.stopPropagation()}
+                          onBlur={() => setNaming(null)}
+                          onChange={(e) => {
+                            let name = e.target.value;
+                            if (name === "\u0000other") name = window.prompt(`${speakerLabel(c.speaker!)}是誰？`, c.speakerName ?? "")?.trim() ?? c.speakerName ?? "";
+                            setNaming(null);
+                            commit(assignSpeaker(cues, c.speaker!, name));
+                          }}
+                        >
+                          <option value="">{speakerLabel(c.speaker)}（不指定）</option>
+                          {[...new Set([...speakerChoices, ...(c.speakerName ? [c.speakerName] : [])])].map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                          <option value={"\u0000other"}>其他名字…</option>
+                        </select>
+                      ) : (
+                        <button
+                          type="button"
+                          className="speaker-tag"
+                          title={`${speakerLabel(c.speaker)}：按一下指定這是誰，同一個說話者的句子一起套用`}
+                          onClick={(e) => (e.stopPropagation(), setNaming(i))}
+                        >
+                          {c.speakerName ?? speakerLabel(c.speaker)}
+                        </button>
+                      )
+                    ) : (
+                      <span className="speaker-tag">{c.speakerName ?? speakerLabel(c.speaker)}</span>
+                    ))}
+                  {riskFlags(c).map((f) => (
+                    <span key={f} className={`risk-tag ${f}`} title={c.flagNotes?.[f] ?? RISK_LABEL[f]}>
+                      {RISK_LABEL[f]}
+                    </span>
+                  ))}
                   {c.lang && (
                     <button
                       type="button"

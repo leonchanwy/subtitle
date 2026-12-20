@@ -58,6 +58,36 @@ export function opusCost(minutes: number, withAlt: boolean, mixed = false): numb
   return (input * OPUS_IN + output * OPUS_OUT) / 1e6;
 }
 
+/** 新流程估算用：每分鐘大約幾句（中文每秒約 4 個字、每句平均 6 個字） */
+export const LINES_PER_MINUTE = 40;
+/**
+ * 新流程估算用：要送 Opus 判斷的句子比例（只是假設，實際看各家差多少）。
+ * 有對照：兩家寫法不一樣（含小差異）加上人名、數字、品牌、笑點，抓三成五；
+ * 只有一家：只有高風險和分不出語言的句子，抓一成五。
+ */
+export const JUDGE_SHARE = { dual: 0.35, single: 0.15 } as const;
+
+/**
+ * Opus 判斷 asked 句的費用（新流程，見 pipeline/judge.ts）：
+ * 每 40 句一批；每批送系統提示（規則、節目背景、名詞表、腳本摘要，約 2,000 token；整集一樣會被快取，這裡照原價算，偏高），
+ * 每句送「編號、時間、說話者、語言」約 40 token，每家候選約 8 token（平均 6 個字），前後文約 60 token；
+ * 回傳每句約 45 token 的 JSON，每批另外抓 800 token 思考。
+ * candidates：每句平均幾家候選（第三家只聽一部分，算 0.4 家）。
+ */
+export function judgeCostFor(asked: number, candidates = 2, model = "claude-opus-5-5"): number {
+  if (asked <= 0) return 0;
+  const batches = Math.max(1, Math.ceil(asked / 40));
+  const input = batches * 2000 + asked * (40 + 8 * candidates + 60);
+  const output = asked * 45 + batches * 800;
+  return llmCost(model, input, output) ?? 0;
+}
+
+/** 新流程整集的 Opus 判斷估算：句數 × 要判斷的比例（JUDGE_SHARE） */
+export function judgeCost(minutes: number, o: { second: boolean; third?: boolean }): number {
+  const asked = minutes * LINES_PER_MINUTE * (o.second ? JUDGE_SHARE.dual : JUDGE_SHARE.single);
+  return judgeCostFor(asked, 1 + (o.second ? 1 : 0) + (o.third ? 0.4 : 0));
+}
+
 /** 改成只回傳修改之前（整份重寫）的估算，報告比較用 */
 export function opusCostFullRewrite(minutes: number, withAlt: boolean): number {
   const chars = minutes * 60 * 4;
@@ -105,7 +135,18 @@ type CostService = { id: ProviderId; model: string; label: string };
  * 這次的總費用：主稿和對照都是整段（或選的時間範圍）的分鐘數；
  * 第三家只算 share 比例的時間（預設 THIRD_SHARE）；terms 表示有送專有名詞（ElevenLabs 會加價）。
  */
-export function estimate(o: { minutes: number; main: CostService; second?: CostService | null; third?: (CostService & { share?: number }) | null; opus: boolean; mixed?: boolean; terms?: boolean; script?: { model: string; label: string; chars: number } | null }): CostLine {
+export function estimate(o: {
+  minutes: number;
+  main: CostService;
+  second?: CostService | null;
+  third?: (CostService & { share?: number }) | null;
+  opus: boolean;
+  /** 新流程：Opus 只判斷要看的句子（取代 opus 的整份校對估算） */
+  judge?: boolean;
+  mixed?: boolean;
+  terms?: boolean;
+  script?: { model: string; label: string; chars: number } | null;
+}): CostLine {
   const parts: CostLine["parts"] = [];
   const unknown: string[] = [];
   const add = (label: string, usd: number | null) => {
@@ -115,7 +156,8 @@ export function estimate(o: { minutes: number; main: CostService; second?: CostS
   add(o.main.label, sttCost(o.main.id, o.main.model, o.minutes, { terms: o.terms }));
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes, { terms: o.terms }));
   if (o.third) add(o.third.label, sttCost(o.third.id, o.third.model, o.minutes * (o.third.share ?? THIRD_SHARE)));
-  if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
+  if (o.judge) add("Claude Opus", judgeCost(o.minutes, { second: !!o.second, third: !!o.third }));
+  else if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
   if (o.script) add(o.script.label, scriptCost(o.script.model, o.script.chars));
   return { total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), parts, unknown };
 }
