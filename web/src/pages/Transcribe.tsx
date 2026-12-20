@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented } from "../components";
 import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
 import { AudioReadError, decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
+import { MIXED, cleanForLang, labelLangs } from "../lib/lang";
 import { PRICES_CHECKED, PRICE_NOTES, aboutUsd, estimate, formatUsd, opusCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
 import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
@@ -16,7 +17,6 @@ import {
   buildPresetCues,
   loadPresetEdits,
   savePresetEdits,
-  cleanText,
   displayLength,
   finishTimes,
   getPreset,
@@ -142,6 +142,7 @@ export default function Transcribe() {
   const provider = getProvider(providerId);
   const [model, setModel] = useState(provider.models[0].id);
   const [language, setLanguage] = useState("zh");
+  const mixed = language === MIXED;
   const [prompt, setPrompt] = useState("繁體！");
   const [glossary, setGlossaryState] = useState<Glossary>(() => loadGlossary(initialPreset));
   const [showGlossary, setShowGlossary] = useState(false);
@@ -270,7 +271,7 @@ export default function Transcribe() {
     );
     if (!r.words.length && !r.segments.length) throw new TranscribeError(`${p.short} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
     const sample = r.text || r.words.map((w) => w.text).join("");
-    if (toTraditional && isMostlyCjk(sample)) {
+    if (toTraditional && (isMostlyCjk(sample) || language === MIXED)) {
       const wt = await convertLinesToTraditional(r.words.map((w) => w.text));
       const st = await convertLinesToTraditional(r.segments.map((s) => s.text));
       const [tt] = await convertLinesToTraditional([r.text]);
@@ -282,7 +283,9 @@ export default function Transcribe() {
   async function runOpus(r: ChunkResult, alt: ChunkResult | null, opt: SegmentOptions, ctrl: AbortController): Promise<AiOutcome> {
     setStage(alt ? "Claude Opus 比對兩份轉錄、校對字和斷點中…" : "Claude Opus 校對字和斷點中…");
     setProgress(0);
-    const res = await opusReview(buildPresetCues(r, opt), alt, {
+    const base = buildPresetCues(r, opt);
+    const res = await opusReview(mixed ? labelLangs(base).map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) })) : base, alt, {
+      mixed,
       apiKey: keys.anthropic,
       preset,
       maxChars: opt.maxChars,
@@ -304,7 +307,9 @@ export default function Transcribe() {
   }
 
   function buildCues(r: ChunkResult, opt: SegmentOptions, aiOut: AiOutcome | null): ReviewedCue[] {
-    const base: ReviewedCue[] = mode === "opus" && aiOut ? finishTimes(aiOut.cues.map((c) => ({ ...c, text: cleanText(c.text, opt.punct) })), opt) : buildPresetCues(r, opt);
+    let base: ReviewedCue[] = mode === "opus" && aiOut ? finishTimes(aiOut.cues.map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) })), opt) : buildPresetCues(r, opt);
+    // 華馬混講：每句標出講的語言，馬來文的行用半形標點
+    if (mixed) base = labelLangs(base).map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) }));
     if (!rules.replacements.length) return base;
     const texts = applyReplacementsToLines(
       base.map((c) => c.text),
@@ -391,6 +396,7 @@ export default function Transcribe() {
         main: { id: provider.id, model, label: provider.short },
         second: useDual ? { id: secondProvider.id, model: secondProvider.models[0].id, label: secondProvider.short } : null,
         opus: mode === "opus",
+        mixed,
       })
     : null;
 
@@ -588,7 +594,7 @@ export default function Transcribe() {
                       icon: <IconSparkle size={18} />,
                       label: "Claude Opus",
                       tip: "斷句加校對・要 Claude key",
-                      price: minutes == null ? `每小時影片${aboutUsd(opusCost(60, dual))}` : aboutUsd(opusCost(minutes, dual)),
+                      price: minutes == null ? `每小時影片${aboutUsd(opusCost(60, dual, mixed))}` : aboutUsd(opusCost(minutes, dual, mixed)),
                     },
                   ] as const
                 ).map((o) => (
@@ -704,6 +710,11 @@ export default function Transcribe() {
               {edits ? " · 有修改" : ""}
             </span>
           </div>
+          {mixed && (
+            <Alert kind="info">
+              華馬混講：每句前面的「華／馬」是這句講的語言，黃色的是沒把握的，按一下確認或切換。翻譯時，講的那個語言保留原話，只補另一種語言。
+            </Alert>
+          )}
           {reviewNote && <Alert kind={pending ? "warn" : "info"}>{pending ? `${reviewNote}按「只看要確認的」一句一句看。` : reviewNote}</Alert>}
           {aiStale && (
             <Alert kind="info">
@@ -776,12 +787,12 @@ export default function Transcribe() {
             <CopyButton text={srt} label="複製 SRT" />
           </div>
           <div className="next-steps">
-            <p className="next-title">{presetId === "ccy-long" ? "接下來：翻成馬來文，合併成雙語" : "接下來"}</p>
+            <p className="next-title">{mixed ? "接下來：每句補另一種語言，合併成雙語" : presetId === "ccy-long" ? "接下來：翻成馬來文，合併成雙語" : "接下來"}</p>
             <div className="next-links">
-              <a className="btn" href="#/translate" onClick={() => handOff(`${name}.srt`, srt, presetId)}>
-                {presetId === "ccy-long" ? "翻成馬來文雙語 →" : "翻成雙語 →"}
+              <a className="btn" href="#/translate" onClick={() => handOff(`${name}.srt`, srt, presetId, mixed ? cues.map((c) => c.lang ?? "zh") : undefined)}>
+                {mixed ? "補另一種語言，做成雙語 →" : presetId === "ccy-long" ? "翻成馬來文雙語 →" : "翻成雙語 →"}
               </a>
-              <a className="btn" href="#/correct" onClick={() => handOff(`${name}.srt`, srt, presetId)}>
+              <a className="btn" href="#/correct" onClick={() => handOff(`${name}.srt`, srt, presetId, mixed ? cues.map((c) => c.lang ?? "zh") : undefined)}>
                 用詞彙表修錯字 →
               </a>
             </div>

@@ -457,7 +457,13 @@ export function toAlignRaw(result: { words: Word[]; segments: { text: string; st
 
 /** 合併兩句 */
 export function mergeCues(a: Cue, b: Cue): Cue {
-  return { start: a.start, end: Math.max(a.end, b.end), text: joinWords(a.text, b.text) };
+  const m: Cue = { start: a.start, end: Math.max(a.end, b.end), text: joinWords(a.text, b.text) };
+  // 華馬混講：語言一樣就沿用；不一樣就跟比較長的那句，並標成要確認
+  if (a.lang || b.lang) {
+    if (a.lang === b.lang) Object.assign(m, { lang: a.lang, langUnsure: !!(a.langUnsure || b.langUnsure) });
+    else Object.assign(m, { lang: a.text.length >= b.text.length ? (a.lang ?? b.lang) : (b.lang ?? a.lang), langUnsure: true });
+  }
+  return m;
 }
 
 /** 在第 at 個字的位置把一句拆成兩句，時間依字數比例分 */
@@ -469,8 +475,9 @@ export function splitCue(c: Cue, at: number): [Cue, Cue] | null {
   if (!left || !right) return null;
   const t = c.start + (c.end - c.start) * (displayLength(left) / Math.max(1, displayLength(left) + displayLength(right)));
   const mid = Math.round(t * 1000) / 1000;
+  const lang = c.lang ? { lang: c.lang, langUnsure: c.langUnsure } : {};
   return [
-    { start: c.start, end: mid, text: left },
-    { start: mid, end: c.end, text: right },
+    { start: c.start, end: mid, text: left, ...lang },
+    { start: mid, end: c.end, text: right, ...lang },
   ];
 }

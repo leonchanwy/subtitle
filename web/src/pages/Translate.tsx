@@ -15,6 +15,7 @@ import {
   listOpenAIChatModels,
   reasoningOptionsFor,
 } from "../lib/llm";
+import { MIXED_ZH_STYLE, keepSpokenLines } from "../lib/lang";
 import { type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText, takeHandoff } from "../lib/srt";
 import {
   type BatchStatus,
@@ -36,10 +37,12 @@ export default function Translate() {
   // 從影音轉字幕（CCY 長影片）接過來時，預設翻成馬來文、下載 CCY 雙語格式
   const [handoff] = useState(() => takeHandoff());
   const ccy = handoff?.preset === "ccy-long";
-  const [lang1, setLang1] = useState(ccy ? "馬來語" : "廣東話口語");
-  const [lang2, setLang2] = useState("英文");
-  const [prompt1, setPrompt1] = useState(ccy ? CCY_MALAY_STYLE : "口語化帶俚語");
-  const [prompt2, setPrompt2] = useState("都市俚語");
+  // 華馬混講：講的那個語言保留原話，只翻另一種語言
+  const [mixed, setMixed] = useState(!!handoff?.langs);
+  const [lang1, setLang1] = useState(ccy || handoff?.langs ? "馬來語" : "廣東話口語");
+  const [lang2, setLang2] = useState(handoff?.langs ? "繁體中文" : "英文");
+  const [prompt1, setPrompt1] = useState(ccy || handoff?.langs ? CCY_MALAY_STYLE : "口語化帶俚語");
+  const [prompt2, setPrompt2] = useState(handoff?.langs ? MIXED_ZH_STYLE : "都市俚語");
   const [continuous, setContinuous] = useState(true);
   const [temperature, setTemperature] = useState(TEMPERATURE);
   const [effort, setEffort] = useState("none");
@@ -123,7 +126,8 @@ export default function Translate() {
         signal: ctrl.signal,
       });
       const { results, fatalError } = await translator.translateAll(subs);
-      setResult({ subs, trans: results, lang1, lang2, name: baseName(file.name) });
+      const trans = mixed ? keepSpokenLines(subs, results, handoff?.file === file ? handoff?.langs : undefined) : results;
+      setResult({ subs, trans, lang1, lang2, name: baseName(file.name) });
       setFormatIdx(0);
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);
       else setNotice(`完成，共 ${subs.length} 條，花了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒。`);
@@ -135,7 +139,7 @@ export default function Translate() {
     }
   }
 
-  const formats = useMemo(() => (result ? downloadFormats(result.lang1, result.lang2) : []), [result]);
+  const formats = useMemo(() => (result ? downloadFormats(result.lang1, result.lang2, mixed) : []), [result, mixed]);
   const fmt = formats[formatIdx];
   const output = useMemo(() => (result && fmt ? formatSrt(result.subs, result.trans, fmt.type, fmt.l1, fmt.l2, fmt.color) : ""), [result, fmt]);
   const failed = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
@@ -147,7 +151,8 @@ export default function Translate() {
     <div>
       <PageHeader icon="🌐" title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。可以下載原文＋譯文、雙譯文或單一語言。" />
 
-      {ccy && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：翻成馬來文，下載時選「CCY 雙語」就會是上中文、下馬來文的深藍色字幕。</Alert>}
+      {handoff?.langs && <Alert kind="info">已接上剛才的華馬混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文。下載時選「CCY 雙語（華馬混講）」就是上中文、下馬來文。</Alert>}
+      {ccy && !handoff?.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：翻成馬來文，下載時選「CCY 雙語」就會是上中文、下馬來文的深藍色字幕。</Alert>}
       <Section step={1} title="上傳字幕">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
       </Section>
@@ -169,6 +174,27 @@ export default function Translate() {
             </select>
           </Field>
         </div>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={mixed}
+            onChange={(e) => {
+              setMixed(e.target.checked);
+              if (e.target.checked) {
+                setLang1("馬來語");
+                setLang2("繁體中文");
+                setPrompt1(CCY_MALAY_STYLE);
+                setPrompt2(MIXED_ZH_STYLE);
+              }
+            }}
+            disabled={running}
+          />
+          <span>
+            華馬混講
+            <small>每句講的是華文就保留中文、補馬來文；講馬來文就保留馬來文、補中文。{mixed && !handoff?.langs ? "會從字面判斷每句的語言。" : ""}</small>
+          </span>
+        </label>
+        {mixed && (lang1 !== "馬來語" || lang2 !== "繁體中文") && <Alert kind="warn">華馬混講要翻成「馬來語」和「繁體中文」才會保留原話。</Alert>}
         {lang1 === lang2 && <Alert kind="warn">兩個語言一樣，下載格式會分不出來，建議選不同的語言。</Alert>}
         <Field label="AI 服務">
           <Segmented
@@ -204,7 +230,7 @@ export default function Translate() {
           )}
           <PriceLine fn={costFor(model)} stats={stats} model={model} />
         </Field>
-        <Advanced title="翻譯風格與進階設定" summary={`${prompt1}／${prompt2}`}>
+        <Advanced title="翻譯風格" summary={`${prompt1}／${prompt2}`}>
           <div className="row">
             <Field label={`${lang1}的風格`}>
               <input value={prompt1} onChange={(e) => setPrompt1(e.target.value)} disabled={running} />
@@ -281,3 +307,4 @@ export default function Translate() {
     </div>
   );
 }
+

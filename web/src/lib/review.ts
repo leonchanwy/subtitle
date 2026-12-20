@@ -1,7 +1,13 @@
 // Claude Opus 一次做完斷句和校對；有第二家轉錄時當參考，標出改過和不確定的句子。
 import { anthropicClient } from "./llm";
 import type { Cue, Word } from "./transcribe";
-import { type Preset, type PunctMode, cleanText, joinWords, mergeCues, splitCue, wordsFromSegments } from "./presets";
+import { type Preset, type PunctMode, joinWords, mergeCues, splitCue, wordsFromSegments } from "./presets";
+import { cleanForLang, detectLang, mergedLang } from "./lang";
+
+function detectLangFields(text: string) {
+  const d = detectLang(text);
+  return { lang: d.lang, langUnsure: d.unsure };
+}
 
 export const REVIEW_MODEL = "claude-opus-5-5";
 
@@ -82,7 +88,7 @@ export function chunkCues(cues: Cue[], alt: Transcript | null): ReviewChunk[] {
   return out.map(({ first, lines, b }) => ({ first, lines, b }));
 }
 
-export function opusSystemPrompt(p: Preset, maxChars: number, hasAlt: boolean, extra = "", terms: string[] = []): string {
+export function opusSystemPrompt(p: Preset, maxChars: number, hasAlt: boolean, extra = "", terms: string[] = [], mixed = false): string {
   const style = p.aiRules.map((r) => r.replace(/最多 \d+ 個字|不超過 \d+ 個(中文)?字/, (m) => m.replace(/\d+/, String(maxChars))));
   const lines = [
     "你是影片字幕的校對員。輸入是語音辨識後、已經依說話停頓斷好的字幕，每行是「編號|字幕」" + (hasAlt ? "，最後的 b 是另一家語音辨識服務在同一段時間聽到的內容（只當參考，沒有斷行）" : "") + "。",
@@ -99,6 +105,15 @@ export function opusSystemPrompt(p: Preset, maxChars: number, hasAlt: boolean, e
     "3. reason 用繁體中文，十五個字以內。",
     "4. 不確定要不要改的斷點，就保持原樣。",
   ];
+  if (mixed) {
+    lines.push(
+      "這支影片是華文和馬來文混講。每行的格式改成「編號|語言|字幕」，語言是程式依字面猜的（華＝華文，馬＝馬來文，後面有 ? 代表沒把握）。",
+      "1. 每一行只能照實際講的語言校對：講馬來文的行就寫馬來文（照講的拼，口語縮寫照實），不要翻成中文；講華文的行寫繁體中文。不要把一行改成另一種語言。",
+      "2. lang：如果猜的語言不對，或者後面有 ?，回傳 op 為 lang、text 填 zh 或 ms，有把握填 fixed，聽不出來填 unsure。猜對而且沒有 ? 的行不用回傳。",
+      "3. 一行裡同時講了兩種語言而且很長時，可以用 split 在換語言的地方切開；華文句子裡夾幾個馬來文詞（例如地名、食物）照常算華文。",
+      "4. 馬來文的行不套用上面的中文字幕風格：用半形問號，不加中文標點。",
+    );
+  }
   if (terms.length) {
     lines.push(`專有名詞表（人名、品牌、地名等，字幕裡聽起來像這些詞時，改成這裡的寫法；不確定是不是同一個詞時填 unsure）：${terms.join("、")}`);
   }
@@ -115,7 +130,7 @@ const SCHEMA = {
         type: "object",
         properties: {
           id: { type: "integer" },
-          op: { type: "string", enum: ["edit", "join", "split"] },
+          op: { type: "string", enum: ["edit", "join", "split", "lang"] },
           text: { type: "string" },
           status: { type: "string", enum: ["fixed", "unsure"] },
           reason: { type: "string" },
@@ -129,7 +144,7 @@ const SCHEMA = {
   additionalProperties: false,
 } as const;
 
-export type Change = { id: number; op: "edit" | "join" | "split"; text: string; status: "fixed" | "unsure"; reason: string };
+export type Change = { id: number; op: "edit" | "join" | "split" | "lang"; text: string; status: "fixed" | "unsure"; reason: string };
 
 export function parseChanges(raw: string): Change[] {
   try {
@@ -140,7 +155,7 @@ export function parseChanges(raw: string): Change[] {
         !!x &&
         typeof x === "object" &&
         Number.isInteger((x as Change).id) &&
-        ["edit", "join", "split"].includes((x as Change).op) &&
+        ["edit", "join", "split", "lang"].includes((x as Change).op) &&
         typeof (x as Change).text === "string" &&
         ((x as Change).status === "fixed" || (x as Change).status === "unsure"),
     );
@@ -169,13 +184,21 @@ function splitPoint(text: string, head: string): number | null {
 /** 把 Claude 回傳的修改套用到依停頓斷好的字幕上。編號從 1 開始。 */
 export function applyChanges(cues: Cue[], changes: Change[], punct: PunctMode): ReviewedCue[] {
   const out: (ReviewedCue | null)[] = cues.map((c) => ({ ...c }));
-  // 先改字
+  // 華馬混講：先改語言，後面改字時才知道要用哪種標點
+  for (const ch of changes) {
+    if (ch.op !== "lang") continue;
+    const c = out[ch.id - 1];
+    const lang = ch.text.trim().toLowerCase();
+    if (!c || (lang !== "zh" && lang !== "ms")) continue;
+    out[ch.id - 1] = { ...c, lang, langUnsure: ch.status === "unsure", text: cleanForLang(c.text, punct, lang) };
+  }
+  // 再改字
   for (const ch of changes) {
     if (ch.op !== "edit") continue;
     const i = ch.id - 1;
     const c = out[i];
     if (!c) continue;
-    const suggestion = cleanText(ch.text, punct);
+    const suggestion = cleanForLang(ch.text, punct, c.lang);
     const original = c.text;
     if (!suggestion || suggestion === original) continue;
     // 只差空格或問號這類風格調整，直接套用，不打擾使用者
@@ -187,7 +210,7 @@ export function applyChanges(cues: Cue[], changes: Change[], punct: PunctMode): 
     out[i] = { ...c, text: ch.status === "fixed" ? suggestion : original, review };
   }
   // 再調整斷點：從後面往前做，前面的編號才不會跑掉
-  const structural = changes.filter((ch) => ch.op !== "edit" && ch.status === "fixed").sort((a, b) => b.id - a.id);
+  const structural = changes.filter((ch) => (ch.op === "join" || ch.op === "split") && ch.status === "fixed").sort((a, b) => b.id - a.id);
   const result: ReviewedCue[][] = out.map((c) => (c ? [c] : []));
   for (const ch of structural) {
     const i = ch.id - 1;
@@ -198,13 +221,15 @@ export function applyChanges(cues: Cue[], changes: Change[], punct: PunctMode): 
       if (at === null) continue;
       const r = splitCue(c, at);
       if (!r) continue;
-      result[i] = [{ ...c, ...r[0] }, { start: r[1].start, end: r[1].end, text: r[1].text }, ...result[i].slice(1)];
+      // 切開後各自重新判斷語言（常常就是在換語言的地方切）
+      const relabel = (x: { text: string }) => (c.lang ? detectLangFields(x.text) : {});
+      result[i] = [{ ...c, ...r[0], ...relabel(r[0]) }, { start: r[1].start, end: r[1].end, text: r[1].text, ...relabel(r[1]) }, ...result[i].slice(1)];
     } else {
       if (i + 1 >= result.length || !result[i + 1].length) continue;
       const a = result[i][result[i].length - 1];
       const b = result[i + 1][0];
       const m = mergeCues(a, b);
-      result[i] = [...result[i].slice(0, -1), { ...m, review: a.review ?? b.review }, ...result[i + 1].slice(1)];
+      result[i] = [...result[i].slice(0, -1), { ...m, ...mergedLang(a, b, m.text), review: a.review ?? b.review }, ...result[i + 1].slice(1)];
       result[i + 1] = [];
     }
   }
@@ -222,11 +247,11 @@ export type OpusResult = { cues: ReviewedCue[]; edits: number; breaks: number };
 export async function opusReview(
   base: Cue[],
   alt: Transcript | null,
-  opts: { apiKey: string; preset: Preset; maxChars: number; punct: PunctMode; terms?: string[]; extraPrompt?: string; signal?: AbortSignal; onProgress?: (done: number, total: number) => void; concurrency?: number },
+  opts: { apiKey: string; preset: Preset; maxChars: number; punct: PunctMode; terms?: string[]; extraPrompt?: string; signal?: AbortSignal; onProgress?: (done: number, total: number) => void; concurrency?: number; mixed?: boolean },
 ): Promise<OpusResult> {
   const client = anthropicClient(opts.apiKey);
   const chunks = chunkCues(base, alt);
-  const system = opusSystemPrompt(opts.preset, opts.maxChars, !!alt, opts.extraPrompt, opts.terms ?? []);
+  const system = opusSystemPrompt(opts.preset, opts.maxChars, !!alt, opts.extraPrompt, opts.terms ?? [], !!opts.mixed);
   const all: Change[] = [];
   let done = 0;
   let next = 0;
@@ -234,7 +259,11 @@ export async function opusReview(
   async function worker() {
     while (next < chunks.length) {
       const c = chunks[next++];
-      const body = c.lines.map((t, k) => `${c.first + k + 1}|${t}`).join("\n") + (alt ? `\n\nb：${c.b}` : "");
+      const tag = (k: number) => {
+        const cue = base[c.first + k];
+        return opts.mixed && cue.lang ? `${cue.lang === "ms" ? "馬" : "華"}${cue.langUnsure ? "?" : ""}|` : "";
+      };
+      const body = c.lines.map((t, k) => `${c.first + k + 1}|${tag(k)}${t}`).join("\n") + (alt ? `\n\nb：${c.b}` : "");
       const res = await client.beta.messages.create(
         {
           model: REVIEW_MODEL,
@@ -261,5 +290,5 @@ export async function opusReview(
     const alts = altTextForCues(cues, alt);
     cues.forEach((c, i) => c.review && (c.review.alt = alts[i]));
   }
-  return { cues, edits: all.filter((c) => c.op === "edit").length, breaks: all.filter((c) => c.op !== "edit").length };
+  return { cues, edits: all.filter((c) => c.op === "edit").length, breaks: all.filter((c) => c.op === "join" || c.op === "split").length };
 }

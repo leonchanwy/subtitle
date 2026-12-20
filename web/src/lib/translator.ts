@@ -327,7 +327,15 @@ export type DownloadFormat = { label: string; type: "bilingual" | "dual_lang" | 
 export const CCY_COLOR = "#32347CFF";
 export const CCY_MALAY_STYLE = "馬來西亞口語馬來文，自然好懂；每句開頭大寫，問句保留問號，不加句號；人名和 LRT、OK 這類英文照原文";
 
-export function downloadFormats(lang1: string, lang2: string): DownloadFormat[] {
+export function downloadFormats(lang1: string, lang2: string, mixed = false): DownloadFormat[] {
+  if (mixed && [lang1, lang2].includes("馬來語") && [lang1, lang2].includes("繁體中文")) {
+    return [
+      { label: "CCY 雙語（華馬混講）：上中文、下馬來文（深藍字）", type: "dual_lang", l1: "繁體中文", l2: "馬來語", color: CCY_COLOR },
+      { label: "上中文、下馬來文", type: "dual_lang", l1: "繁體中文", l2: "馬來語" },
+      { label: "只有中文", type: "single", l1: "繁體中文" },
+      { label: "只有馬來文", type: "single", l1: "馬來語" },
+    ];
+  }
   const ccy: DownloadFormat[] = [lang1, lang2].includes("馬來語") ? [{ label: "CCY 雙語：原文 + 馬來語（深藍字）", type: "bilingual", l1: "馬來語", color: CCY_COLOR }] : [];
   return [
     ...ccy,
@@ -340,6 +348,6 @@ export function downloadFormats(lang1: string, lang2: string): DownloadFormat[] 
 }
 
 export function downloadFileName(f: DownloadFormat): string {
-  if (f.color) return `subtitle_CCY_${f.l1}.srt`;
+  if (f.color) return f.l2 ? "subtitle_CCY_中馬.srt" : `subtitle_CCY_${f.l1}.srt`;
   return `subtitle_${f.l1}_${f.l2 ?? ""}.srt`.replace("__", "_");
 }

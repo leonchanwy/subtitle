@@ -95,7 +95,7 @@ function loadCutOpt(): CutOpt {
   return { window: 3, maxMove: 0.5 };
 }
 
-export const needsCheck = (c: ReviewedCue) => !!c.review && !c.review.resolved && c.review.status === "unsure";
+export const needsCheck = (c: ReviewedCue) => (!!c.review && !c.review.resolved && c.review.status === "unsure") || !!c.langUnsure;
 
 export default function SubtitlePreview({
   file,
@@ -438,6 +438,14 @@ export default function SubtitlePreview({
       run("redo");
       return;
     }
+  }
+  /** 華馬混講：切換這句是華文還是馬來文，切過就算確認了 */
+  function toggleLang(i: number) {
+    const c = cues[i];
+    if (!c.lang) return;
+    const next = cues.slice();
+    next[i] = { ...c, lang: c.langUnsure ? c.lang : c.lang === "zh" ? "ms" : "zh", langUnsure: false };
+    commit(next);
   }
   function merge(i: number) {
     if (i < 0 || i >= cues.length - 1) return;
@@ -841,11 +849,23 @@ export default function SubtitlePreview({
                 key={`${i}-${c.start}`}
                 data-i={i}
                 role="listitem"
-                className={`cue-row ${i === active ? "playing" : ""} ${i === selected ? "selected" : ""} ${r && !r.resolved ? `flag-${r.status}` : ""}`}
+                className={`cue-row ${i === active ? "playing" : ""} ${i === selected ? "selected" : ""} ${r && !r.resolved ? `flag-${r.status}` : c.langUnsure ? "flag-unsure" : ""}`}
                 onClick={() => seek(i)}
               >
                 <div className="cue-meta">
                   <span className="time">{fmt(c.start)}</span>
+                  {c.lang && (
+                    <button
+                      type="button"
+                      className={`lang-chip ${c.lang} ${c.langUnsure ? "unsure" : ""}`}
+                      title={c.langUnsure ? `猜是${c.lang === "zh" ? "華文" : "馬來文"}，按一下確認；確認後再按就切換` : `這句講的是${c.lang === "zh" ? "華文" : "馬來文"}，按一下切換`}
+                      aria-label={`這句講的語言：${c.lang === "zh" ? "華文" : "馬來文"}${c.langUnsure ? "（要確認）" : ""}`}
+                      onClick={(e) => (e.stopPropagation(), toggleLang(i))}
+                    >
+                      {c.lang === "zh" ? "華" : "馬"}
+                      {c.langUnsure ? "?" : ""}
+                    </button>
+                  )}
                   <span className={`len ${long ? "over" : ""}`} title={long ? `超過 ${maxChars} 字` : undefined}>
                     {len} 字 · {(c.end - c.start).toFixed(1)}s
                   </span>
