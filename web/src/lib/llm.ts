@@ -10,6 +10,10 @@ let overrides: ClientOverrides = {};
 export function setClientOverridesForTests(o: ClientOverrides) {
   overrides = o;
 }
+/** 自己組請求的模組（例如針對性重聽）也用同一組測試設定 */
+export function getClientOverrides(): Readonly<ClientOverrides> {
+  return overrides;
+}
 
 export function openaiClient(apiKey: string) {
   return new OpenAI({
