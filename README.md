@@ -1,20 +1,20 @@
 # AT字幕神器 · AI 字幕工具
 
-在瀏覽器裡執行的 AI 字幕工具箱：雙語字幕翻譯、時間軸同步、雙語字幕大小、錯字修正。
+在瀏覽器裡執行的 AI 字幕工具箱：影音轉字幕、雙語字幕翻譯、時間軸同步、雙語字幕大小、錯字修正。
 
 - **網站：** https://subtitle.leonc.jp
-- **API key 只留在你的瀏覽器**，直接送到 OpenAI／Anthropic，不經過任何我們的伺服器。網站本身只是靜態檔案，放在 Cloudflare 免費方案。
+- **API key 只留在你的瀏覽器**，直接送到你選的 AI 服務，不經過任何我們的伺服器。網站本身只是靜態檔案，放在 Cloudflare 免費方案。
 
 ## 功能
 
 | 工具 | 說明 | 狀態 |
 |------|------|------|
+| 🎙️ 影音轉字幕 | 影片或音檔在瀏覽器裡轉成 16kHz 音訊、自動切段，送到你選的服務：Groq（Whisper large-v3）、ElevenLabs Scribe v3、Google Gemini Transcribe 1、xAI Grok Voice Transcribe 2.0、Microsoft MAI-Transcribe-2.5，或 OpenAI whisper-1（2027/2/26 停用） | ✅ |
 | 🌐 雙語字幕翻譯 | 用 OpenAI 或 Claude 把 SRT 同時翻成兩種語言；連續上下文或並行、自動重試、5 種下載格式 | ✅ |
 | ⏱️ 時間軸同步 | 把字幕起訖時間對齊到 Premiere／Final Cut XML 的剪接點 | ✅ |
 | 📏 雙語字幕大小 | 上下兩行不同字級，轉成 TTML（XML） | ✅ |
 | 📝 錯字修正 | 依自訂詞彙表修正地名、人名與錯字 | ✅ |
 | 🎯 ExactSub 精準字幕 | ElevenLabs Scribe 時間戳 + GPT 斷句 | 搬遷中，先用 [Streamlit 備用版](https://subtitlex.streamlit.app) |
-| 🚀 轉字幕 | 影音檔轉字幕 | 搬遷中，先用 [Streamlit 備用版](https://subtitlex.streamlit.app) |
 
 翻譯、時間軸同步、字幕大小、錯字修正的輸出，都用自動測試和原本 Python 版逐字比對過（`web/src/test/`）。
 
@@ -51,7 +51,7 @@ npx wrangler login
 npm run deploy
 ```
 
-設定在 `web/wrangler.jsonc`，安全標頭（只允許連到 OpenAI、Anthropic、ElevenLabs）在 `web/public/_headers`。
+設定在 `web/wrangler.jsonc`，安全標頭（只允許連到用得到的 AI 服務）在 `web/public/_headers`。
 
 ## 舊網址
 

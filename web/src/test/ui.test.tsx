@@ -56,7 +56,8 @@ describe("每一頁都能打開", () => {
     ["#/resize", "雙語字幕大小"],
     ["#/correct", "錯字修正"],
     ["#/exactsub", "subtitlex.streamlit.app"],
-    ["#/whisper", "AI 字幕生成 (Whisper)"],
+    ["#/transcribe", "影音轉字幕"],
+    ["#/whisper", "Gemini Transcribe 1"],
   ])("%s", async (hash, text) => {
     await go(hash);
     await wait(() => container.textContent!.includes(text));

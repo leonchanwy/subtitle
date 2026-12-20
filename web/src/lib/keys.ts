@@ -2,12 +2,13 @@
 // 勾選「記住」才存到這台電腦（localStorage）。不會送到任何我們的伺服器。
 import { useSyncExternalStore } from "react";
 
-export type Provider = "openai" | "anthropic" | "elevenlabs";
+export type Provider = "openai" | "anthropic" | "elevenlabs" | "groq" | "google" | "xai" | "azure" | "azureEndpoint";
 export type Keys = Record<Provider, string>;
 
 const PREFIX = "atsub.key.";
 const REMEMBER = "atsub.rememberKeys";
-const PROVIDERS: Provider[] = ["openai", "anthropic", "elevenlabs"];
+const PROVIDERS: Provider[] = ["openai", "anthropic", "elevenlabs", "groq", "google", "xai", "azure", "azureEndpoint"];
+const emptyKeys = (): Keys => Object.fromEntries(PROVIDERS.map((p) => [p, ""])) as Keys;
 
 const listeners = new Set<() => void>();
 let snapshot: { keys: Keys; remember: boolean } = load();
@@ -63,7 +64,7 @@ export function setRemember(remember: boolean) {
 }
 
 export function clearKeys() {
-  snapshot = { remember: false, keys: { openai: "", anthropic: "", elevenlabs: "" } };
+  snapshot = { remember: false, keys: emptyKeys() };
   persist();
   emit();
 }

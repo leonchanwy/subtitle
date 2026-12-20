@@ -385,3 +385,39 @@ textarea {
     display: none;
   }
 }
+
+.more-keys {
+  margin-bottom: 12px;
+}
+.more-keys summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+.provider-list {
+  display: grid;
+  gap: 8px;
+}
+.provider {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.provider.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft, transparent);
+}
+.provider input {
+  margin-top: 4px;
+  width: auto;
+}
+.provider small {
+  display: block;
+  color: var(--muted);
+  margin-top: 2px;
+}

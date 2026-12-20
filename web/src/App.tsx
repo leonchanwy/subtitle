@@ -8,16 +8,17 @@ import Fallback from "./pages/Fallback";
 // 會用到 OpenAI / Claude SDK 的頁面等需要時才載入，首頁比較快
 const Translate = lazy(() => import("./pages/Translate"));
 const Correct = lazy(() => import("./pages/Correct"));
+const Transcribe = lazy(() => import("./pages/Transcribe"));
 
 export type Route = { path: string; icon: string; label: string; desc: string; ready: boolean };
 
 export const ROUTES: Route[] = [
+  { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "Groq、ElevenLabs、Gemini、Grok、Microsoft 任選一家，產生 SRT", ready: true },
   { path: "translate", icon: "🌐", label: "雙語字幕翻譯", desc: "用 OpenAI 或 Claude 把 SRT 翻成兩種語言", ready: true },
   { path: "sync", icon: "⏱️", label: "時間軸同步", desc: "把字幕時間對齊到剪接 XML 的剪接點", ready: true },
   { path: "resize", icon: "📏", label: "雙語字幕大小", desc: "上下兩行不同字級，轉成 TTML/XML", ready: true },
   { path: "correct", icon: "📝", label: "錯字修正", desc: "依自訂詞彙表修正地名、人名與錯字", ready: true },
   { path: "exactsub", icon: "🎯", label: "ExactSub 精準字幕", desc: "ElevenLabs 時間戳 + GPT 斷句（搬遷中）", ready: false },
-  { path: "whisper", icon: "🚀", label: "Whisper 轉字幕", desc: "影音檔轉字幕（搬遷中）", ready: false },
 ];
 
 function currentPath() {
@@ -52,8 +53,11 @@ export default function App() {
     case "correct":
       page = <Correct />;
       break;
-    case "exactsub":
+    case "transcribe":
     case "whisper":
+      page = <Transcribe />;
+      break;
+    case "exactsub":
       page = <Fallback route={route!} />;
       break;
     default:
