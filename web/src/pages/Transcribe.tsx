@@ -39,7 +39,33 @@ import {
   isMostlyCjk,
   transcribeChunks,
 } from "../lib/transcribe";
+import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
 import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
+
+const RECOMMENDED_ORDER: ProviderId[] = ["elevenlabs", "gemini", "groq", "xai", "azure", "openai"];
+/** 各家服務用中性的字母方塊代表（不使用各家商標） */
+const MARKS: Record<ProviderId, string> = { elevenlabs: "EL", gemini: "Ge", groq: "Gq", xai: "xA", azure: "Ms", openai: "OA" };
+
+const STEPS = [
+  { n: 1, label: "上傳", icon: <IconUpload size={18} /> },
+  { n: 2, label: "風格", icon: <IconStyle size={18} /> },
+  { n: 3, label: "轉錄", icon: <IconMic size={18} /> },
+  { n: 4, label: "預覽", icon: <IconEye size={18} /> },
+  { n: 5, label: "下載", icon: <IconDownload size={18} /> },
+];
+
+function Stepper({ current }: { current: number }) {
+  return (
+    <ol className="stepper" aria-label="步驟">
+      {STEPS.map((s) => (
+        <li key={s.n} className={s.n < current ? "done" : s.n === current ? "active" : ""} aria-current={s.n === current ? "step" : undefined}>
+          <span className="stepper-icon">{s.n < current ? <IconCheck size={16} /> : s.icon}</span>
+          <span className="stepper-label">{s.label}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 const PROVIDER_KEY = "atsub.transcribeProvider";
 const PRESET_KEY = "atsub.preset";
@@ -71,7 +97,7 @@ export default function Transcribe() {
   const [presetId, setPresetId] = useState<PresetId>(initialPreset);
   const preset = getPreset(presetId);
   const kind: VideoKind = preset.kind;
-  const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v), "groq"));
+  const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v), "elevenlabs"));
   const provider = getProvider(providerId);
   const [model, setModel] = useState(provider.models[0].id);
   const [language, setLanguage] = useState("zh");
@@ -82,6 +108,7 @@ export default function Transcribe() {
   const [aiModel, setAiModel] = useState("gpt-4.1");
   const [effort, setEffort] = useState<string>("none");
   const [extraPrompt, setExtraPrompt] = useState("保留語氣詞。");
+  const [showMore, setShowMore] = useState(false);
 
   const [stage, setStage] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -258,6 +285,7 @@ export default function Transcribe() {
   const overCount = cues.filter((c) => displayLength(c.text) > segOpt.maxChars).length;
   const aiStale = mode === "ai" && !!ai && (ai.maxChars !== segOpt.maxChars || ai.presetId !== presetId);
 
+  const stepNow = result ? 4 : !file ? 1 : running ? 3 : 2;
   const advancedSummary = [
     provider.models.find((m) => m.id === model)?.id,
     toTraditional ? "轉繁體" : null,
@@ -269,68 +297,83 @@ export default function Transcribe() {
 
   return (
     <div>
-      <PageHeader icon="🎙️" title="影音轉字幕" desc="上傳影片，選長片或短片的斷句風格，轉好後直接在影片上預覽、調整斷點再下載。" />
+      <PageHeader icon="🎙️" title="影音轉字幕" desc="上傳影片，選風格，轉好後直接在影片上看效果。" />
 
-      <Section step={1} title="上傳影片或音檔">
-        <FileDrop accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac" label="選擇影片或音檔" hint="上傳影片可以在最後一步直接預覽字幕效果；長檔案會自動切段" file={file} onFile={setFile} />
+      <Stepper current={stepNow} />
+
+      <Section step={1} title="上傳影片" className="step-card">
+        <FileDrop accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac" label="選擇影片或音檔" hint="拖進來或點一下；影片可以在最後一步預覽字幕" file={file} onFile={setFile} />
       </Section>
 
-      <Section step={2} title="影片類型和斷句風格">
-        <Field label="這是長影片還是短影片？">
-          <Segmented
-            label="影片類型"
-            value={kind}
-            onChange={pickKind}
-            disabled={running}
-            options={[
-              { value: "long", label: "長影片（橫式）" },
-              { value: "short", label: "短影片（直式）" },
-            ]}
-          />
-        </Field>
-        <div className="preset-list" role="radiogroup" aria-label="斷句風格">
-          {presetsFor(kind).map((p) => (
-            <button key={p.id} type="button" role="radio" aria-checked={p.id === presetId} className={`preset ${p.id === presetId ? "selected" : ""}`} onClick={() => pickPreset(p.id)} disabled={running}>
-              <span className="preset-top">
-                {p.label}
-                {p.id === "ccy-long" && <span className="pill accent">CCY</span>}
-              </span>
-              <small>{p.desc}</small>
-              <span className="preset-rules">
-                {p.rules.slice(0, 3).map((r) => (
-                  <span key={r} className="chip">
-                    {r}
-                  </span>
-                ))}
-              </span>
+      <Section step={2} title="選風格" className="step-card">
+        <div className="kind-cards" role="radiogroup" aria-label="影片類型">
+          {(
+            [
+              { k: "long", icon: <IconLandscape size={30} />, title: "長影片", sub: "橫式・訪談、節目" },
+              { k: "short", icon: <IconPortrait size={30} />, title: "短影片", sub: "直式・Reels、Shorts" },
+            ] as const
+          ).map((o) => (
+            <button key={o.k} type="button" role="radio" aria-checked={kind === o.k} className={`kind-card ${kind === o.k ? "selected" : ""}`} onClick={() => pickKind(o.k)} disabled={running}>
+              <span className="kind-icon">{o.icon}</span>
+              <strong>{o.title}</strong>
+              <small>{o.sub}</small>
+              {kind === o.k && (
+                <span className="kind-check">
+                  <IconCheck size={14} />
+                </span>
+              )}
             </button>
           ))}
         </div>
-      </Section>
-
-      <Section step={3} title="轉錄和斷句">
-        <div className="provider-list" role="radiogroup" aria-label="轉錄服務">
-          {PROVIDERS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              role="radio"
-              aria-checked={p.id === providerId}
-              className={`provider ${p.id === providerId ? "selected" : ""}`}
-              onClick={() => pickProvider(p.id)}
+        {presetsFor(kind).length > 1 && (
+          <div className="preset-pick">
+            <Segmented
+              label="斷句風格"
+              value={presetId}
+              onChange={pickPreset}
               disabled={running}
-            >
-              <span className="provider-top">
-                {p.short}
-                {keys[p.keyId] ? <span className="pill ok">已填 key</span> : p.tag ? <span className={`pill ${p.id === "openai" ? "warn" : "accent"}`}>{p.tag}</span> : null}
-              </span>
-              <small>{p.blurb}</small>
-            </button>
-          ))}
+              options={presetsFor(kind).map((p) => ({ value: p.id, label: p.id === "ccy-long" ? "CCY 風格" : "一般" }))}
+            />
+            <span className="preset-sub">{preset.desc}</span>
+          </div>
+        )}
+      </Section>
+
+      <Section step={3} title="轉錄" className="step-card">
+        <div className="provider-list" role="radiogroup" aria-label="轉錄服務">
+          {PROVIDERS.filter((p) => p.recommended || showMore || p.id === providerId)
+            .sort((a, b) => Number(!!b.recommended) - Number(!!a.recommended) || RECOMMENDED_ORDER.indexOf(a.id) - RECOMMENDED_ORDER.indexOf(b.id))
+            .map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                role="radio"
+                aria-checked={p.id === providerId}
+                className={`provider ${p.id === providerId ? "selected" : ""}`}
+                onClick={() => pickProvider(p.id)}
+                disabled={running}
+              >
+                <span className="provider-mark" aria-hidden>
+                  {MARKS[p.id]}
+                </span>
+                <span className="provider-body">
+                  <span className="provider-top">
+                    {p.short}
+                    {p.recommended && <span className="pill accent">推薦</span>}
+                  </span>
+                  <small title={p.blurb}>{p.tag ?? p.blurb}</small>
+                </span>
+                {keys[p.keyId] && <span className="key-dot" title="已填 key" />}
+              </button>
+            ))}
         </div>
-        <p className="provider-note">{provider.note}</p>
-        <div className="row">
-          <Field label="影片裡說的語言">
+        {!showMore && (
+          <button type="button" className="link-btn" onClick={() => setShowMore(true)}>
+            更多服務（Grok、Microsoft、OpenAI）
+          </button>
+        )}
+        <div className="row compact-row">
+          <Field label="語言">
             <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={running}>
               {LANGUAGES.map((l) => (
                 <option key={l.code} value={l.code}>
@@ -339,25 +382,30 @@ export default function Transcribe() {
               ))}
             </select>
           </Field>
-          <Field label="怎麼斷句">
-            <Segmented
-              label="斷句方式"
-              value={mode}
-              onChange={setMode}
-              disabled={running}
-              options={[
-                { value: "rule", label: "依停頓斷句" },
-                { value: "ai", label: "AI 語意斷句 Beta" },
-              ]}
-            />
+          <Field label="斷句">
+            <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
+              {(
+                [
+                  { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "免費、即時" },
+                  { m: "ai", icon: <IconSparkle size={18} />, label: "AI 語意", tip: "較準・要 OpenAI" },
+                ] as const
+              ).map((o) => (
+                <button key={o.m} type="button" role="radio" aria-checked={mode === o.m} className={`mode-card ${mode === o.m ? "selected" : ""}`} onClick={() => setMode(o.m)} disabled={running}>
+                  {o.icon}
+                  <span>
+                    <span className="mode-label">
+                      {o.label}
+                      {o.m === "ai" && <span className="pill beta">Beta</span>}
+                    </span>
+                    <small>{o.tip}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
           </Field>
         </div>
-        <p className="hint">
-          {mode === "rule"
-            ? "免費、即時：照說話的停頓、語氣詞和字數斷句。轉好後改字數會馬上重新斷句。"
-            : "原本的 ExactSub：再請 OpenAI 依意思斷句，再對回每個字的時間。比較準，但要 OpenAI key，也會多花一點費用。"}
-        </p>
         <Advanced summary={advancedSummary}>
+          <p className="provider-note">{provider.note}</p>
           <div className="row">
             <Field label="轉錄模型">
               <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
@@ -386,6 +434,7 @@ export default function Transcribe() {
           </label>
           {mode === "ai" && (
             <>
+              <p className="hint">AI 語意斷句就是原本的 ExactSub：OpenAI 依意思斷句，再對回每個字的時間。</p>
               <div className="row">
                 <Field label="斷句模型（OpenAI）">
                   <select

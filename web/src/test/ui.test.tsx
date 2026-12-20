@@ -61,9 +61,9 @@ describe("每一頁都能打開", () => {
     ["#/sync", "時間軸同步"],
     ["#/resize", "雙語字幕大小"],
     ["#/correct", "錯字修正"],
-    ["#/exactsub", "AI 語意斷句 Beta"],
+    ["#/exactsub", "AI 語意"],
     ["#/transcribe", "影音轉字幕"],
-    ["#/whisper", "Gemini Transcribe 1"],
+    ["#/whisper", "有免費額度"],
   ])("%s", async (hash, text) => {
     await go(hash);
     await wait(() => container.textContent!.includes(text));
