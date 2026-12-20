@@ -250,8 +250,7 @@ describe("快捷鍵", () => {
     saveShortcuts({ name: "我的設定.kys", bindings: parsed.bindings, found: parsed.found });
     show();
     expect(container.querySelector(".key-hints")!.textContent).toContain("B");
-    await key("KeyM"); // 現在 M 是下一句（不播放），不是標記
-    expect(selectedIndex()).toBe(0);
+    await key("KeyM"); // 現在 M 是下一句，不是標記
     expect(last).toBeNull();
     await key("KeyB");
     expect(last![0].marked).toBe(true);

@@ -139,8 +139,9 @@ const COMMANDS: Record<string, Action> = {
   "cmd.transport.step.back.five": "stepBack5",
   "cmd.transport.step.forward": "stepForward",
   "cmd.transport.step.forward.five": "stepForward5",
-  "cmd.tlnav.prev.edit": "prevCue",
-  "cmd.tlnav.next.edit": "nextCue",
+  // 上一個／下一個剪輯點（Premiere 預設 ↑↓，很多人改成 A／S）：這裡是跳到上一句、下一句並從句首播放
+  "cmd.tlnav.prev.edit": "prevCuePlay",
+  "cmd.tlnav.next.edit": "nextCuePlay",
   "cmd.timeline.goto.prev.caption.trackitem": "prevCue",
   "cmd.timeline.goto.next.caption.trackitem": "nextCue",
   "cmd.sequence.razorateditline": "split",
@@ -160,13 +161,19 @@ const COMMANDS: Record<string, Action> = {
   "cmd.transport.playintoout": "playCue",
   "cmd.edit.undo": "undo",
   "cmd.edit.redo": "redo",
-  // Premiere 的「加標記」（預設 M）：這裡是標記之後回來看。指令名稱不同版本可能不一樣，常見的幾個都認
+  // Premiere 的「加標記」（預設 M）：這裡是標記之後回來看。實際的 .kys 裡叫 cmd.set.marker；其他寫法也一起認
+  "cmd.set.marker": "toggleMark",
   "cmd.marker.add": "toggleMark",
   "cmd.marker.addmarker": "toggleMark",
   "cmd.marker.set": "toggleMark",
   "cmd.marker.setmarker": "toggleMark",
-  "cmd.marker.gotomarker.previous": "prevFlag",
-  "cmd.marker.gotomarker.next": "nextFlag",
+  // 多機位「選第 N 台攝影機」：選各家的第 N 個版本，和剪多機位一樣的手感
+  "cmd.multicam.choose.camera.1": "pick1",
+  "cmd.multicam.choose.camera.2": "pick2",
+  "cmd.multicam.choose.camera.3": "pick3",
+  // 跳到上一個／下一個標記：這裡的標記就是 M 標的句子（AI 的「要確認」用另外的鍵）
+  "cmd.marker.gotomarker.previous": "prevMark",
+  "cmd.marker.gotomarker.next": "nextMark",
 };
 
 // 只讀這幾個面板的設定，順序代表同一個鍵衝突時誰優先
@@ -322,10 +329,25 @@ export function loadShortcuts(): StoredShortcuts | null {
     const v = JSON.parse(localStorage.getItem(STORE_KEY) ?? "null") as StoredShortcuts | null;
     if (v && v.bindings && typeof v.name === "string") {
       // 舊的存檔沒有後來新增的動作：補上預設鍵，但不能和存檔裡已經用掉的鍵衝突
-      const used = new Set(Object.values(v.bindings).flatMap((bs) => (bs ?? []).map(bindingKey)));
       const bindings = { ...v.bindings } as Bindings;
+      const found = [...(v.found ?? [])];
+      // 舊版把 Premiere 的上一個／下一個剪輯點讀成「上一句」（不播放）；現在讀成「上一句並播放」，把檔案裡的鍵搬過去
+      const moves: [Action, Action][] = [
+        ["prevCue", "prevCuePlay"],
+        ["nextCue", "nextCuePlay"],
+      ];
+      for (const [from, to] of moves) {
+        if (bindings[to]?.length || !found.includes(from) || !bindings[from]) continue;
+        const defaults = new Set(DEFAULT_BINDINGS[from].map(bindingKey));
+        const fromFile = bindings[from].filter((b) => !defaults.has(bindingKey(b)));
+        if (!fromFile.length) continue;
+        bindings[to] = fromFile;
+        bindings[from] = DEFAULT_BINDINGS[from];
+        found.push(to);
+      }
+      const used = new Set(Object.values(bindings).flatMap((bs) => (bs ?? []).map(bindingKey)));
       for (const a of Object.keys(DEFAULT_BINDINGS) as Action[]) if (!bindings[a]) bindings[a] = DEFAULT_BINDINGS[a].filter((b) => !used.has(bindingKey(b)));
-      return { ...v, bindings };
+      return { ...v, bindings, found };
     }
   } catch {
     /* ignore */
