@@ -79,7 +79,9 @@ export const PRESETS: Preset[] = [
       "停頓用一個半形空格，例如「對 而且很熱」；問句一律用全形？，陳述句不加標點。",
       "中文和英文、數字之間加一個空格，例如「搭 LRT 可以嗎？」；金額寫 RM8，RM 和數字之間不加空格，範圍寫「RM5 到 RM8」。",
       "用繁體字，寫「什麼」「那麼」「禮券」，不寫「什麽」「那麽」「禮劵」。",
-      "只有「嗯、哦、對」的句子，沒有反應作用時併到前後句；有反應作用的（例如「蛤？」）保留。",
+      "只有「嗯、哦、對」的句子，沒有笑點或反應作用就刪掉（delete）；有反應作用的（例如「蛤？」）保留。",
+      "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
+      "中文的行裡夾的英文或馬來文一般詞語，寫成中文意思（例如 weekend 寫「週末」、parking 寫「停車場」）；人名、品牌、節目名、LRT、OK 和 RM 金額照原文。",
     ],
     aiExample: {
       input: "對而且好熱我們馬來人就不介意曬黑又怎樣你最喜歡哪一站我們一起搭LRT過去好不好",
@@ -346,13 +348,42 @@ function boundaryScore(toks: Tok[], i: number): number {
   return s;
 }
 
+/** 兩個拉丁字母單字之間停頓不到這麼久，算同一個英文或馬來文片語，不在中間斷 */
+const LATIN_PHRASE_GAP = 1;
+
+/**
+ * 每個斷點不該斷的程度（扣分）：兩個英文或馬來文單字之間（例如 "where should we" ／ "go for dinner"）、
+ * 或專有名詞（人名、站名、節目名）的中間。0 是可以斷。
+ */
+export function lockedBoundaries(toks: { text: string; start: number; end: number }[], protect: string[] = []): number[] {
+  const lock = toks.map(() => 0);
+  lock.push(0);
+  for (let i = 1; i < toks.length; i++) {
+    const gap = toks[i].start - toks[i - 1].end;
+    if (LATIN_END.test(toks[i - 1].text) && LATIN_START.test(toks[i].text) && gap < LATIN_PHRASE_GAP) lock[i] = 8;
+  }
+  const norm = (t: string) => t.replace(/\s+/g, "").toLowerCase();
+  const offs: number[] = [];
+  let joined = "";
+  for (const t of toks) {
+    offs.push(joined.length);
+    joined += norm(t.text);
+  }
+  for (const term of new Set(protect.map(norm).filter((t) => t.length >= 2))) {
+    for (let at = joined.indexOf(term); at !== -1; at = joined.indexOf(term, at + 1)) {
+      for (let i = 1; i < toks.length; i++) if (offs[i] > at && offs[i] < at + term.length) lock[i] = Math.max(lock[i], 10);
+    }
+  }
+  return lock;
+}
+
 /** 找一個兩邊都至少 3 個字、而且有停頓或標點的斷點；沒有就回傳 -1 */
-function softBreak(toks: Tok[], a: number, pre: number[]): number {
+function softBreak(toks: Tok[], a: number, pre: number[], lock: number[]): number {
   const n = toks.length;
   let best = -1;
   let bestScore = 2.5;
   for (let i = a + 1; i < n; i++) {
-    if (pre[i] - pre[a] < 3 || pre[n] - pre[i] < 3) continue;
+    if (pre[i] - pre[a] < 3 || pre[n] - pre[i] < 3 || lock[i] > 0) continue;
     const score = boundaryScore(toks, i) - (STARTERS.some((w) => (toks[i].text + (toks[i + 1]?.text ?? "")).startsWith(w)) ? 2 : 0);
     if (score > bestScore) {
       bestScore = score;
@@ -366,7 +397,7 @@ function softBreak(toks: Tok[], a: number, pre: number[]): number {
  * 在一個段落裡從左到右切句：每次在「不超過上限」的範圍內，找分數最高的斷點。
  * 分數看停頓、標點、虛詞、連接詞，也看長度是否接近理想字數、剩下的會不會太短。
  */
-function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][]) {
+function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number[] = lockedBoundaries(toks)) {
   const n = toks.length;
   const pre = [0];
   for (const t of toks) pre.push(pre[pre.length - 1] + displayLength(t.text));
@@ -376,7 +407,7 @@ function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][]) {
     const dur = toks[n - 1].end - toks[a].start;
     if (total <= o.maxChars && dur <= o.maxDuration) {
       // 放得下，但偏長、中間又有明顯的停頓或逗號，就照停頓再切一次（CCY 字幕大多 4–11 字）
-      const soft = total >= o.idealChars * 1.7 ? softBreak(toks, a, pre) : -1;
+      const soft = total >= o.idealChars * 1.7 ? softBreak(toks, a, pre, lock) : -1;
       if (soft === -1) {
         out.push(toks.slice(a));
         return;
@@ -392,7 +423,7 @@ function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][]) {
       const leftDur = toks[i - 1].end - toks[a].start;
       if ((left > o.maxChars || leftDur > o.maxDuration) && best !== -1) break;
       const right = pre[n] - pre[i];
-      let score = boundaryScore(toks, i);
+      let score = boundaryScore(toks, i) - lock[i];
       if (left < 2) score -= 6;
       if (right < 2) score -= 6;
       else if (right < o.idealChars * 0.5) score -= 3;
@@ -408,25 +439,35 @@ function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][]) {
   }
 }
 
-/** 把逐字時間切成字幕句：先在長停頓和句號切成段落，再在段落裡找最好的斷點 */
-export function segmentWords(words: Word[], o: SegmentOptions): Cue[] {
+/**
+ * 把逐字時間切成字幕句：先在長停頓和句號切成段落，再在段落裡找最好的斷點。
+ * protect：不要從中間切開的詞（專有名詞表、這集人名）。
+ */
+export function segmentWords(words: Word[], o: SegmentOptions, protect: string[] = []): Cue[] {
   const toks: Tok[] = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start) })).filter((w) => w.text);
-  const phrases: Tok[][] = [];
+  const lock = lockedBoundaries(toks, protect);
+  const phrases: { toks: Tok[]; lock: number[] }[] = [];
   let cur: Tok[] = [];
-  for (const t of toks) {
+  let curLock: number[] = [0];
+  toks.forEach((t, k) => {
     if (cur.length) {
       const prev = cur[cur.length - 1];
-      if (t.start - prev.end >= o.hardGap || SENTENCE_END.test(prev.text)) {
-        phrases.push(cur);
+      const gap = t.start - prev.end;
+      // 英文片語、專有名詞中間的小停頓不算段落；停很久（一秒以上）還是要斷
+      const hard = gap >= o.hardGap && (lock[k] === 0 || gap >= LATIN_PHRASE_GAP);
+      if (hard || SENTENCE_END.test(prev.text)) {
+        phrases.push({ toks: cur, lock: [...curLock, 0] });
         cur = [];
+        curLock = [0];
       }
     }
+    if (cur.length) curLock.push(lock[k]);
     cur.push(t);
-  }
-  if (cur.length) phrases.push(cur);
+  });
+  if (cur.length) phrases.push({ toks: cur, lock: [...curLock, 0] });
 
   const spans: Tok[][] = [];
-  for (const p of phrases) splitSpan(p, o, spans);
+  for (const p of phrases) splitSpan(p.toks, o, spans, p.lock);
   const cues: Cue[] = spans
     .map((s) => ({ start: s[0].start, end: s[s.length - 1].end, text: cleanText(o.punct === "ccy" ? spokenText(s) : tokText(s), o.punct) }))
     .filter((c) => c.text);
@@ -493,9 +534,9 @@ export function wordsFromSegments(segs: { text: string; start: number; end: numb
   return out;
 }
 
-export function buildPresetCues(result: { words: Word[]; segments: { text: string; start: number; end: number }[] }, o: SegmentOptions): Cue[] {
+export function buildPresetCues(result: { words: Word[]; segments: { text: string; start: number; end: number }[] }, o: SegmentOptions, protect: string[] = []): Cue[] {
   const words = result.words.length ? result.words : wordsFromSegments(result.segments);
-  return segmentWords(words, o);
+  return segmentWords(words, o, protect);
 }
 
 export function parseSrtTime(t: string): number {

@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, useLeaveWarning } from "../components";
 import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
 import { AudioReadError, decodeToMono16k, encodeWav, splitToChunks } from "../lib/audio";
-import { MIXED, cleanForLang, labelLangs } from "../lib/lang";
+import { FOREIGN_MODES, type ForeignMode, MIXED, cleanForLang, labelLangs, zhOnlyText } from "../lib/lang";
 import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName } from "../lib/work";
 import { PRICES_CHECKED, PRICE_NOTES, aboutUsd, estimate, formatUsd, opusCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional } from "../lib/exactsub";
-import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
+import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episodeNames, glossaryEntries, glossaryRules, loadGlossary, saveGlossary } from "../lib/glossary";
 import { GlossaryIO } from "../GlossaryIO";
 import { useKeys } from "../lib/keys";
 import { friendlyError } from "../lib/llm";
@@ -30,7 +30,7 @@ import {
 } from "../lib/presets";
 import { runChecks } from "../lib/checks";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
-import { type ReviewedCue, opusReview } from "../lib/review";
+import { type RelistenItem, type ReviewedCue, fixShortCues, opusReview } from "../lib/review";
 import { baseName, downloadText, handOff } from "../lib/srt";
 import {
   type ChunkResult,
@@ -42,12 +42,17 @@ import {
   cuesToSrt,
   getProvider,
   isMostlyCjk,
+  promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
 import SubtitlePreview, { type PreviewLook, loadLook, needsCheck, saveLook } from "./SubtitlePreview";
 
 const PROVIDER_KEY = "atsub.transcribeProvider";
 const PRESET_KEY = "atsub.preset";
+/** 節目名：每個風格各記一個 */
+const showKey = (id: string) => `atsub.showName.${id}`;
+/** CCY 長影片常混講華文、馬來文和英文，預設用混講（ElevenLabs 會加馬來文當第二語言，Gemini 兩種語言都列） */
+const defaultLanguage = (id: PresetId) => (id === "ccy-long" ? MIXED : "zh");
 const RECOMMENDED_ORDER: ProviderId[] = ["elevenlabs", "gemini", "groq", "xai", "azure", "openai"];
 /** 第二家的優先順序：和主服務不同引擎、費用低的排前面 */
 const SECOND_ORDER: Record<ProviderId, ProviderId[]> = {
@@ -142,7 +147,8 @@ function CostLine({ cost, providers }: { cost: ReturnType<typeof estimate> | nul
 }
 
 type SegMode = "rule" | "opus";
-type AiOutcome = { cues: ReviewedCue[]; maxChars: number; presetId: PresetId; fixed: number; unsure: number };
+/** relisten：Claude 校對後還沒把握的句子，之後的「針對性重聽」（relisten.ts）從這裡接 */
+type AiOutcome = { cues: ReviewedCue[]; maxChars: number; presetId: PresetId; fixed: number; unsure: number; relisten: RelistenItem[] };
 
 /** 網址裡的步驟：#/transcribe/4 */
 function stepFromHash(): number {
@@ -172,12 +178,15 @@ export default function Transcribe() {
   const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v), "elevenlabs"));
   const provider = getProvider(providerId);
   const [model, setModel] = useState(provider.models[0].id);
-  const [language, setLanguage] = useState("zh");
-  const mixed = language === MIXED;
+  const [language, setLanguage] = useState<string>(() => defaultLanguage(initialPreset));
+  // CCY 長影片：不管語言選什麼，都標出每句講的語言（講馬來文、英文的句子在翻譯步驟補中文意思）
+  const mixed = language === MIXED || presetId === "ccy-long";
   const [prompt, setPrompt] = useState("繁體！");
   const [glossary, setGlossaryState] = useState<Glossary>(() => loadGlossary(initialPreset));
   const [showGlossary, setShowGlossary] = useState(false);
   const [names, setNames] = useState("");
+  const [topic, setTopic] = useState("");
+  const [show, setShowState] = useState<string>(() => stored<string>(showKey(initialPreset), () => true, ""));
   const [toTraditional, setToTraditional] = useState(true);
   // 預設交給 Claude Opus 斷句校對，並請第二家轉錄給 Claude 比對；沒有 key 時會自動退回（見下面的 effectiveMode）
   const [mode, setMode] = useState<SegMode>("opus");
@@ -243,6 +252,14 @@ export default function Transcribe() {
   const ready = !!file && hasKeyFor(provider);
   const running = stage !== null;
   const rules = useMemo(() => glossaryRules(glossary, episodeNames(names)), [glossary, names]);
+  // 送給轉錄服務的名單：這集人名排最前面，名單有上限時先截掉後面的
+  const sttTerms = useMemo(() => [...new Set([...episodeNames(names), ...rules.terms])], [names, rules]);
+  const brandNames = useMemo(() => glossaryEntries(glossary).filter((e) => e.group === "brands").map((e) => e.zh), [glossary]);
+  const [foreignMode, setForeignMode] = useState<ForeignMode>("mark");
+  function setShow(v: string) {
+    setShowState(v);
+    store(showKey(presetId), v);
+  }
   const reachable = result ? 5 : file ? 3 : 1;
   reachableRef.current = Math.max(reachableRef.current, reachable);
 
@@ -302,6 +319,8 @@ export default function Transcribe() {
     setPresetId(id);
     store(PRESET_KEY, id);
     setGlossaryState(loadGlossary(id));
+    setLanguage(defaultLanguage(id));
+    setShowState(stored<string>(showKey(id), () => true, ""));
     setSegOpt(optionsFromPreset(p, result?.text ?? ""));
     if (p.kind !== kind) setLookState(loadLook(p.kind));
   }
@@ -333,14 +352,15 @@ export default function Transcribe() {
   }
 
   async function transcribeWith(p: ProviderDef, mdl: string, samples: Float32Array, signal: AbortSignal, onProgress: (f: number) => void): Promise<ChunkResult> {
-    const terms = rules.terms;
+    const terms = sttTerms;
     let r = await transcribeChunks(
       p,
       {
         apiKey: keys[p.keyId],
         model: mdl,
         language,
-        prompt: p.supportsPrompt ? prompt : undefined,
+        // 沒有專有名詞欄位的 Whisper 類服務：名單接在提示詞後面
+        prompt: p.supportsPrompt ? (p.supportsTerms ? prompt : promptWithTerms(prompt, terms)) : undefined,
         terms: p.supportsTerms && terms.length ? terms : undefined,
         temperature: p.supportsPrompt ? 0 : undefined,
         endpoint,
@@ -362,7 +382,7 @@ export default function Transcribe() {
   async function runOpus(r: ChunkResult, alt: ChunkResult | null, opt: SegmentOptions, ctrl: AbortController): Promise<AiOutcome> {
     setStage(alt ? "Claude Opus 比對兩份轉錄、校對字和斷點中…" : "Claude Opus 校對字和斷點中…");
     setProgress(0);
-    const base = buildPresetCues(r, opt);
+    const base = buildPresetCues(r, opt, rules.terms);
     const res = await opusReview(mixed ? labelLangs(base).map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) })) : base, alt, {
       mixed,
       apiKey: keys.anthropic,
@@ -370,6 +390,7 @@ export default function Transcribe() {
       maxChars: opt.maxChars,
       punct: opt.punct,
       terms: rules.terms,
+      context: { show, topic, names: episodeNames(names) },
       extraPrompt,
       signal: ctrl.signal,
       onProgress: (d, t) => setProgress(t ? d / t : 1),
@@ -380,13 +401,17 @@ export default function Transcribe() {
       presetId,
       fixed: res.cues.filter((c) => c.review?.status === "fixed").length,
       unsure: res.cues.filter((c) => c.review?.status === "unsure").length,
+      // 針對性重聽的接點：之後把這份清單交給 relisten.ts，用 Gemini 重聽這些片段
+      relisten: res.relisten,
     };
     setAi(out);
     return out;
   }
 
   function buildCues(r: ChunkResult, opt: SegmentOptions, aiOut: AiOutcome | null): ReviewedCue[] {
-    let base: ReviewedCue[] = mode === "opus" && aiOut ? finishTimes(aiOut.cues.map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) })), opt) : buildPresetCues(r, opt);
+    let base: ReviewedCue[] = mode === "opus" && aiOut ? finishTimes(aiOut.cues.map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) })), opt) : buildPresetCues(r, opt, rules.terms);
+    // 兩種模式都一樣：太短的句子先借前後的時間，借不到又非常短就併到前後句
+    base = fixShortCues(base, opt);
     // 華馬混講：每句標出講的語言，馬來文的行用半形標點
     if (mixed) base = labelLangs(base).map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) }));
     if (rules.replacements.length) {
@@ -494,8 +519,11 @@ export default function Transcribe() {
 
   // 還有沒下載的字幕：關閉或離開頁面前提醒（字幕也有自動存，提醒只是保險）
   useLeaveWarning(!!result && cues.length > 0 && !downloaded);
+  // 只有中文的字幕：講馬來文、英文的句子還沒有中文意思，照選的方式標出來（交給翻譯的那份不受影響）
+  const foreignCount = cues.filter((c) => c.lang === "ms" || c.lang === "en").length;
+  const zhCues = useMemo(() => (foreignCount ? cues.map((c) => ({ ...c, text: zhOnlyText(c, foreignMode) })) : cues), [cues, foreignMode, foreignCount]);
   function downloadSrt() {
-    downloadText(srt, `${name}.srt`);
+    downloadText(cuesToSrt(zhCues), `${name}.srt`);
     setDownloaded(true);
     markDownloaded();
   }
@@ -790,6 +818,19 @@ export default function Transcribe() {
               <input value={names} onChange={(e) => setNames(e.target.value)} disabled={running} placeholder="來賓、受訪者的名字，用逗號分開（可以不填）" aria-label="這一集的人名" />
             </div>
             <div className="option-row">
+              <span className="option-label">節目</span>
+              <input value={show} onChange={(e) => setShow(e.target.value)} disabled={running} list="show-names" placeholder="節目名（可以不填），例如專有名詞表裡的節目" aria-label="節目名" />
+              <datalist id="show-names">
+                {brandNames.map((b) => (
+                  <option key={b} value={b} />
+                ))}
+              </datalist>
+            </div>
+            <div className="option-row">
+              <span className="option-label">在講什麼</span>
+              <input value={topic} onChange={(e) => setTopic(e.target.value)} disabled={running} placeholder="一句話說這支影片的內容（可以不填），例如：各族怎麼約會、守不守時" aria-label="這支影片在講什麼" />
+            </div>
+            <div className="option-row">
               <span className="option-label">斷句校對</span>
               <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
                 {(
@@ -885,6 +926,9 @@ export default function Transcribe() {
             </p>
           ))}
           <CostLine cost={cost} providers={[provider.id, ...(useDual ? [secondProvider.id] : [])]} />
+          {!names.trim() && !running && (
+            <Alert kind="warn">這集人名還沒填。來賓的名字最常被聽錯，填了之後轉錄服務和 Claude 都會照著寫；不填也可以開始。</Alert>
+          )}
           {running && <Progress value={progress} label={stage ?? ""} />}
           {error && <Alert kind="error">{error}</Alert>}
           <div className="wizard-nav">
@@ -921,7 +965,7 @@ export default function Transcribe() {
           </div>
           {mixed && (
             <Alert kind="info">
-              華馬混講：每句前面的「華／馬」是這句講的語言，黃色的是沒把握的，按一下確認或切換。翻譯時，講的那個語言保留原話，只補另一種語言。
+              混講：每句前面的「華／馬／英」是這句講的語言，黃色的是沒把握的，按一下確認或切換。翻譯時，講華文或馬來文的句子保留原話、只補另一種語言；講英文的句子中文和馬來文都用翻譯。
             </Alert>
           )}
           {reviewNote && <Alert kind={pending ? "warn" : "info"}>{pending ? `${reviewNote}可以按「只看要確認的」一句一句看，覺得不對就改回原文；不看也可以直接下一步。` : reviewNote}</Alert>}
@@ -991,11 +1035,24 @@ export default function Transcribe() {
             <button className="btn primary big" onClick={downloadSrt}>
               下載 SRT
             </button>
-            <button className="btn" onClick={() => downloadText(cues.map((c) => c.text).join("\n"), `${name}.txt`)}>
+            <button className="btn" onClick={() => downloadText(zhCues.map((c) => c.text).join("\n"), `${name}.txt`)}>
               下載純文字
             </button>
             <CopyButton text={srt} label="複製 SRT" />
           </div>
+          {foreignCount > 0 && (
+            <div className="option-row">
+              <span className="option-label">外語句子</span>
+              <select value={foreignMode} onChange={(e) => setForeignMode(e.target.value as ForeignMode)} aria-label="講馬來文或英文的句子">
+                {FOREIGN_MODES.map((m) => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <small className="hint">有 {foreignCount} 句講馬來文或英文，還沒有中文意思；翻成雙語時會補上。</small>
+            </div>
+          )}
           <CheckPanel
             issues={issues}
             times={checkTimes}
@@ -1006,10 +1063,10 @@ export default function Transcribe() {
             }}
           />
           <div className="next-steps">
-            <p className="next-title">{mixed ? "接下來：每句補另一種語言，合併成雙語" : presetId === "ccy-long" ? "接下來：翻成馬來文，合併成雙語" : "接下來"}</p>
+            <p className="next-title">{mixed ? "接下來：每句補另一種語言，合併成雙語" : "接下來"}</p>
             <div className="next-links">
               <a className="btn" href="#/translate" onClick={() => handOff(`${name}.srt`, srt, presetId, mixed ? cues.map((c) => c.lang ?? "zh") : undefined)}>
-                {mixed ? "補另一種語言，做成雙語 →" : presetId === "ccy-long" ? "翻成馬來文雙語 →" : "翻成雙語 →"}
+                {mixed ? "補另一種語言，做成雙語 →" : "翻成雙語 →"}
               </a>
               <a className="btn" href="#/correct" onClick={() => handOff(`${name}.srt`, srt, presetId, mixed ? cues.map((c) => c.lang ?? "zh") : undefined)}>
                 用詞彙表修錯字 →

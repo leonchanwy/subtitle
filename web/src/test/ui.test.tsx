@@ -566,3 +566,70 @@ describe("CCY 長影片字幕標準", () => {
     expect(Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "下載 SRT")!.disabled).toBe(false);
   }, 20000);
 });
+
+describe("轉錄品質：人名、影片資訊、混講", () => {
+  it("沒填這集人名時提醒一次但不擋；填了人名、節目和內容會送給轉錄服務和 Claude", async () => {
+    const text = "今天我们和大雅娜去吃饭";
+    const words = elevenWords(text);
+    const realFetch = globalThis.fetch;
+    let form: FormData | null = null;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      form = init?.body as FormData;
+      return new Response(JSON.stringify({ text, words }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    let system = "";
+    setClientOverridesForTests({
+      baseURL: "https://fake.test",
+      fetch: async (_input, init) => {
+        system = JSON.parse(String(init?.body ?? "{}")).system ?? "";
+        return new Response(
+          JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ changes: [] }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    try {
+      setKey("anthropic", "sk-ant-test");
+      setKey("elevenlabs", "el-test");
+      localStorage.removeItem("atsub.preset");
+      await go("#/transcribe");
+      await wait(() => !!container.querySelector("input[type=file]"));
+      const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
+      await act(async () => {
+        Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await wait(() => container.textContent!.includes("這是什麼影片？"));
+      await clickText("下一步");
+      await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+      await pickProvider("ElevenLabs");
+      // CCY 長影片預設用混講
+      expect(container.querySelector<HTMLSelectElement>('select[aria-label="語言"]')!.value).toBe("zh+ms");
+      expect(container.textContent).toContain("這集人名還沒填");
+      // 不擋：開始按鈕還是可以按
+      expect(button("開始轉字幕")!.disabled).toBe(false);
+      const type = async (label: string, value: string) => {
+        const el = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+          setter.call(el, value);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+      };
+      await type("這一集的人名", "Amira, Kenji");
+      await type("節目名", "示範節目");
+      await type("這支影片在講什麼", "大家聊約會遲到");
+      expect(container.textContent).not.toContain("這集人名還沒填");
+      await clickText("開始轉字幕");
+      await wait(() => container.textContent!.includes("在影片上校對"), 15000);
+      // 人名排在專有名詞最前面
+      expect(form!.getAll("keyterms").slice(0, 2)).toEqual(["Amira", "Kenji"]);
+      expect(system).toContain("節目：示範節目");
+      expect(system).toContain("這支影片在講：大家聊約會遲到");
+      expect(system).toContain("這集出現的人：Amira、Kenji");
+      expect(system).toContain("編號|語言|字幕");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }, 20000);
+});

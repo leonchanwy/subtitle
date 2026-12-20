@@ -1,7 +1,8 @@
 // 交片前檢查：照長影片字幕標準把可以自動檢查的項目列出來；要人來做的列成提醒，不假裝檢查過。
 import { type Preset, displayLength, variantPairs } from "./presets";
+import { introPairs } from "./similar";
 
-export type CheckCue = { start: number; end: number; text: string; lang?: "zh" | "ms"; /** 雙語時下面那行馬來文 */ ms?: string };
+export type CheckCue = { start: number; end: number; text: string; lang?: "zh" | "ms" | "en"; /** 雙語時下面那行馬來文 */ ms?: string };
 
 export type Issue = { i: number; kind: IssueKind; msg: string };
 export type IssueKind =
@@ -21,7 +22,8 @@ export type IssueKind =
   | "msQ"
   | "msPunct"
   | "msCase"
-  | "msWord";
+  | "msWord"
+  | "intro";
 
 export const KIND_LABEL: Record<IssueKind, string> = {
   zhLong: "中文太長",
@@ -41,12 +43,15 @@ export const KIND_LABEL: Record<IssueKind, string> = {
   msPunct: "馬來文標點",
   msCase: "句首大寫",
   msWord: "馬來文用詞",
+  intro: "片頭預告和正片不一樣",
 };
 
 /** 要人來做的項目：列成提醒 */
 export const MANUAL_CHECKS = ["兩行意思相同，數字、地點和時間一致", "片頭預告和正片的字幕一樣", "馬來文由母語同事看過", "匯入影片後從頭看一遍，時間對得上聲音"];
 
 const isMsText = (c: CheckCue) => c.lang === "ms";
+// 講英文的句子（還沒翻譯）不套中文規則，也不套馬來文規則
+const isEnText = (c: CheckCue) => c.lang === "en";
 
 /**
  * toTraditional：把文字轉成繁體的函式（OpenCC），轉完不一樣就代表有簡體字；沒給就不檢查這項。
@@ -60,7 +65,7 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
   const m = p.malay;
   cues.forEach((c, i) => {
     const dur = c.end - c.start;
-    const zhLine = isMsText(c) ? null : c.text;
+    const zhLine = isMsText(c) || isEnText(c) ? null : c.text;
     const msLine = isMsText(c) ? c.text : c.ms;
     if (dur < p.minDuration - 0.001) add(i, "short", `只停 ${dur.toFixed(2)} 秒，最短要 ${p.minDuration} 秒`);
     if (i > 0 && c.start < cues[i - 1].end - 0.001) add(i, "overlap", `和上一句重疊 ${(cues[i - 1].end - c.start).toFixed(2)} 秒`);
@@ -104,6 +109,13 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       }
     }
   });
+  // 片頭預告重播正片的句子：很像但不完全一樣，就列出來（長影片字幕標準要求兩處一樣）
+  if (p.malay) {
+    const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+    for (const pr of introPairs(cues)) {
+      if (pr.diff > 0 || cues[pr.intro].text.trim() !== cues[pr.main].text.trim()) add(pr.intro, "intro", `正片 ${mmss(cues[pr.main].start)} 那句寫成「${cues[pr.main].text}」，兩處要一樣`);
+    }
+  }
   return out;
 }
 

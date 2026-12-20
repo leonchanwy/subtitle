@@ -1,12 +1,41 @@
-// 華馬混講：每句字幕標出實際講的是華文還是馬來文。
+// 華馬混講：每句字幕標出實際講的是華文、馬來文還是英文。
 import { type PunctMode, cleanText } from "./presets";
 import type { Subtitle, Translation } from "./srt";
 
-export type SpokenLang = "zh" | "ms";
+export type SpokenLang = "zh" | "ms" | "en";
+export const SPOKEN_LANGS: SpokenLang[] = ["zh", "ms", "en"];
 export const MIXED = "zh+ms";
 /** 混講時把馬來文翻成中文的風格 */
 export const MIXED_ZH_STYLE = "自然的繁體中文口語，照馬來西亞華人的說法，不要逐字翻";
-export const LANG_LABEL: Record<SpokenLang, string> = { zh: "華", ms: "馬" };
+export const LANG_LABEL: Record<SpokenLang, string> = { zh: "華", ms: "馬", en: "英" };
+export const LANG_NAME: Record<SpokenLang, string> = { zh: "華文", ms: "馬來文", en: "英文" };
+/** 校對畫面按語言標記時的順序：華 → 馬 → 英 → 華 */
+export const nextLang = (l: SpokenLang): SpokenLang => SPOKEN_LANGS[(SPOKEN_LANGS.indexOf(l) + 1) % SPOKEN_LANGS.length];
+export const isSpokenLang = (v: unknown): v is SpokenLang => v === "zh" || v === "ms" || v === "en";
+
+// 分辨英文和馬來文用的常見小字（兩邊都會講的 OK、la 之類不算）
+const EN_WORDS = new Set(
+  "i i'm im you your we they he she it it's is are was were am be the a an and or but so of to for with in on at that this what do does did don't dont can can't cant will would just like know think really very my me oh god yeah yes no not have has had there here all one get go going want right okay sorry because about how why when where maybe same then after next time also everything anything something nothing favorite".split(" "),
+);
+const MS_WORDS = new Set(
+  "saya aku awak kau kamu kita kami dia mereka tak tidak nak mahu mau ada ini itu yang dan ke di dari dengan apa mana boleh sudah dah lah pun juga macam tadi pergi makan orang janji atau untuk sebab kalau jadi bila lagi betul cakap sini sana nanti sangat banyak sikit lepas tu ni ya ke bukan belum masih kena buat tengok jom suka balik dulu esok semalam pukul".split(" "),
+);
+
+/** 一句拉丁字母寫的話比較像英文還是馬來文；分不出來就當馬來文、標不確定 */
+export function latinLang(text: string): { lang: "ms" | "en"; unsure: boolean; hits: number } {
+  const words = (text.toLowerCase().match(/[a-z][a-z'’-]*/g) ?? []).map((w) => w.replace(/’/g, "'"));
+  let en = 0;
+  let ms = 0;
+  for (const w of words) {
+    if (EN_WORDS.has(w)) en++;
+    if (MS_WORDS.has(w)) ms++;
+  }
+  const hits = en + ms;
+  // 只差一個字、兩邊都有，就是沒把握
+  if (en > ms) return { lang: "en", unsure: en - ms < 2 && ms > 0, hits };
+  if (ms > en) return { lang: "ms", unsure: ms - en < 2 && en > 0, hits };
+  return { lang: "ms", unsure: true, hits };
+}
 
 const CJK = /[\u3400-\u9fff\uf900-\ufaff]/u;
 const LATIN_WORD = /[A-Za-z][A-Za-z'-]*/g;
@@ -24,8 +53,13 @@ export function detectLang(text: string): { lang: SpokenLang; unsure: boolean } 
   if (!total) return { lang: "zh", unsure: true };
   const ratio = cjk / total;
   if (ratio >= 0.55) return { lang: "zh", unsure: cjk < 2 };
-  if (ratio <= 0.2) return { lang: "ms", unsure: latinWords < 2 && cjk === 0 && text.trim().length < 6 };
-  return { lang: ratio >= 0.45 ? "zh" : "ms", unsure: true };
+  const latin = latinLang(text);
+  if (ratio <= 0.2) {
+    const short = latinWords < 2 && cjk === 0 && text.trim().length < 6;
+    // 一個常見小字都沒有（例如地名、人名、"car park"）分不出英文還是馬來文：先當馬來文，標不確定讓 Claude 或人確認
+    return { lang: latin.lang, unsure: short || latin.unsure };
+  }
+  return { lang: ratio >= 0.45 ? "zh" : latin.lang, unsure: true };
 }
 
 type WithLang = { text: string; lang?: SpokenLang; langUnsure?: boolean };
@@ -46,9 +80,9 @@ export function mergedLang(a: WithLang, b: WithLang, text: string): Pick<WithLan
   return { lang: detectLang(text).lang, langUnsure: true };
 }
 
-/** 馬來文的行用半形標點，不要套中文字幕的全形問號規則。 */
+/** 馬來文、英文的行用半形標點，不要套中文字幕的全形問號規則。 */
 export function cleanForLang(text: string, punct: PunctMode, lang?: SpokenLang): string {
-  if (lang !== "ms" || punct === "keep") return cleanText(text, punct);
+  if (!lang || lang === "zh" || punct === "keep") return cleanText(text, punct);
   let t = text.replace(/\s+/g, " ").trim();
   t = t.replace(/^[—–-]+\s*/, "");
   if (punct === "basic") return t.replace(/[,.;]+$/, "").trim();
@@ -61,23 +95,46 @@ export function cleanForLang(text: string, punct: PunctMode, lang?: SpokenLang):
     .trim();
 }
 
-/** 混講的雙語結果：講的那個語言放原話，另一個語言放翻譯。 */
+/** 混講的雙語結果：講華文或馬來文的放原話，另一個語言放翻譯；講英文的兩行都放翻譯。 */
 export function mixedPair(original: string, lang: SpokenLang, translated: { zh?: string; ms?: string }): { zh: string; ms: string } {
-  return lang === "zh" ? { zh: original, ms: translated.ms ?? "" } : { zh: translated.zh ?? "", ms: original };
+  if (lang === "zh") return { zh: original, ms: translated.ms ?? "" };
+  if (lang === "ms") return { zh: translated.zh ?? "", ms: original };
+  return { zh: translated.zh ?? "", ms: translated.ms ?? "" };
 }
 
-/** 華馬混講：講的那個語言放原話（不用翻譯結果），另一個語言用翻譯。langs 沒給就從字面判斷。 */
-export function keepSpokenLines(subs: Subtitle[], trans: Translation[], langs?: ("zh" | "ms")[]): Translation[] {
+/**
+ * 華馬混講：講的那個語言放原話（不用翻譯結果），另一個語言用翻譯；講英文的句子兩行都用翻譯。
+ * langs 沒給就從字面判斷。
+ */
+export function keepSpokenLines(subs: Subtitle[], trans: Translation[], langs?: SpokenLang[]): Translation[] {
   return subs.map((s, i) => {
     const t = trans[i] ?? ({ original: s.text } as Translation);
     const lang = langs?.[i] ?? detectLang(s.text).lang;
     const failed = (v?: string) => !v || v.startsWith("[翻譯失敗]") || v === "[System Error]";
     const out: Translation = { ...t };
     if (lang === "zh") out["繁體中文"] = s.text;
-    else out["馬來語"] = s.text;
-    // 另一個語言如果翻譯失敗，留著失敗標記讓人看到
-    if (lang === "zh" && failed(t["馬來語"])) out["馬來語"] = t["馬來語"] ?? "[翻譯失敗]";
-    if (lang === "ms" && failed(t["繁體中文"])) out["繁體中文"] = t["繁體中文"] ?? "[翻譯失敗]";
+    else if (lang === "ms") out["馬來語"] = s.text;
+    // 要翻的語言如果翻譯失敗，留著失敗標記讓人看到
+    if (lang !== "zh" && failed(t["繁體中文"])) out["繁體中文"] = t["繁體中文"] ?? "[翻譯失敗]";
+    if (lang !== "ms" && failed(t["馬來語"])) out["馬來語"] = t["馬來語"] ?? "[翻譯失敗]";
     return out;
   });
+}
+
+/** 只有中文的 SRT 裡，講馬來文或英文的句子要怎麼寫 */
+export type ForeignMode = "keep" | "mark" | "blank";
+export const FOREIGN_MODES: { value: ForeignMode; label: string }[] = [
+  { value: "mark", label: "原話前面標「待翻譯」" },
+  { value: "keep", label: "只寫原話" },
+  { value: "blank", label: "只寫「待翻譯」" },
+];
+export const TO_TRANSLATE = "〔待翻譯〕";
+
+/**
+ * 轉錄步驟下載的「只有中文」字幕：講華文的句子照寫；講馬來文、英文的句子還沒有中文意思，
+ * 照選的方式保留原話或標成待翻譯，讓人知道這些句子還要翻。
+ */
+export function zhOnlyText(c: { text: string; lang?: SpokenLang }, mode: ForeignMode): string {
+  if (!c.lang || c.lang === "zh" || mode === "keep") return c.text;
+  return mode === "blank" ? TO_TRANSLATE : `${TO_TRANSLATE}${c.text}`;
 }
