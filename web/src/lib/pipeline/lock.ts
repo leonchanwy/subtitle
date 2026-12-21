@@ -14,6 +14,9 @@ export function lockLines(lines: LineRecord[], ids?: string[]): LineRecord[] {
   });
 }
 
+/** 只鎖還沒鎖的句子；已經鎖好、翻好的原樣留著（lockLines 會把講的語言那一行重設成原文） */
+export const lockNew = (lines: LineRecord[]): LineRecord[] => lockLines(lines, lines.filter((l) => !l.locked).map((l) => l.id));
+
 /** 解除鎖定（翻譯結果保留，但之後改原文會標成要更新） */
 export function unlockLines(lines: LineRecord[], ids?: string[]): LineRecord[] {
   const want = ids ? new Set(ids) : null;
@@ -55,6 +58,26 @@ export function editSource(l: LineRecord, text: string, o: { lang?: LineRecord["
   const stale = (t: TranslatedLine | null | undefined): TranslatedLine | null | undefined => (t ? { ...t, stale: true } : t);
   out = { ...out, zh: stale(out.zh), ms: stale(out.ms) };
   return syncSpokenRow(out, true);
+}
+
+/**
+ * 改中文行（一次寫定稿的流程，校對頁改的是全中文版）。中文行變成人改的；馬來文行標成要更新。
+ * 原話本來就和中文行一樣（整句華語）時跟著改，不一樣（外語句、夾雜外語）時留著聽到的原話。
+ */
+export function editZh(l: LineRecord, text: string, o: { lang?: LineRecord["lang"] } = {}): LineRecord {
+  const now = l.zh?.text ?? l.source;
+  const lang = o.lang ?? l.lang;
+  if (text === now && lang === l.lang) return l;
+  return {
+    ...l,
+    ...(l.source === now ? { source: text } : {}),
+    lang,
+    before: l.before ?? now,
+    zh: { text },
+    ...(l.ms ? { ms: { ...l.ms, stale: true } } : {}),
+    decision: { by: "human", confidence: "high" },
+    status: "reviewed",
+  };
 }
 
 /** 一批句子裡有哪些翻譯要更新（id 和哪一行） */

@@ -52,8 +52,19 @@ describe("依停頓斷句", () => {
   });
   it("太長的句子在停頓或連接詞前面切，每句不超過上限", () => {
     const cues = segmentWords(words("我覺得因為他們不想等太久|所以都喜歡去便利商店買東西"), ccy);
-    expect(cues.map((c) => c.text)).toEqual(["我覺得因為他們不想等太久", "所以都喜歡去便利商店買東西"]);
+    expect(cues.map((c) => c.text)).toEqual(["我覺得", "因為他們不想等太久", "所以都喜歡去便利商店買東西"]);
     for (const c of cues) expect(displayLength(c.text)).toBeLessThanOrEqual(ccy.maxChars);
+  });
+  it("照定稿的習慣斷：連接詞前面斷，數量和前面的動詞不拆，副詞後面不斷", () => {
+    const cut = (t: string) => segmentWords(words(t), ccy).map((c) => c.text);
+    expect(cut("我是覺得還可以啦但是有點貴")).toEqual(["我是覺得還可以啦", "但是有點貴"]);
+    expect(cut("今天我們花了五十塊去吃麵")).toEqual(["今天我們花了五十塊去吃麵"]);
+    for (const c of cut("這間教室的同學最喜歡在下課以後很開心地跑去操場那邊玩")) expect(c).not.toMatch(/[很最就也]$/);
+  });
+  it("不是中文的影片、其他風格不用 CCY 的斷句習慣", () => {
+    expect(optionsFromPreset(getPreset("ccy-long"), "這是中文").houseBreaks).toBe(true);
+    expect(optionsFromPreset(getPreset("ccy-long"), "this is an English video").houseBreaks).toBeUndefined();
+    expect(optionsFromPreset(getPreset("long"), "這是中文").houseBreaks).toBeUndefined();
   });
   it("沒有標點的停頓補成空格", () => {
     const w = words("對|而且好貴");
@@ -173,7 +184,9 @@ describe("CCY 長影片的馬來文規則、用字表、語助詞", () => {
   });
 
   it("用字表一行一組「錯=對」，格式不對的行略過", async () => {
-    const { applyVariants, variantPairs } = await import("../lib/presets");
+    const { applyVariants, getPreset, variantPairs } = await import("../lib/presets");
+    const house = variantPairs(getPreset("ccy-long").variants);
+    expect(applyVariants("她說它很好吃喔 那個叁巴咧", house)).toBe("他說他很好吃哦 那個參巴呢");
     const pairs = variantPairs("什麽=什麼\n沒有等號\n=空的\n禮劵 = 禮券");
     expect(pairs).toEqual([
       ["什麽", "什麼"],

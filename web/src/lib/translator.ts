@@ -262,7 +262,11 @@ async function callClaude(opts: TranslateOptions, system: string, messages: Mess
 
 export class SubtitleTranslator {
   private history: Message[] = [];
-  constructor(private opts: TranslateOptions) {}
+  // 不用建構子參數屬性：命令列版用 Node 只拿掉型別的模式直接讀 src（tsconfig 的 erasableSyntaxOnly 會擋）
+  private opts: TranslateOptions;
+  constructor(opts: TranslateOptions) {
+    this.opts = opts;
+  }
 
   private trimHistory() {
     if (this.history.length > 2) this.history = this.history.slice(-2);

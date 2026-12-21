@@ -58,6 +58,8 @@ function fakeJudge(asked: string[][], reply: (ids: string[]) => Reply[] = (ids) 
     baseURL: "https://fake.test",
     fetch: async (_input, init) => {
       const body = JSON.parse(String(init?.body));
+      // 整集通讀：沒有要改的
+      if (body.output_config.format.schema.properties.fixes) return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ fixes: [] }) }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
       const ids: string[] = body.output_config.format.schema.properties.lines.items.properties.id.enum;
       asked.push(ids);
       const lines = reply(ids).map((r) => ({ ...r, pick: r.pick ?? "none", lang: r.lang ?? "zh" }));

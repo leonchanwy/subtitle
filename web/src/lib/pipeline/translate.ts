@@ -8,7 +8,6 @@
 // 原話版、全中文版、雙語版是同一份資料的三種輸出（見 lock.ts 的 linesToSrt），不會各自重新跑模型。
 // 規則、語體、長度上限、分組、對照表、縮短請求、可疑句都沿用 zhms.ts。
 import { llmCost, type LockedPlanStats } from "../cost";
-import { latinLang } from "../lang";
 import {
   AuthenticationError,
   ClaudeRefusalError,
@@ -133,17 +132,26 @@ export function keepWords(setup: Pick<ZhMsSetup, "pairs" | "people">): Set<strin
 
 /**
  * 華文句裡夾雜、全中文版要寫成中文的英文或馬來文詞。
- * 不算的：對照表和人名裡的詞、OK／RM／LRT、全大寫的縮寫、大寫開頭又不是常見小字的詞（多半是人名、品牌）。
+ * 不算的：對照表和人名裡的詞、OK／RM／LRT、全大寫的縮寫。大寫開頭的詞可能是地名、族群名（Brickfields、Jawa），
+ * 也可能是人名、品牌，送給模型決定要不要寫成中文。
  */
 export function foreignWords(text: string, keep: Set<string> = new Set()): string[] {
-  return (text.match(/[A-Za-z][A-Za-z'’-]*/g) ?? []).filter((w) => {
+  // 日文假名（例如聽到「いただきます」）也要寫成中文
+  return (text.match(/[A-Za-z][A-Za-z'’-]*|[\u3041-\u309f\u30a1-\u30fa\u30fc]+/g) ?? []).filter((w) => {
     const lw = w.toLowerCase();
     if (keep.has(lw) || ALWAYS_KEEP.has(lw)) return false;
-    if (w.length > 1 && w === w.toUpperCase()) return false;
-    if (/^[A-Z]/.test(w) && latinLang(w).hits === 0) return false;
-    return true;
+    return !(w.length > 1 && /[A-Z]/.test(w) && w === w.toUpperCase());
   });
 }
+
+/**
+ * 可能講到馬幣金額：八塊、三塊半、十到十五塊，或省略單位的「一千五」「兩千三」。CCY 定稿寫成 RM 加數字，所以中文行要送模型，
+ * 是不是價錢由模型看前後文決定。「幾百塊」這種約數不算。
+ */
+export const hasAmount = (text: string) => {
+  const t = text.replace(/幾[十百千]*塊/g, "");
+  return /[零一二兩三四五六七八九十百千半\d]\s*(塊|令吉)/.test(t) || /[百千][一二三四五六七八九](?![十百千])/.test(t);
+};
 
 /** fill：這次要由程式寫入的行；need：要送模型的行；spoken：直接用原話、不送模型的行（講的語言那一行） */
 type LinePlan = { fill: Row[]; need: Row[]; spoken?: Row[] };
@@ -170,8 +178,8 @@ function needsOf(l: LineRecord, o: { target: TranslateTarget; zhRow?: ZhRowChoic
   const fill: Row[] = [];
   const need: Row[] = [];
   if (lang === "zh") {
-    const mixed = fullZh && foreignWords(l.source, o.keep).length > 0;
-    // 全中文版：夾雜外語詞的華文句，中文行要模型寫過（有 model）才算好
+    const mixed = fullZh && (foreignWords(l.source, o.keep).length > 0 || hasAmount(l.source));
+    // 全中文版：夾雜外語詞、講到金額的華文句，中文行要模型寫過（有 model）才算好
     if (mixed && !(l.zh?.model && !l.zh.stale && l.zh.text?.trim())) need.push("zh");
     else if (!mixed && (pending(l.zh) || (!l.zh?.model && l.zh?.text !== l.source))) fill.push("zh");
     if (wantMs && !settled(l.ms)) need.push("ms");

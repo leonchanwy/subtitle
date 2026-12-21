@@ -69,16 +69,16 @@ export type RunScoreReport = {
   meta: { sourceName: string; createdAt: string; appVersion: string; ranges: { start: number; end: number }[] | null; lines: number; refCues: number; services: Record<string, unknown> | null; notes: string[]; stopped: unknown };
   coverage: { refCues: number; uncoveredRefCues: number; uncoveredTokens: number; extraLines: number; enLines: number };
   source: { zh: Agg; zhPure: Agg; ms: Agg; all: Agg; composite: { score: number; components: Record<string, number | null> } };
-  fullZh: { lines: number; score: number; components: Record<string, number | null>; cerNoFillers: number } | null;
+  fullZh: { lines: number; /** 每一段和定稿中文行比（外語句也算） */ agg: Agg; score: number; components: Record<string, number | null>; cerNoFillers: number } | null;
   malay: { lines: number; wer: number; groupedWer: number; overMax: number; colloquialLines: number; midPunct: number } | null;
   providers: ProviderRow[];
   thirdSubset: { lines: number; rows: { source: CandidateSource | "final"; all: Agg }[] } | null;
-  rescue: Partial<Record<"second" | "third", Rescue>>;
+  rescue: Partial<Record<"second" | "third" | "fourth", Rescue>>;
   verdict: string;
   diverge: { evaluated: number; flagged: number; mainWrong: number; hit: number; precision: number | null; recall: number | null; judged: { flagged: number; hit: number; precision: number | null; recall: number | null } };
   opus: {
     judged: number;
-    picks: Record<"main" | "second" | "third" | "none", number>;
+    picks: Record<"main" | "second" | "third" | "fourth" | "none", number>;
     best: number;
     improved: number;
     same: number;
@@ -142,8 +142,8 @@ function inScope(t: number, ranges: { start: number; end: number }[] | null): bo
   return !ranges?.length || ranges.some((r) => t >= r.start - 0.5 && t <= r.end + 0.5);
 }
 
-const SOURCES: CandidateSource[] = ["main", "second", "third"];
-const SOURCE_LABEL: Record<CandidateSource, string> = { main: "主稿", second: "對照", third: "第三家" };
+const SOURCES: CandidateSource[] = ["main", "second", "third", "fourth"];
+const SOURCE_LABEL: Record<CandidateSource, string> = { main: "主稿", second: "對照", third: "第三家", fourth: "重聽" };
 
 /**
  * 數字：統一後每個單位裡的數字（rm15 算 15，所以「RM15」和「十五塊」一樣）。
@@ -199,7 +199,7 @@ export function scoreRun(run: RunResult, refAll: BiCue[], opts: RunScoreOptions 
       const cands: UnitEval["cands"] = {};
       for (const s of SOURCES) {
         const has = ls.map((l) => l.candidates.find((c) => c.source === s));
-        if (s === "third" ? has.some((x) => !x) : has.every((x) => !x)) continue;
+        if (s === "third" || s === "fourth" ? has.some((x) => !x) : has.every((x) => !x)) continue;
         const text = has.map((x) => x?.text ?? "").filter((x) => x.trim()).join(" ");
         cands[s] = { text, dist: d(text) };
       }
@@ -224,7 +224,7 @@ export function scoreRun(run: RunResult, refAll: BiCue[], opts: RunScoreOptions 
         picks: opusLines.map((l) => l.decision?.picked ?? null),
         ...(opusLines.length ? { confidence: CONF[Math.min(...opusLines.map((l) => CONF.indexOf(l.decision!.confidence)))] } : {}),
         ...(proposedAny ? { proposed: ls.map((l) => l.decision?.proposed ?? l.source).join(" ") } : {}),
-        hintOnly: [...new Set(ls.flatMap((l) => l.candidates.find((c) => c.source === "third")?.hintOnly ?? []))],
+        hintOnly: [...new Set(ls.flatMap((l) => l.candidates.flatMap((c) => c.hintOnly ?? [])))],
         novel: ls.flatMap((l) => (l.flagNotes?.novel ? l.flagNotes.novel.replace(/^.*?：/, "").split(/[、,，\s]+/).filter(Boolean) : [])),
       };
     });
@@ -244,12 +244,22 @@ export function scoreRun(run: RunResult, refAll: BiCue[], opts: RunScoreOptions 
   const uncoveredTokens = uncovered.reduce((s, k) => s + compTokens(ref[k].zh, "zh", norm).length, 0);
 
   // ---- 全中文版、馬來文 ----
-  const hasZhRow = lines.some((l) => (l.lang ?? "zh") !== "zh" && l.zh?.text?.trim());
+  // 有模型寫過的中文行（外語句的中文意思，或華文句把夾雜的外語詞寫成中文）才算有全中文版
+  const zhWritten = (l: LineRecord) => !!l.zh?.text?.trim() && ((l.lang ?? "zh") !== "zh" || !!l.zh.model);
+  const zhText = (l: LineRecord) => (l.zh?.text?.trim() && !l.zh.stale ? l.zh.text : l.source);
+  const hasZhRow = lines.some(zhWritten);
   let fullZh: RunScoreReport["fullZh"] = null;
   if (hasZhRow) {
-    const zhCues: ScoreCue[] = lines.map((l, i) => ({ index: i + 1, start: l.start, end: l.end, text: (l.lang ?? "zh") === "zh" ? l.source : (l.zh?.text?.trim() ? l.zh.text : l.source), lines: 1 }));
+    const zhCues: ScoreCue[] = lines.map((l, i) => ({ index: i + 1, start: l.start, end: l.end, text: zhText(l), lines: 1 }));
     const r = scoreSubtitles(zhCues, refZhCues, { names, worst: 0 });
-    fullZh = { lines: lines.filter((l) => (l.lang ?? "zh") !== "zh" && l.zh?.text?.trim()).length, score: r.score, components: r.components, cerNoFillers: rnd(r.text.cerNoFillers) };
+    // 用和原話版一樣的分段，每段都和定稿中文行比（外語句也算）
+    const agg = emptyAgg();
+    for (const g of groups) {
+      if (!g.hyp.length || !g.ref.length) continue;
+      const want = compTokens(g.ref.map((k) => ref[k].zh).join(" "), "zh", norm);
+      if (want.length) addAgg(agg, editDistance(want, compTokens(g.hyp.map((j) => zhText(lines[j])).join(" "), "zh", norm)), want.length);
+    }
+    fullZh = { lines: lines.filter(zhWritten).length, agg, score: r.score, components: r.components, cerNoFillers: rnd(r.text.cerNoFillers) };
   }
   const hypBi: BiCue[] = lines.map((l, i) => ({ index: i + 1, start: l.start, end: l.end, zh: l.zh?.text ?? l.source, ms: l.lang === "ms" ? l.source : (l.ms?.text ?? "") }));
   let malay: RunScoreReport["malay"] = null;
@@ -286,7 +296,7 @@ export function scoreRun(run: RunResult, refAll: BiCue[], opts: RunScoreOptions 
     thirdSubset = { lines: thirdLines.length, rows };
   }
   const rescue: RunScoreReport["rescue"] = {};
-  for (const s of ["second", "third"] as const) {
+  for (const s of ["second", "third", "fourth"] as const) {
     const base = scored.filter((e) => e.cands.main && e.cands[s] && isWrong(e.cands.main.dist, e.refTokens));
     if (!scored.some((e) => e.cands[s])) continue;
     rescue[s] = { mainWrong: base.length, better: base.filter((e) => e.cands[s]!.dist < e.cands.main!.dist).length, right: base.filter((e) => !isWrong(e.cands[s]!.dist, e.refTokens)).length };
@@ -318,7 +328,7 @@ export function scoreRun(run: RunResult, refAll: BiCue[], opts: RunScoreOptions 
   if (opusUnits.length) {
     const o: NonNullable<RunScoreReport["opus"]> = {
       judged: opusUnits.length,
-      picks: { main: 0, second: 0, third: 0, none: 0 },
+      picks: { main: 0, second: 0, third: 0, fourth: 0, none: 0 },
       best: 0,
       improved: 0,
       same: 0,
@@ -670,7 +680,8 @@ export function runReportMarkdown(r: RunScoreReport, o: { title?: string; exampl
   if (r.fullZh) {
     out.push("## 全中文版和定稿中文行");
     out.push("");
-    out.push(`有中文翻譯的外語句 ${num(r.fullZh.lines)} 句。綜合分數 ${r.fullZh.score} / 100，去掉語助詞後的字差異率 ${pct(r.fullZh.cerNoFillers)}。`);
+    out.push(`每一段（外語句也算）和定稿中文行比：差異率 ${pct(r.fullZh.agg.rate)}，${num(r.fullZh.agg.wrong)}／${num(r.fullZh.agg.lines)} 段算錯。`);
+    out.push(`模型寫過中文的 ${num(r.fullZh.lines)} 句。綜合分數 ${r.fullZh.score} / 100，去掉語助詞後的字差異率 ${pct(r.fullZh.cerNoFillers)}。`);
     out.push("");
   }
   if (r.malay) {
@@ -717,7 +728,7 @@ export function runReportMarkdown(r: RunScoreReport, o: { title?: string; exampl
   out.push("");
   if (r.opus) {
     const o = r.opus;
-    out.push(`有 Opus 定案的句子、而且定稿也有的 ${num(o.judged)} 段。Opus 選的（照句子算）：主稿 ${num(o.picks.main)} 句、對照 ${num(o.picks.second)} 句、第三家 ${num(o.picks.third)} 句、自己合併或改寫 ${num(o.picks.none)} 句。`);
+    out.push(`有 Opus 定案的句子、而且定稿也有的 ${num(o.judged)} 段。Opus 選的（照句子算）：主稿 ${num(o.picks.main)} 句、對照 ${num(o.picks.second)} 句、第三家 ${num(o.picks.third)} 句、${o.picks.fourth ? `重聽 ${num(o.picks.fourth)} 句、` : ""}自己合併或改寫 ${num(o.picks.none)} 句。`);
     out.push("");
     out.push(`- 選到幾家裡最接近定稿的寫法（或一樣接近）：${num(o.best)} 段（${pct(o.best / o.judged)}）`);
     out.push(`- 和主稿比：變好 ${num(o.improved)}、一樣 ${num(o.same)}、變差 ${num(o.worse)}`);

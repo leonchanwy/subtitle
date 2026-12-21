@@ -23,7 +23,7 @@ const EMPTY: Glossary = { people: "", brands: "", malaysia: "", other: "" };
 // CCY 的預設名單：節目名和主持人的中馬對照取自 Leon 的「長影片字幕標準」，其他是 CCY 定稿字幕裡出現的公開名稱
 const CCY: Glossary = {
   people: ["小胖 | Lim Li"].join("\n"),
-  brands: ["西西歪 | CCY", "種族奇事 | Kisah Pelik Kaum", "CCY", "ZUS", "Grab", "WhatsApp", "LINE"].join("\n"),
+  brands: ["西西歪 | CCY", "CCWhy=西西歪", "種族奇事 | Kisah Pelik Kaum", "CCY", "ZUS", "Grab", "WhatsApp", "LINE"].join("\n"),
   malaysia: "",
   other: "",
 };

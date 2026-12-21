@@ -1346,6 +1346,16 @@ table.cues th:nth-child(3) {
   grid-template-columns: minmax(200px, 300px) 1fr;
   align-items: start;
 }
+/* 寬螢幕：左邊影片、右邊清單，看畫面和改字不用上下捲 */
+@media (min-width: 1180px) {
+  .preview-wrap:not(.vertical) {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .preview-wrap:not(.vertical) .cue-list {
+    max-height: min(64vh, 640px);
+  }
+}
 .stage {
   position: relative;
   width: 100%;
@@ -1473,6 +1483,7 @@ table.cues th:nth-child(3) {
   background: var(--panel);
   overflow: hidden;
   min-width: 0;
+  container: cue-panel / inline-size;
 }
 .cue-panel-head {
   display: flex;
@@ -1551,10 +1562,11 @@ table.cues th:nth-child(3) {
 .cue-actions {
   display: flex;
   gap: 2px;
-  opacity: 0.35;
+  opacity: 0;
   transition: opacity 0.15s;
 }
 .cue-row:hover .cue-actions,
+.cue-row:focus-within .cue-actions,
 .cue-row.selected .cue-actions {
   opacity: 1;
 }
@@ -2074,46 +2086,130 @@ kbd {
 .cue-main {
   min-width: 0;
 }
-.review-note {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  margin-top: 4px;
+.check-box {
+  padding: 2px 8px 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.check-box p,
+.ai-note {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+.check-box .heard {
+  color: var(--text);
+}
+.ai-note {
+  padding: 0 8px;
   font-size: 12px;
   color: var(--muted);
 }
-.review-badge {
+.check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.check-actions .tip {
+  color: var(--faint);
+}
+.cue-row.level-low,
+.cue-row.level-medium,
+.cue-row.level-high {
+  align-items: start;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.cue-row.level-low {
+  box-shadow: 3px 0 0 var(--err) inset;
+}
+.cue-row.level-medium {
+  box-shadow: 3px 0 0 var(--warn) inset;
+}
+.cue-row.playing.level-low,
+.cue-row.playing.level-medium {
+  background: var(--accent-soft);
+}
+/* 信心：低最顯眼，高不搶眼 */
+.level-chip {
+  align-self: flex-start;
+  margin: 2px 0;
+  padding: 0 7px;
   border-radius: 999px;
-  padding: 1px 8px;
-  font-weight: 700;
   font-size: 11px;
+  font-weight: 700;
+  line-height: 1.7;
+  white-space: nowrap;
 }
-.review-note.fixed .review-badge {
-  background: var(--info-bg);
-  color: var(--info);
+.level-chip.low {
+  background: var(--err-bg);
+  color: var(--err);
 }
-.review-note.unsure .review-badge {
+.level-chip.medium {
   background: var(--warn-bg);
   color: var(--warn);
 }
-.review-text {
-  min-width: 0;
+.level-chip.high {
+  background: var(--ok-bg);
+  color: var(--ok);
 }
-.review-note .link-btn {
-  margin-top: 0;
-  padding: 0;
+.view-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  padding: 5px 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.view-tab:hover {
+  background: var(--panel-2);
+}
+.view-tab.on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.view-tab .count {
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
 }
-.cue-row.flag-unsure {
-  box-shadow: 3px 0 0 var(--warn) inset;
+/* 清單太窄（影片和清單並排時）：時間和按鈕放上面一排，字幕自己一排，才看得到整句 */
+@container cue-panel (max-width: 480px) {
+  .cue-row {
+    grid-template-columns: 1fr auto;
+    grid-template-areas: "meta actions" "text text";
+    row-gap: 2px;
+  }
+  .cue-meta {
+    grid-area: meta;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .cue-actions {
+    grid-area: actions;
+  }
+  .cue-main {
+    grid-area: text;
+  }
 }
-.cue-row.flag-fixed {
-  box-shadow: 3px 0 0 var(--info) inset;
-}
-.cue-row.playing.flag-unsure,
-.cue-row.playing.flag-fixed {
-  box-shadow: 3px 0 0 var(--accent) inset;
+.queue-done {
+  margin: 0;
+  padding: 22px 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13.5px;
 }
 @media (max-width: 860px) {
   .cue-main {
@@ -2326,6 +2422,10 @@ p.cost-line {
 .srt-output .actions {
   flex-wrap: wrap;
   margin: 0;
+}
+.srt-output .btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* 交片前檢查 */
@@ -2717,92 +2817,8 @@ button.check-item:hover {
   font-weight: 700;
   line-height: 1.6;
 }
-.speaker-tag {
-  color: var(--muted);
-  font-weight: 600;
-}
-button.speaker-tag {
-  border: 1px dashed var(--border-strong);
-  border-radius: 999px;
-  background: none;
-  padding: 0 6px;
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-button.speaker-tag:hover {
-  color: var(--text);
-}
-.speaker-pick {
-  font-size: 12px;
-  max-width: 12em;
-}
-.risk-tag {
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--warn-bg);
-  color: var(--warn);
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.6;
-}
-.risk-chip.on {
-  border-color: var(--warn);
-  color: var(--warn);
-}
 .mark-btn.on {
   color: var(--mark);
-}
-.mark-chip.on {
-  border-color: var(--mark);
-  background: var(--mark-bg);
-  color: var(--mark);
-}
-.speaker-filter {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-.versions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-}
-.version {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  max-width: 100%;
-  border: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 3px 8px;
-  font-size: 12.5px;
-  cursor: pointer;
-  text-align: left;
-}
-.version:hover {
-  border-color: var(--border-strong);
-}
-.version.current {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.version kbd {
-  font-size: 11px;
-}
-.version-label {
-  color: var(--muted);
-  font-weight: 600;
-  white-space: nowrap;
-}
-.version-text {
-  overflow-wrap: anywhere;
 }
 .cue-panel-foot {
   display: flex;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MISSING, canTranslate, editSource, exportIssues, linesToSrt, lockLines, setTranslation, staleRows } from "../lib/pipeline/lock";
+import { MISSING, canTranslate, editSource, exportIssues, linesToSrt, lockLines, setTranslation, staleRows, lockNew } from "../lib/pipeline/lock";
 import { STAGE_ORDER, computeStageHashes, hashString, markStage, planRerun, stableStringify } from "../lib/pipeline/stages";
 import { buildRunResult, runSummary, stripSecrets, validateRunResult } from "../lib/pipeline/runResult";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
@@ -158,5 +158,16 @@ describe("結果檔", () => {
   it("摘要", () => {
     const r = buildRunResult({ appVersion: "1", sourceName: "a", episode: { ...episode, lines: [{ ...sample()[0], flags: ["name"], status: "needs_review" }] } });
     expect(runSummary(r)).toEqual({ lines: 1, needsReview: 1, flags: { name: 1 } });
+  });
+});
+
+describe("只鎖還沒鎖的句子", () => {
+  it("已經翻好的中文行留著，新改的句子才重設成原文", () => {
+    const base = { start: 0, end: 1, lang: "zh" as const, candidates: [], flags: [], status: "auto" as const };
+    const done = { ...base, id: "l1", source: "去 pasar", locked: true, zh: { text: "去巴剎", model: "m", stale: false } };
+    const changed = { ...base, id: "l2", source: "去買菜", locked: false };
+    const out = lockNew([done, changed]);
+    expect(out[0]).toEqual(done);
+    expect(out[1]).toMatchObject({ locked: true, zh: { text: "去買菜" } });
   });
 });

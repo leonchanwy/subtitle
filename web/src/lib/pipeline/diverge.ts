@@ -88,6 +88,38 @@ export function markDivergence(lines: LineRecord[], o: DivergeOptions = {}): Lin
   });
 }
 
+// ---------- 第三家整段都聽 ----------
+
+/**
+ * 第三家整段都聽時的切法：句子依序合成最長 maxSec 秒的窗，切在句子和句子之間（放不下時往回找停頓最久的地方切）。
+ * 停頓超過 5 秒一定切開（中間沒有人講話，或是另一個時間範圍）。長一點的片段有上下文，聽得比零碎片段準。
+ */
+export function coverWindows(lines: LineRecord[], maxSec = 25): ThirdClip[] {
+  const out: ThirdClip[] = [];
+  const push = (a: number, b: number) => {
+    const ids = lines.slice(a, b).map((l) => l.id);
+    out.push({ start: lines[a].start, end: Math.max(...lines.slice(a, b).map((l) => l.end)), targetIds: ids, lineIds: ids });
+  };
+  let a = 0;
+  while (a < lines.length) {
+    let b = a + 1;
+    while (b < lines.length && lines[b].start - lines[b - 1].end <= 5 && lines[b].end - lines[a].start <= maxSec) b++;
+    if (b < lines.length && lines[b].start - lines[b - 1].end <= 5) {
+      // 在後半段找停頓最久的地方切
+      let best = b;
+      let gap = lines[b].start - lines[b - 1].end;
+      for (let i = b - 1; i > a && lines[i].start - lines[a].start >= maxSec / 2; i--) {
+        const g = lines[i].start - lines[i - 1].end;
+        if (g > gap + 0.05) [best, gap] = [i, g];
+      }
+      b = best;
+    }
+    push(a, b);
+    a = b;
+  }
+  return out;
+}
+
 // ---------- 挑送第三家的片段 ----------
 
 export type ClipOptions = {

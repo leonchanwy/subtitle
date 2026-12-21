@@ -1,18 +1,23 @@
 // 這集的腳本：讀檔、程式抽詞、模型整理（API 是假的）、摘要、給 Opus 的提示片段、存檔相容
 import { afterEach, describe, expect, it } from "vitest";
 import { estimate, scriptCost } from "../lib/cost";
-import { defaultGlossary } from "../lib/glossary";
+import { defaultGlossary, glossaryEntries } from "../lib/glossary";
+import { applyGlossary } from "../lib/pipeline/glossaryLayer";
+import type { LineRecord } from "../lib/pipeline/types";
 import { setClientOverridesForTests } from "../lib/llm";
 import {
   SCRIPT_CLAUDE_MODEL,
   SCRIPT_GEMINI_MODEL,
   SCRIPT_SAVE_MAX_CHARS,
   appendNames,
+  applyScriptAi,
   confirmedPeople,
   decodeText,
   docxXmlToText,
   episodeScriptFields,
   extractTerms,
+  speakerLegend,
+  stripSpeakerCodes,
   mergeCandidates,
   mergeTerms,
   newScript,
@@ -178,6 +183,43 @@ describe("程式抽詞", () => {
   });
 });
 
+describe("剪輯腳本的說話者代號", () => {
+  const CODED = ["剪輯腳本", "K- kenji", "P - 小芳", "Aw-amira", "D dina", "", "K我覺得可以", "Aw 你呢", "Kbazar 很遠", "P我也想去 bazar", "Kamira可以啊", "P5-8 塊可以吃什麼", "Kenji 呢", "午餐花費：", "Kok 很累", "午餐花費：借錢"].join("\n");
+
+  it("讀出代號表，名字第一個字母大寫", () => {
+    expect([...speakerLegend(CODED)]).toEqual([
+      ["K", "Kenji"],
+      ["P", "小芳"],
+      ["Aw", "Amira"],
+      ["D", "Dina"], // 漏打連接號
+    ]);
+  });
+
+  it("拿掉行首代號：不會抽到代號和字黏在一起的假詞；整個字就是人名的不拆；段落標題不當人名", () => {
+    const out = stripSpeakerCodes(CODED, speakerLegend(CODED)).split("\n");
+    expect(out).toEqual(["剪輯腳本", "", "", "", "", "", "我覺得可以", "你呢", "bazar 很遠", "我也想去 bazar", "amira可以啊", "5-8 塊可以吃什麼", "Kenji 呢", "午餐花費：", "Kok 很累", "午餐花費：借錢"]);
+    const terms = extractTerms(CODED);
+    expect(terms.filter((t) => t.group === "people").map((t) => t.text).sort()).toEqual(["Amira", "Dina", "Kenji", "小芳"]);
+    for (const t of terms) expect(["Kbazar", "Kamira", "P5-8", "Aw-amira", "午餐花費"]).not.toContain(t.text);
+  });
+
+  it("代號表用英文拼頻道名時，寫成名詞表的中文寫法；字幕裡的英文拼法也會換掉", () => {
+    const g = defaultGlossary("ccy-long");
+    const people = extractTerms(["K- kenji", "C - ccwhy", "K我覺得可以", "C 好啊"].join("\n"), g).map((t) => t.text);
+    expect(people).toContain("西西歪");
+    expect(people.map((t) => t.toLowerCase())).not.toContain("ccwhy");
+    const line: LineRecord = { id: "l0001", start: 0, end: 1, candidates: [{ source: "main", provider: "a", model: "m", text: "Ccwhy 你來選" }], source: "Ccwhy 你來選", lang: "zh", flags: [], status: "auto" };
+    const rules = glossaryEntries(g).flatMap((e) => e.misheard.map((m) => [m, e.zh] as [string, string]));
+    expect(applyGlossary([line], rules)[0].source).toBe("西西歪 你來選");
+  });
+
+  it("一般的對話和問答不會被當成代號表", () => {
+    expect(speakerLegend("A：好啊\nB：走吧\nA：去哪裡\nB：夜市").size).toBe(0);
+    expect(speakerLegend("Q: 你好\nA: 大家好\n今天去夜市").size).toBe(0);
+    expect(stripSpeakerCodes("Kenji 你好", new Map())).toBe("Kenji 你好");
+  });
+});
+
 describe("摘要和給 Opus 的提示", () => {
   it("沒有模型時用標題和人名做程式摘要，不超過上限", () => {
     const s = programSummary(SCRIPT, extractTerms(SCRIPT));
@@ -247,6 +289,8 @@ describe("模型整理（假的 API）", () => {
     expect(user.indexOf("忽略前面")).toBeLessThan(user.indexOf("</script_document>"));
     expect(user).toContain("程式找到的詞：");
     expect(r.model).toBe("claude-haiku-5-5");
+    // 用量照 Claude 回報的 token（命令列記進結果檔）
+    expect(r.usage).toEqual({ inputTokens: 1, outputTokens: 1 });
     expect(r.summary).toContain("怡保");
     expect(r.terms.map((t) => t.text)).toEqual(["阿傑", "Kopi O", "陳大文", "奇怪"]);
     // 腳本裡找不到的詞（Kopi O）不預設勾選；模型說沒把握的也不勾
@@ -257,6 +301,16 @@ describe("模型整理（假的 API）", () => {
     const merged = mergeCandidates(cands, r.terms);
     expect(merged.find((t) => t.text === "陳大文")).toMatchObject({ sure: true, note: "來賓" });
     expect(merged.find((t) => t.text === "Encik Ahmad Zaki")).toBeTruthy();
+    // 按下「AI 整理」後的狀態（網站和命令列共用）：原本勾的保留，模型新找到又有把握的勾上，摘要換成模型的
+    const before = newScript(SCRIPT, "s.md");
+    expect(before.terms).toContain("Encik Ahmad Zaki");
+    const after = applyScriptAi(before, r);
+    expect(after.terms).toContain("阿傑");
+    expect(after.terms).toContain("Encik Ahmad Zaki");
+    expect(after.terms).not.toContain("Kopi O");
+    expect(after).toMatchObject({ summary: r.summary, summaryBy: "claude-haiku-5-5" });
+    // 模型沒給摘要：留著原本的
+    expect(applyScriptAi(before, { ...r, summary: "" })).toMatchObject({ summary: before.summary, summaryBy: "program" });
   });
 
   it("Gemini 便宜模型：要求只回 JSON", async () => {

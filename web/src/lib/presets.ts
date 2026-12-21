@@ -63,6 +63,12 @@ export type Preset = {
   punct: PunctMode;
   /** 給 AI 斷句的風格說明 */
   aiRules: string[];
+  /** 新流程定案原文時的寫法規則（給 Opus 判斷用）：只放和「照原話寫」不衝突的，翻成中文、斷句這些不放 */
+  judgeRules?: string[];
+  /** 斷句照 CCY 定稿的習慣：看哪些字後面、前面常斷或不斷，整段一起找最好的切法 */
+  houseBreaks?: boolean;
+  /** 收尾時由程式把連講兩三次的詞留一次（「對對對」→「對」） */
+  collapseRepeats?: boolean;
   aiExample: { input: string; output: string[] };
   aiStyle: "youtube" | "tiktok";
   rules: string[];
@@ -154,13 +160,21 @@ export const PRESETS: Preset[] = [
       "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
       "中文的行裡夾的英文或馬來文一般詞語，寫成中文意思（例如 weekend 寫「週末」、parking 寫「停車場」）；人名、品牌、節目名、LRT、OK 和 RM 金額照原文。",
     ],
+    judgeRules: [
+      "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
+      "口吃、講到一半改口再重講的（例如「因為我的 我的朋友」「其實有 我有 我有試過」），只寫最後講完整的那一次。",
+      "保留口語和語助詞，例如「啦、耶、叻、咩、咯」，不要改成書面語。",
+    ],
+    collapseRepeats: true,
+    houseBreaks: true,
     aiExample: {
       input: "對而且好熱我們馬來人就不介意曬黑又怎樣你最喜歡哪一站我們一起搭LRT過去好不好",
       output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
     },
     rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 42 字元、每秒 17（上限 20）"],
     malay: { maxChars: 42, cpsTarget: 17, cpsMax: 20, rules: CCY_MALAY_RULES, register: "formal", contLower: false },
-    variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼"].join("\n"),
+    // 後半是 CCY 定稿的固定寫法（2026-12-21 對過兩集、2,500 多句）：人、動物、東西都寫「他」，語助詞寫「哦、咯、呢」
+    variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼", "她=他", "它=他", "牠=他", "喔=哦", "囉=咯", "咧=呢", "豔=艷", "嚐=嘗", "叁巴=參巴", "叁峇=參巴", "參峇=參巴"].join("\n"),
     fillers: ["嗯", "哦", "對", "喔", "噢"],
   },
   {
@@ -331,6 +345,8 @@ export type SegmentOptions = {
   hardGap: number;
   fillGap: number;
   punct: PunctMode;
+  /** 照 CCY 定稿的斷句習慣（Preset.houseBreaks；不是中文的影片不用） */
+  houseBreaks?: boolean;
 };
 
 export function optionsFromPreset(p: Preset, sampleText = ""): SegmentOptions {
@@ -343,6 +359,7 @@ export function optionsFromPreset(p: Preset, sampleText = ""): SegmentOptions {
     hardGap: p.hardGap,
     fillGap: p.fillGap,
     punct: p.punct,
+    ...(p.houseBreaks && scale === 1 ? { houseBreaks: true } : {}),
   };
 }
 
@@ -393,6 +410,9 @@ export function variantPairs(text = ""): [string, string][] {
     .filter((p) => p.length === 2 && p[0].trim() && p[1].trim())
     .map((p) => [p[0].trim(), p[1].trim()] as [string, string]);
 }
+
+/** 用字表裡屬於「習慣寫法」的左邊：自動套用就好，人自己打的不算錯，交片前檢查不列出來 */
+export const HABIT_VARIANTS = new Set(["她", "它", "牠", "喔", "囉", "咧"]);
 
 export function applyVariants(text: string, pairs: [string, string][]): string {
   let t = text;
@@ -493,8 +513,30 @@ function boundaryScore(toks: Tok[], i: number): number {
 /** 兩個拉丁字母單字之間停頓不到這麼久，算同一個英文或馬來文片語，不在中間斷 */
 const LATIN_PHRASE_GAP = 1;
 
+let segmenter: Intl.Segmenter | null | undefined;
+/** 哪些位置（第 i 個和前一個之間）在中文詞的中間 */
+function insideWords(texts: string[]): number[] {
+  if (segmenter === undefined) segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter("zh-Hant", { granularity: "word" }) : null;
+  if (!segmenter) return [];
+  const startOf = new Map<number, number>();
+  let joined = "";
+  texts.forEach((t, i) => {
+    startOf.set(joined.length, i);
+    joined += t;
+  });
+  const out: number[] = [];
+  for (const w of segmenter.segment(joined)) {
+    if (w.segment.length < 2 || !/^[\u3400-\u9fff]+$/.test(w.segment)) continue;
+    for (let k = 1; k < w.segment.length; k++) {
+      const i = startOf.get(w.index + k);
+      if (i !== undefined && i > 0) out.push(i);
+    }
+  }
+  return out;
+}
+
 /**
- * 每個斷點不該斷的程度（扣分）：兩個英文或馬來文單字之間（例如 "where should we" ／ "go for dinner"）、
+ * 每個斷點不該斷的程度（扣分）：中文詞的中間、兩個英文或馬來文單字之間（例如 "where should we" ／ "go for dinner"）、
  * 或專有名詞（人名、站名、節目名）的中間。0 是可以斷。
  */
 export function lockedBoundaries(toks: { text: string; start: number; end: number; speaker?: string }[], protect: string[] = []): number[] {
@@ -506,6 +548,8 @@ export function lockedBoundaries(toks: { text: string; start: number; end: numbe
     const gap = toks[i].start - toks[i - 1].end;
     if (LATIN_END.test(toks[i - 1].text) && LATIN_START.test(toks[i].text) && gap < LATIN_PHRASE_GAP && !speakerChange(i)) lock[i] = 8;
   }
+  // 中文詞的中間（「馬來｜人」「你｜們」「不回｜來」）：用瀏覽器內建的斷詞找；沒有這個功能的環境就不鎖
+  for (const i of insideWords(toks.map((t) => t.text))) if (!speakerChange(i)) lock[i] = Math.max(lock[i], 6);
   const norm = (t: string) => t.replace(/\s+/g, "").toLowerCase();
   const offs: number[] = [];
   let joined = "";
@@ -519,6 +563,67 @@ export function lockedBoundaries(toks: { text: string; start: number; end: numbe
     }
   }
   return lock;
+}
+
+// CCY 定稿的斷句習慣（2026-12-21 從兩集定稿、2,500 多句數出來的）：正的是常斷，負的是幾乎不斷，數字是程度。
+// 用一集數出來的習慣去斷另一集，兩個方向都比只看停頓準（F 分數 77 → 84、89 → 92）。
+const BREAK_AFTER: [number, string][] = [
+  [-3, "一不也什但你其參可喜因如己很我所朋東椰沒然知自這那馬"],
+  [-2, "且之五今們全兩前剛加十印又只哪四地大太女媽它完就帶怎感應才拿接放更最本每江海漿為特現男當直真第等約而華蠻認跟較還部都魷"],
+  [-1, "上中乾仁介他任何借像價再原另各同和回國在基夜夠夯婆學安實專希常幫平幾待後從想成或找承把披拉整新明普有果比活清準炒炸燒爆牛用發確神禮答給統經罷聚能蕹要覺請讓購超軟送進遊長開關雜難預願高黃默"],
+  [1, "下仔份備包千友奇婚少巴思戲拜方日服樣法生種菜薩說貴車辣道間集飯餐香鹹麽"],
+  [2, "了係候劵動受叻喂喔嘛子對杯格水瓜蛤西話誰諾講轉錢門面"],
+  [3, "吧呢咯哇哦啊啦嗎嗯噢欸耶誒"],
+];
+const BREAK_BEFORE: [number, string][] = [
+  [-3, "下了以個們出友啦嗎子家實己巴後得朋東果樣漿的種覺話較道麼"],
+  [-2, "上且些人仔便候做備分前加受叻吃吧呢咯哪問嘛回地多天媽定少常度心意才於早時次煮物生用知禮程算經能蠻行裡西解該認說講起辣送邊部錢門間面食飯餐魚點"],
+  [-1, "之事什介件份何係借價再冷別到劵動又合名味啊在外夜奇始婆婚存完專希平年底廟思情感懂戲找承把拜排接方族日會月服望杯格椰檔歡氣法泡活清為爆特理瓜甜發皮目神答節給統罷者聚肉茶著蕹薩蜜表要見試諾象貴購車軟進遊過重集雜難預願香體高鮮麽黃黑默"],
+  [1, "他印原只可各大就帶或明沒真確第豬這還那長馬"],
+  [2, "你其哦喂噢如它我欸而蛤"],
+  [3, "但哇嗯因對所然等誒"],
+  // 數字前面不斷：「花了五十塊」「有三個」
+  [-3, "一二兩三四五六七八九十百千幾半"],
+];
+const habitTable = (t: [number, string][]) => new Map(t.flatMap(([n, chars]) => [...chars].map((c) => [c, n] as [string, number])));
+const AFTER_HABIT = habitTable(BREAK_AFTER);
+const BEFORE_HABIT = habitTable(BREAK_BEFORE);
+/** 習慣的比重、多一句的代價、離理想字數每差一個字的代價 */
+const HABIT = { weight: 0.6, perCue: 4, perChar: 0.3, tooShort: 4 };
+
+function habitScore(prev: string, next: string): number {
+  const a = [...prev.replace(/[\p{P}\s]+$/u, "")].pop() ?? "";
+  const b = [...next.replace(/^[\p{P}\s]+/u, "")][0] ?? "";
+  return HABIT.weight * ((AFTER_HABIT.get(a) ?? 0) + (/[A-Za-z]/.test(b) ? 2 : /\d/.test(b) ? -3 : (BEFORE_HABIT.get(b) ?? 0)));
+}
+
+/** 照定稿的習慣斷句：整段一起算，找總分最高的切法（不像 splitSpan 從左到右一刀一刀切） */
+function splitByHabit(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number[]) {
+  const n = toks.length;
+  const pre = [0];
+  for (const t of toks) pre.push(pre[pre.length - 1] + displayLength(t.text));
+  const best: number[] = new Array(n + 1).fill(-Infinity);
+  const from: number[] = new Array(n + 1).fill(0);
+  best[0] = 0;
+  for (let j = 1; j <= n; j++) {
+    const cut = j < n ? boundaryScore(toks, j) + habitScore(toks[j - 1].text, toks[j].text) - lock[j] : 0;
+    for (let i = j - 1; i >= 0; i--) {
+      const len = pre[j] - pre[i];
+      if (j - i > 1 && (len > o.maxChars || toks[j - 1].end - toks[i].start > o.maxDuration)) break;
+      const v = best[i] + cut - HABIT.perCue - Math.abs(len - o.idealChars) * HABIT.perChar - (len < 2 && n > 1 ? HABIT.tooShort : 0);
+      if (v > best[j]) {
+        best[j] = v;
+        from[j] = i;
+      }
+    }
+  }
+  const cuts: number[] = [];
+  for (let j = n; j > 0; j = from[j]) cuts.unshift(j);
+  let a = 0;
+  for (const j of cuts) {
+    out.push(toks.slice(a, j));
+    a = j;
+  }
 }
 
 /** 找一個兩邊都至少 3 個字、而且有停頓或標點的斷點；沒有就回傳 -1 */
@@ -613,7 +718,7 @@ export function segmentWords(words: Word[], o: SegmentOptions, protect: string[]
   if (cur.length) phrases.push({ toks: cur, lock: [...curLock, 0] });
 
   const spans: Tok[][] = [];
-  for (const p of phrases) splitSpan(p.toks, o, spans, p.lock);
+  for (const p of phrases) (o.houseBreaks ? splitByHabit : splitSpan)(p.toks, o, spans, p.lock);
   const cues: Cue[] = spans
     .map((s) => ({ start: s[0].start, end: s[s.length - 1].end, text: cleanText(o.punct === "ccy" ? spokenText(s) : tokText(s), o.punct) }))
     .filter((c) => c.text);

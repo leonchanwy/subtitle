@@ -136,6 +136,11 @@ function groupSegments(cues: ReviewedCue[], picked: { i: number; reasons: Relist
   return out;
 }
 
+/** 已經挑好的句子（位置）依時間合成一段一段，規則和 pickRelisten 一樣 */
+export function groupLines(cues: ReviewedCue[], indexes: number[], o: Pick<PickOptions, "mergeGapSec" | "maxSegmentSec"> = {}): RelistenSegment[] {
+  return groupSegments(cues, indexes.map((i) => ({ i, reasons: [] })), o);
+}
+
 /** 這些段落實際要送出的聲音秒數（每段前後各加 padSec） */
 export function segmentsSeconds(segments: RelistenSegment[], padSec = 3): number {
   return segments.reduce((s, g) => s + (g.end - g.start) + 2 * padSec, 0);
@@ -207,11 +212,10 @@ export type RelistenLine = {
 export type RelistenErrorKind = "auth" | "quota" | "refused" | "format" | "network" | "too_large" | "other";
 
 export class RelistenError extends Error {
-  constructor(
-    public kind: RelistenErrorKind,
-    message: string,
-  ) {
+  kind: RelistenErrorKind;
+  constructor(kind: RelistenErrorKind, message: string) {
     super(message);
+    this.kind = kind;
   }
 }
 
@@ -225,6 +229,8 @@ export type RelistenContext = {
   sampleRate?: number;
   /** 每句第二家轉錄的寫法；沒給就用 review.alt */
   alts?: string[];
+  /** 每句第三家轉錄的寫法；空的不寫進題目 */
+  thirds?: string[];
   /** 專有名詞表 */
   glossary?: Glossary | null;
   /** 這集人名，格式和畫面上一樣：「中文名|馬來文名」，用逗號、頓號或換行分隔 */
@@ -235,7 +241,14 @@ export type RelistenContext = {
   background?: string;
 };
 
+/** 哪一家的模型來聽：Gemini Flash，或 OpenAI 的 GPT-6.3 Astra（Responses API，直接收聲音） */
+export type RelistenProvider = "gemini" | "openai";
+
 export type RelistenOptions = {
+  /** 預設 gemini */
+  provider?: RelistenProvider;
+  /** 不要中文意思那一欄（只拿來比對聽到什麼時用，輸出少三成） */
+  brief?: boolean;
   model?: string;
   /** 每段前後多留的秒數，預設 3 */
   padSec?: number;
@@ -247,6 +260,8 @@ export type RelistenOptions = {
   retries?: number;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
+  /** 一段最多等幾毫秒，超過就斷掉重試，預設 90 秒 */
+  timeoutMs?: number;
   /** 測試用：重試前的等待 */
   sleep?: (ms: number) => Promise<void>;
 };
@@ -265,7 +280,7 @@ export type RelistenOutcome = {
 const DEFAULT_BACKGROUND = "這是馬來西亞的華語節目，主持人和來賓以華語為主，常夾雜馬來文和英文，偶爾有福建話、廣東話的用語。";
 
 /** 給 Gemini 的規則和名單 */
-export function relistenSystemPrompt(ctx: Pick<RelistenContext, "glossary" | "episodeNames" | "terms" | "background">): string {
+export function relistenSystemPrompt(ctx: Pick<RelistenContext, "glossary" | "episodeNames" | "terms" | "background">, brief = false): string {
   const entries = ctx.glossary ? glossaryEntries(ctx.glossary) : [];
   const fmt = (zh: string, ms: string) => (ms && ms !== zh ? `${zh}｜${ms}` : zh);
   const people = [...entries.filter((e) => e.group === "people").map((e) => fmt(e.zh, e.ms)), ...episodePairs(ctx.episodeNames ?? "").map(([zh, ms]) => fmt(zh, ms))];
@@ -279,10 +294,10 @@ export function relistenSystemPrompt(ctx: Pick<RelistenContext, "glossary" | "ep
     "1. 只依照聲音寫出實際聽到的話，逐字照講，不要潤飾、不要改成書面語、不要補上沒講的字；語氣詞照實際講的寫。",
     "2. 華語寫成繁體中文，保留馬來西亞華語的說法。馬來文和英文照原話用拉丁字母寫，不要翻成中文，也不要音譯成中文字。",
     "3. 人名、品牌和專有名詞照下面名單的寫法。名單有「中文｜馬來文」兩種寫法時，講華語的句子用中文寫法，講馬來文的句子用馬來文寫法。",
-    "4. 題目給的「目前的寫法」是兩家轉錄服務聽到的，可能是錯的，只能當參考，一切以聲音為準。",
+    "4. 題目給的「目前的寫法」是幾家轉錄服務聽到的，可能是錯的，只能當參考，一切以聲音為準。",
     "5. 上下文的句子只用來理解意思和對齊時間，不要寫進答案；聲音前後多留的幾秒也不要寫進答案。",
     "6. 聽不清楚、被音樂或笑聲蓋過，或在聲音裡找不到這句時，unclear 設為 true，heard 只寫有把握的部分（可以是空字串），不要用猜的補完。",
-    "7. 每個要聽寫的編號回傳一筆：id（編號）、heard（聽到的原話）、lang（這句主要講的語言：zh 華語、ms 馬來文、en 英文）、confident（有沒有把握）、unclear（聽不清楚）、meaning（heard 是馬來文或英文時寫中文意思，華語時寫空字串）。",
+    `7. 每個要聽寫的編號回傳一筆：id（編號）、heard（聽到的原話）、lang（這句主要講的語言：zh 華語、ms 馬來文、en 英文）、confident（有沒有把握）、unclear（聽不清楚）${brief ? "" : "、meaning（heard 是馬來文或英文時寫中文意思，華語時寫空字串）"}。`,
     "只回傳 JSON。",
   ];
   if (people.length) lines.push("", `人名（中文｜馬來文）：${[...new Set(people)].join("、")}`);
@@ -302,7 +317,7 @@ export function clock(sec: number): string {
 }
 
 /** 一段的題目：聲音的位置、要聽寫的句子（兩家寫法）、前後兩句和中間不用聽寫的句子 */
-export function relistenUserPrompt(seg: RelistenSegment, clip: { start: number; end: number }, ctx: Pick<RelistenContext, "cues" | "alts">): string {
+export function relistenUserPrompt(seg: RelistenSegment, clip: { start: number; end: number }, ctx: Pick<RelistenContext, "cues" | "alts" | "thirds">): string {
   const { cues } = ctx;
   const alt = (i: number) => ctx.alts?.[i] ?? cues[i].review?.alt ?? "";
   const original = (i: number) => cues[i].review?.original;
@@ -317,6 +332,7 @@ export function relistenUserPrompt(seg: RelistenSegment, clip: { start: number; 
     const o = original(i);
     if (o && o !== cues[i].text) out.push(`  主轉錄原本：${o}`);
     out.push(`  第二家轉錄：${alt(i) || "（沒有）"}`);
+    if (ctx.thirds?.[i]?.trim()) out.push(`  第三家轉錄：${ctx.thirds[i].trim()}`);
   }
   const ctxLine = (i: number) => `  ${i + 1}. ${clock(cues[i].start - clip.start)} ${cues[i].text}`;
   const before = [first - 2, first - 1].filter((i) => i >= 0);
@@ -354,6 +370,14 @@ export const RELISTEN_SCHEMA = {
   required: ["lines"],
 } as const;
 
+/** 不要中文意思的版本 */
+const BRIEF_SCHEMA = (() => {
+  const item = RELISTEN_SCHEMA.properties.lines.items;
+  const { meaning: _m, ...properties } = item.properties;
+  return { ...RELISTEN_SCHEMA, properties: { lines: { type: "array", items: { ...item, properties, required: item.required.filter((k) => k !== "meaning") } } } };
+})();
+type RelistenSchema = typeof RELISTEN_SCHEMA | typeof BRIEF_SCHEMA;
+
 /** 讀 Gemini 的回覆：容許外面包了 ```json，或直接回傳陣列；只收這段要聽寫的編號 */
 export function parseRelisten(raw: string, wanted: number[]): RelistenLine[] {
   const text = raw
@@ -364,10 +388,10 @@ export function parseRelisten(raw: string, wanted: number[]): RelistenLine[] {
   try {
     data = JSON.parse(text);
   } catch {
-    throw new RelistenError("format", "Gemini 回傳的不是 JSON，這段沒有結果。");
+    throw new RelistenError("format", "回傳的不是 JSON，這段沒有結果。");
   }
   const list = Array.isArray(data) ? data : (data as { lines?: unknown })?.lines;
-  if (!Array.isArray(list)) throw new RelistenError("format", "Gemini 回傳的格式不對（找不到 lines），這段沒有結果。");
+  if (!Array.isArray(list)) throw new RelistenError("format", "回傳的格式不對（找不到 lines），這段沒有結果。");
   const want = new Set(wanted);
   const seen = new Set<number>();
   const out: RelistenLine[] = [];
@@ -382,7 +406,7 @@ export function parseRelisten(raw: string, wanted: number[]): RelistenLine[] {
     const unclear = x.unclear === true || !heard;
     out.push({ cue, heard, lang, confident: x.confident === true && !unclear, unclear, meaning: lang === "zh" || typeof x.meaning !== "string" ? "" : x.meaning.trim() });
   }
-  if (!out.length && list.length) throw new RelistenError("format", "Gemini 回傳的編號對不上要聽寫的句子，這段沒有結果。");
+  if (!out.length && list.length) throw new RelistenError("format", "回傳的編號對不上要聽寫的句子，這段沒有結果。");
   return out;
 }
 
@@ -404,6 +428,37 @@ async function callGemini(
   audioB64: string,
   thinkingLevel: string,
   signal?: AbortSignal,
+  timeoutMs = 90_000,
+  provider: RelistenProvider = "gemini",
+  schema: RelistenSchema = RELISTEN_SCHEMA,
+): Promise<{ text: string; input: number; output: number }> {
+  // Gemini 偶爾收了請求卻一直不回；超過時間就自己斷掉，當成連線問題重試，不要整集卡住
+  const ctrl = new AbortController();
+  let late = false;
+  const onAbort = () => ctrl.abort();
+  if (signal?.aborted) ctrl.abort();
+  signal?.addEventListener("abort", onAbort);
+  const timer = setTimeout(() => ((late = true), ctrl.abort()), timeoutMs);
+  try {
+    return await (provider === "openai" ? callOpenAiOnce : callGeminiOnce)(apiKey, model, system, user, audioB64, thinkingLevel, ctrl.signal, schema);
+  } catch (e) {
+    if (late && !signal?.aborted) throw new RelistenError("network", `${provider === "openai" ? "OpenAI" : "Gemini"} 超過 ${Math.round(timeoutMs / 1000)} 秒沒有回應，這段沒有結果。`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+async function callGeminiOnce(
+  apiKey: string,
+  model: string,
+  system: string,
+  user: string,
+  audioB64: string,
+  thinkingLevel: string,
+  signal: AbortSignal,
+  shape: RelistenSchema,
 ): Promise<{ text: string; input: number; output: number }> {
   const o = getClientOverrides();
   const base = o.baseURL ?? "https://generativelanguage.googleapis.com";
@@ -417,7 +472,7 @@ async function callGemini(
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: "user", parts: [{ inlineData: { mimeType: "audio/wav", data: audioB64 } }, { text: user }] }],
         generationConfig: {
-          responseFormat: { text: { mimeType: "APPLICATION_JSON", schema: RELISTEN_SCHEMA } },
+          responseFormat: { text: { mimeType: "APPLICATION_JSON", schema: shape } },
           thinkingConfig: { thinkingLevel },
         },
       }),
@@ -433,7 +488,7 @@ async function callGemini(
     if ((res.status === 400 && /api key/i.test(msg)) || res.status === 401 || res.status === 403) {
       throw new RelistenError("auth", "Gemini 的 API key 無效，請檢查 key 是否正確。");
     }
-    if (res.status === 429) throw new RelistenError("quota", "Gemini 的額度用完，或短時間內送太多次。請稍後再試，或到 Google AI Studio 確認額度和帳單。");
+    if (res.status === 429) throw new RelistenError("quota", `Gemini 的額度用完，或短時間內送太多次。請稍後再試，或到 Google AI Studio 確認額度和帳單。（${(msg.match(/Quota exceeded[\s\S]*/i)?.[0] ?? msg).replace(/\s+/g, " ").slice(0, 400)}）`);
     if (res.status === 413) throw new RelistenError("too_large", "這段聲音太大，超過 Gemini 單次 20 MB 的上限。");
     if (res.status >= 500) throw new RelistenError("other", `Gemini 暫時出錯（${res.status}），請稍後再試。`);
     throw new RelistenError("other", `Gemini：${msg}`.slice(0, 200));
@@ -448,6 +503,62 @@ async function callGemini(
   if (!text.trim()) throw new RelistenError("format", `Gemini 沒有回傳內容${c?.finishReason ? `（${c.finishReason}）` : ""}，這段沒有結果。`);
   const u = data.usageMetadata ?? {};
   return { text, input: u.promptTokenCount ?? 0, output: (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) };
+}
+
+/**
+ * 送一段聲音給 OpenAI 的 Responses API（GPT-6.3 Astra 是目前唯一能在這裡聽聲音的模型，
+ * https://developers.openai.com/api/docs/guides/audio-understanding ）。不留在 OpenAI 的伺服器上（store: false）。
+ */
+async function callOpenAiOnce(
+  apiKey: string,
+  model: string,
+  system: string,
+  user: string,
+  audioB64: string,
+  effort: string,
+  signal: AbortSignal,
+  shape: RelistenSchema,
+): Promise<{ text: string; input: number; output: number }> {
+  const f = getClientOverrides().fetch ?? fetch;
+  const item = shape.properties.lines.items;
+  const schema = { ...shape, additionalProperties: false, properties: { lines: { type: "array", items: { ...item, additionalProperties: false } } } };
+  let res: Response;
+  try {
+    res = await f("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        store: false,
+        reasoning: { effort },
+        instructions: system,
+        input: [{ role: "user", content: [{ type: "input_audio", audio_url: `data:audio/wav;base64,${audioB64}` }, { type: "input_text", text: user }] }],
+        text: { format: { type: "json_schema", name: "relisten", strict: true, schema } },
+      }),
+      signal,
+    });
+  } catch (e) {
+    if (signal.aborted || (e as { name?: string })?.name === "AbortError") throw e;
+    throw new RelistenError("network", "連不到 OpenAI，請確認網路連線，或稍後再試。");
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: { message?: string } | null;
+    output?: { type?: string; content?: { type?: string; text?: string; refusal?: string }[] }[];
+    incomplete_details?: { reason?: string } | null;
+    usage?: { input_tokens?: number; output_tokens?: number };
+  };
+  if (!res.ok) {
+    const msg = data.error?.message ?? `HTTP ${res.status}`;
+    if (res.status === 401 || res.status === 403) throw new RelistenError("auth", "OpenAI 的 API key 無效或沒有權限，請檢查 key。");
+    if (res.status === 429) throw new RelistenError("quota", `OpenAI 的額度用完，或短時間內送太多次。（${msg.slice(0, 200)}）`);
+    if (res.status >= 500) throw new RelistenError("other", `OpenAI 暫時出錯（${res.status}），請稍後再試。`);
+    throw new RelistenError("other", `OpenAI：${msg}`.slice(0, 300));
+  }
+  const parts = (data.output ?? []).filter((o) => o.type === "message").flatMap((o) => o.content ?? []);
+  if (parts.some((p) => p.type === "refusal")) throw new RelistenError("refused", "OpenAI 拒絕處理這段聲音，這幾句維持原本的寫法。");
+  const text = parts.map((p) => (p.type === "output_text" ? (p.text ?? "") : "")).join("");
+  if (!text.trim()) throw new RelistenError("format", `OpenAI 沒有回傳內容${data.incomplete_details?.reason ? `（${data.incomplete_details.reason}）` : ""}，這段沒有結果。`);
+  return { text, input: data.usage?.input_tokens ?? 0, output: data.usage?.output_tokens ?? 0 };
 }
 
 /** 把其他地方丟出的錯誤（例如 llm.ts 的錯誤類別）也換成看得懂的說法 */
@@ -469,7 +580,7 @@ export async function relisten(apiKey: string, segments: RelistenSegment[], ctx:
   const rate = ctx.sampleRate ?? TARGET_SAMPLE_RATE;
   const retries = opts.retries ?? 1;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const system = relistenSystemPrompt(ctx);
+  const system = relistenSystemPrompt(ctx, opts.brief);
   const results: RelistenLine[] = [];
   const failures: RelistenFailure[] = [];
   const usage = { input: 0, output: 0 };
@@ -490,7 +601,7 @@ export async function relisten(apiKey: string, segments: RelistenSegment[], ctx:
       const user = relistenUserPrompt(seg, clip, ctx);
       for (let attempt = 0; ; attempt++) {
         try {
-          const r = await callGemini(apiKey, model, system, user, b64, opts.thinkingLevel ?? "low", opts.signal);
+          const r = await callGemini(apiKey, model, system, user, b64, opts.thinkingLevel ?? "low", opts.signal, opts.timeoutMs, opts.provider, opts.brief ? BRIEF_SCHEMA : RELISTEN_SCHEMA);
           usage.input += r.input;
           usage.output += r.output;
           audioSec += clip.end - clip.start;
@@ -521,7 +632,7 @@ export async function relisten(apiKey: string, segments: RelistenSegment[], ctx:
   await Promise.all(Array.from({ length: Math.max(1, Math.min(opts.concurrency ?? 3, segments.length)) }, worker));
   results.sort((a, b) => a.cue - b.cue);
   failures.sort((a, b) => a.segment - b.segment);
-  return { results, failures, audioSec, usage, costUsd: priceFor(model) ? tokensCost(model, usage.input, usage.output) : null };
+  return { results, failures, audioSec, usage, costUsd: priceFor(model) ? tokensCost(model, usage.input + (opts.provider === "openai" ? audioSec * OPENAI_AUDIO_EXTRA_PER_SEC : 0), usage.output) : null };
 }
 
 // ---------- 套用結果 ----------
@@ -577,7 +688,12 @@ const AUDIO_PRICES: Record<string, { until?: string; in: number; out: number }[]
     { until: "2026-12-31", in: 0.75, out: 3.75 },
     { in: 1.5, out: 7.5 },
   ],
+  // 2026-12-21 查 OpenAI 官方定價頁
+  "gpt-6.3-astra": [{ in: 8, out: 40 }],
 };
+
+/** OpenAI 的聲音每秒約 10 個 token，但計價加倍（官方寫每分鐘算 1,200 個）；用量只回報沒加倍的數字，另外補上 */
+const OPENAI_AUDIO_EXTRA_PER_SEC = 10;
 
 /** Gemini 把每秒聲音算成 32 個 token（官方「音訊理解」文件） */
 export const AUDIO_TOKENS_PER_SEC = 32;
@@ -603,11 +719,13 @@ function tokensCost(model: string, input: number, output: number, at = new Date(
  * 估法：聲音每秒 32 token；每段的提示和名單約 700 token 加上名單字數；每句的題目和上下文約 150 token；
  * 每句回答約 70 token，每段思考（low）約 500 token。價格查不到時回傳 null。
  */
-export function relistenCost(seconds: number, lines: number, opts: { model?: string; segments?: number; glossaryChars?: number; at?: Date } = {}): number | null {
+export function relistenCost(seconds: number, lines: number, opts: { model?: string; segments?: number; glossaryChars?: number; at?: Date; /** 不要中文意思那一欄（PipelineListener 用） */ brief?: boolean } = {}): number | null {
   const model = opts.model ?? DEFAULT_RELISTEN_MODEL;
   const segments = opts.segments ?? lines;
   const perSegment = 700 + (opts.glossaryChars ?? 300) * 1.3;
-  const input = seconds * AUDIO_TOKENS_PER_SEC + segments * perSegment + lines * 150;
-  const output = lines * 70 + segments * 500;
+  // OpenAI 官方寫一分鐘聲音算 1,200 個輸入 token
+  const audioTokens = model.startsWith("gpt-") ? 20 : AUDIO_TOKENS_PER_SEC;
+  const input = seconds * audioTokens + segments * perSegment + lines * 150;
+  const output = lines * (opts.brief ? 45 : 70) + segments * 500;
   return tokensCost(model, input, output, opts.at);
 }

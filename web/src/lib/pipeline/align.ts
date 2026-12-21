@@ -6,6 +6,7 @@ import { lineId } from "./types";
 import { type SegmentOptions, cleanText, displayLength, finishTimes, joinWords, lockedBoundaries, segmentWords, wordsFromSegments } from "../presets";
 import { detectLang } from "../lang";
 import { type NormalizeOptions, normalizeTokens } from "./normalize";
+import { assignWords } from "./textAlign";
 
 export type AlignOptions = {
   /** 斷句參數（optionsFromPreset 的結果） */
@@ -173,20 +174,25 @@ const joinAll = (toks: Tok[]) => toks.reduce((s, t) => joinWords(s, t.text.trim(
 
 /**
  * 把第二家（或任何有時間的轉錄）放進每句的 candidates。
- * - 有逐字時間：照字的時間分（timing word）。
+ * - 有逐字時間：照字的時間分（timing word）；有給 main（斷句用的主稿）時，改成文字和時間一起對齊（見 textAlign.ts），
+ *   兩家的時間差一點點也不會把字放到隔壁句。
  * - 只有片段時間：片段文字依字數平均分配時間，再照時間分（timing segment）。
  * - 只有整段文字：當成一個涵蓋全片的片段，用文字比對分配（見 distributeClipText，timing text-match 或 proportional）。
  * 某句一個字都沒分到，候選文字是空字串（代表這家在這段時間沒聽到東西）。
  */
-export function attachTranscript(lines: LineRecord[], t: SourceTranscript, norm: NormalizeOptions = {}): LineRecord[] {
+export function attachTranscript(lines: LineRecord[], t: SourceTranscript, norm: NormalizeOptions = {}, main?: Pick<SourceTranscript, "words" | "segments">): LineRecord[] {
   if (!lines.length) return lines;
   if (!t.words.length && !t.segments.length) {
     if (!t.text.trim()) return lines.map((l) => putCandidate(l, candidateFrom(t, "", "text-match")));
     return attachClip(lines, t, { start: lines[0].start, end: lines[lines.length - 1].end, text: t.text }, norm);
   }
   const words = wordsOf(t);
-  const by = wordsByTime(lines, words);
   const timing: Candidate["timing"] = t.words.length ? "word" : "segment";
+  if (main?.words.length && t.words.length) {
+    const got = assignWords(lines, wordsOf(main), words, norm);
+    return lines.map((l, i) => putCandidate(l, candidateFrom(t, joinAll(got[i]), timing, majoritySpeaker(got[i]))));
+  }
+  const by = wordsByTime(lines, words);
   return lines.map((l, i) => {
     const got = by.get(i) ?? [];
     return putCandidate(l, candidateFrom(t, joinAll(got), timing, majoritySpeaker(got)));
@@ -278,8 +284,10 @@ export function distributeClipText(lineTexts: string[], lineSpans: { start: numb
  * 片段有逐字時間就照時間分；只有文字就用 distributeClipText（文字比對，對不起來才照時間比例）。
  * 片段外的句子不動。clip.hints 不在這裡用（見 judge.ts 的 markHintOnly）。
  */
-export function attachClip(lines: LineRecord[], t: Pick<SourceTranscript, "source" | "provider" | "model">, clip: ClipTranscript, norm: NormalizeOptions = {}): LineRecord[] {
-  const inside = linesInClip(lines, clip);
+export function attachClip(lines: LineRecord[], t: Pick<SourceTranscript, "source" | "provider" | "model">, clip: ClipTranscript, norm: NormalizeOptions = {}, ids?: string[]): LineRecord[] {
+  // ids：這段聲音就是照這幾句切的（整段都聽時），不用再照時間猜
+  const only = ids ? new Set(ids) : null;
+  const inside = only ? lines.flatMap((l, i) => (only.has(l.id) ? [i] : [])) : linesInClip(lines, clip);
   if (!inside.length) return lines;
   const out = lines.slice();
   if (clip.words?.length) {
@@ -296,8 +304,17 @@ export function attachClip(lines: LineRecord[], t: Pick<SourceTranscript, "sourc
     clip.text,
     norm,
   );
-  inside.forEach((i, k) => (out[i] = putCandidate(out[i], candidateFrom(t, r.texts[k] ?? "", r.timing))));
+  inside.forEach((i, k) => (out[i] = putCandidate(out[i], { ...candidateFrom(t, r.texts[k] ?? "", r.timing), ...(only ? { full: true } : {}) })));
   return out;
+}
+
+/** 把一句一句回答的結果（listen.ts）放進那幾句的候選 */
+export function attachHeard(lines: LineRecord[], t: Pick<SourceTranscript, "source" | "provider" | "model">, heard: { id: string; text: string; lang?: Candidate["lang"] }[]): LineRecord[] {
+  const by = new Map(heard.map((h) => [h.id, h]));
+  return lines.map((l) => {
+    const h = by.get(l.id);
+    return h ? putCandidate(l, { ...candidateFrom(t, h.text, "line"), ...(h.lang ? { lang: h.lang } : {}) }) : l;
+  });
 }
 
 /** 取某一家的候選 */

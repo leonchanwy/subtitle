@@ -419,12 +419,12 @@ export function azureUrl(endpoint: string): string {
 // ---------- 錯誤 ----------
 
 export class TranscribeError extends Error {
-  constructor(
-    message: string,
-    public status = 0,
-    public fatal = true,
-  ) {
+  status: number;
+  fatal: boolean;
+  constructor(message: string, status = 0, fatal = true) {
     super(message);
+    this.status = status;
+    this.fatal = fatal;
   }
 }
 

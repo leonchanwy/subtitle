@@ -74,7 +74,7 @@ export function buildRunResult(p: BuildRunResultInput): RunResult {
 
 const FLAGS: LineFlag[] = ["diverge", "name", "number", "brand", "punchline", "foreign", "novel", "hint-only", "glossary", "short", "long", "speaker-change", "lang-unsure"];
 const STATUSES = ["auto", "needs_review", "reviewed", "marked"];
-const SOURCES = ["main", "second", "third"];
+const SOURCES = ["main", "second", "third", "fourth"];
 const LANGS = ["zh", "ms", "en"];
 const STAGES: StageName[] = ["transcribe-main", "transcribe-second", "align", "glossary", "relisten", "judge", "lock", "translate-zh", "translate-ms", "qc"];
 

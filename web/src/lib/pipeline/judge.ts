@@ -14,8 +14,9 @@ import { HIGH_RISK_FLAGS } from "./flags";
 export const JUDGE_MODEL = "claude-opus-5-5";
 
 /** 候選在提示裡的代號：不寫服務名，免得 Opus 偏向某一家 */
-export const LABEL: Record<CandidateSource, "A" | "B" | "C"> = { main: "A", second: "B", third: "C" };
-const SOURCE_OF: Record<"A" | "B" | "C", CandidateSource> = { A: "main", B: "second", C: "third" };
+export type Label = "A" | "B" | "C" | "D";
+export const LABEL: Record<CandidateSource, Label> = { main: "A", second: "B", third: "C", fourth: "D" };
+const SOURCE_OF: Record<Label, CandidateSource> = { A: "main", B: "second", C: "third", D: "fourth" };
 
 export const DEFAULT_BACKGROUND = "這是馬來西亞的華語節目，主持人和來賓以華語為主，常夾雜馬來文和英文，偶爾有福建話、廣東話的用語。";
 
@@ -52,7 +53,7 @@ export function autoDecide(lines: LineRecord[], o: NeedOptions = {}): LineRecord
 // ---------- 第三家只出現在提示裡的詞 ----------
 
 /**
- * 第三家的結果裡出現前兩家都沒有、但給第三家的提示（名詞、背景）裡有的詞，第三家的候選記下 hintOnly、句子加 hint-only 旗標。
+ * 第三家或重聽（fourth）的結果裡出現其他家都沒有、但給它的提示（名詞、背景）裡有的詞，那份候選記下 hintOnly、句子加 hint-only 旗標。
  * 提示裡的詞用統一後的寫法比對；太短的詞（一個中文字、兩個字母以下的英文）不算，避免誤判。
  */
 export function markHintOnly(lines: LineRecord[], hints: string[], o: NormalizeOptions = {}): LineRecord[] {
@@ -62,14 +63,20 @@ export function markHintOnly(lines: LineRecord[], hints: string[], o: NormalizeO
   const uniq = [...new Map(hintToks.map((t) => [t.join(" "), t])).values()];
   if (!uniq.length) return lines;
   return lines.map((l) => {
-    const third = l.candidates.find((c) => c.source === "third");
-    if (!third?.text.trim()) return l;
-    const tt = normalizeTokens(third.text, o);
-    const others = l.candidates.filter((c) => c.source !== "third").map((c) => normalizeTokens(c.text, o));
-    const only = uniq.filter((h) => hasRun(tt, h) && !others.some((x) => hasRun(x, h))).map((h) => joinTokens(h));
-    if (!only.length) return l;
-    const out = addFlag({ ...l, candidates: l.candidates.map((c) => (c === third ? { ...c, hintOnly: only } : c)) }, "hint-only");
-    out.flagNotes = { ...out.flagNotes, "hint-only": `C 的「${only.join("、")}」只出現在給它的提示裡` };
+    const toks = new Map(l.candidates.map((c) => [c, normalizeTokens(c.text, o)]));
+    const found: string[] = [];
+    const notes: string[] = [];
+    const candidates = l.candidates.map((c) => {
+      if ((c.source !== "third" && c.source !== "fourth") || !c.text.trim()) return c;
+      const only = uniq.filter((h) => hasRun(toks.get(c)!, h) && !l.candidates.some((x) => x !== c && hasRun(toks.get(x)!, h))).map((h) => joinTokens(h));
+      if (!only.length) return c;
+      found.push(...only);
+      notes.push(`${LABEL[c.source]} 的「${only.join("、")}」只出現在給它的提示裡`);
+      return { ...c, hintOnly: only };
+    });
+    if (!found.length) return l;
+    const out = addFlag({ ...l, candidates }, "hint-only");
+    out.flagNotes = { ...out.flagNotes, "hint-only": notes.join("；") };
     return out;
   });
 }
@@ -92,17 +99,21 @@ export type JudgeContext = {
   background?: string;
   /** 名詞表的「聽錯=正確」，提示裡列出來 */
   replacements?: [string, string][];
+  /** 斷句風格的寫法規則（Preset.judgeRules），例如連講只寫一次 */
+  style?: string[];
+  /** 有 D：直接聽聲音、看過其他家和前後文再一句一句重聽的模型（listen.ts） */
+  listened?: boolean;
 };
 
 /** 系統提示：固定的規則、節目背景、名詞、腳本摘要（整集都一樣，放進 prompt cache） */
 export function judgeSystemPrompt(ctx: JudgeContext): string {
   const lines = [
-    "你是字幕原文的定稿員。每句話有兩到三家語音辨識服務在同一段時間聽到的內容，標成 A、B、C（代號沒有先後或好壞之分）。你的工作是決定這句實際講了什麼。",
+    "你是字幕原文的定稿員。每句話有兩到四家語音辨識服務在同一段時間聽到的內容，標成 A、B、C、D（代號沒有先後或好壞之分）。你的工作是決定這句實際講了什麼。",
     `節目背景：${ctx.background?.trim() || DEFAULT_BACKGROUND}原話照實寫：華語寫繁體中文，馬來文和英文照原話用拉丁字母寫，不要翻譯、不要把馬來文寫成諧音中文，也不要把中文改寫成書面語。`,
     "",
     "規則：",
     "1. 每句回一筆，用輸入給的 id，不能新增、刪除或合併句子，也不能改時間（時間只是讓你知道前後順序）。",
-    "2. 有一家的寫法對，pick 填那一家的代號（A、B 或 C），text 留空字串。",
+    "2. 有一家的寫法對，pick 填那一家的代號（A、B、C 或 D），text 留空字串。",
     "3. 每家都有一部分對（例如 A 的前半和 B 的後半），或候選前後多了、少了一兩個字（時間沒對準，旁邊句子的字跑進來），pick 填 none，text 寫你定案的整句。text 只能用候選裡出現過的字和詞，加上名詞表的正確寫法；不要補任何一家都沒有的字。",
     "4. lang 填這句主要講的語言：zh 華語、ms 馬來文、en 英文。華語句子裡夾幾個英文或馬來文詞照常算 zh。",
     "5. confidence：high 是聽寫結果和上下文都支持；medium 是比較合理但沒把握；low 是猜的（例如各家都不通、名字對不上）。不確定就填 low，會留給人聽。",
@@ -112,6 +123,11 @@ export function judgeSystemPrompt(ctx: JudgeContext): string {
     "9. 標了「時間比例分的」的候選，是那家只給了整段文字、程式照時間比例分到這句的，字可能屬於前後句，只當參考。",
     "10. 「前後文」是已經定案的句子，只用來理解意思，不用回。",
   ];
+  if (ctx.listened)
+    lines.push(
+      "11. D 是另一個模型直接聽這段聲音、看過其他家的寫法和前後文之後重新聽寫的，不是獨立的一票。其他家不一致時，D 支持哪一個通常就採哪一個；你沒把握（會填 medium 或 low）的時候也採 D。D 聽到名詞表裡的名字，而其他家在同一個位置是發音相近、讀不通的字時，採 D（這時不受第 8 條限制）。D 漏掉半句、把旁邊句子的話寫進來，或只是把話改得比較順時，照其他家。",
+    );
+  if (ctx.style?.length) lines.push("", "字幕的寫法（在照原話寫的前提下）：", ...ctx.style.map((s) => `- ${s}`), "要照這些寫法刪掉重複的字時，pick 填 none，text 寫刪好的整句。");
   if (ctx.terms.length) lines.push("", `名詞表（人名、品牌、地名等的正確寫法；聽起來像這些詞時照這裡寫）：${[...new Set(ctx.terms)].join("、")}`);
   if (ctx.replacements?.length) lines.push("", `常被聽錯的寫法（聽錯 → 正確）：${ctx.replacements.map(([a, b]) => `${a} → ${b}`).join("、")}`);
   if (ctx.scriptSummary?.trim()) {
@@ -138,13 +154,13 @@ export function clock(sec: number): string {
 /** 一句要判斷的句子在提示裡的樣子 */
 function lineBlock(l: LineRecord): string {
   const head = `[${l.id}] ${clock(l.start)}–${clock(l.end)}${l.speaker ? ` 說話者 ${l.speaker}` : ""}${l.lang ? `｜程式猜的語言：${LANG_LABEL[l.lang]}` : ""}`;
-  const order: CandidateSource[] = ["main", "second", "third"];
+  const order: CandidateSource[] = ["main", "second", "third", "fourth"];
   const rows = order
     .map((s) => l.candidates.find((c) => c.source === s))
     .filter((c): c is NonNullable<typeof c> => !!c)
     .map((c) => {
       const notes: string[] = [];
-      if (c.source === "third") notes.push("只重聽了這一小段");
+      if (c.source === "third" && !c.full) notes.push("只重聽了這一小段");
       if (c.timing === "proportional") notes.push("時間比例分的");
       if (c.hintOnly?.length) notes.push(`「${c.hintOnly.join("、")}」只出現在提示裡`);
       return `  ${LABEL[c.source]}：${c.text.trim() || "（沒聽到）"}${notes.length ? `（${notes.join("；")}）` : ""}`;
@@ -179,7 +195,7 @@ export function judgeUserPrompt(batch: LineRecord[], all: LineRecord[]): string 
 }
 
 /** structured output 的格式：pick 沒有選任何一家時填 "none"（程式轉成 null） */
-export function judgeSchema(ids: string[]) {
+export function judgeSchema(ids: string[], labels: Label[] = ["A", "B", "C"]) {
   return {
     type: "object",
     properties: {
@@ -189,7 +205,7 @@ export function judgeSchema(ids: string[]) {
           type: "object",
           properties: {
             id: { type: "string", enum: ids },
-            pick: { type: "string", enum: ["A", "B", "C", "none"] },
+            pick: { type: "string", enum: [...labels, "none"] },
             text: { type: "string" },
             lang: { type: "string", enum: ["zh", "ms", "en"] },
             confidence: { type: "string", enum: ["high", "medium", "low"] },
@@ -206,10 +222,10 @@ export function judgeSchema(ids: string[]) {
 }
 
 /** Opus 的一筆回覆 */
-export type JudgeReply = { id: string; pick: "A" | "B" | "C" | null; text: string; lang: Lang; confidence: Confidence; reason: string };
+export type JudgeReply = { id: string; pick: Label | null; text: string; lang: Lang; confidence: Confidence; reason: string };
 
 /** 讀 Opus 的回覆：只留這批的 id、格式對的、每個 id 第一筆 */
-export function parseJudge(raw: string, ids: string[]): JudgeReply[] {
+export function parseJudge(raw: string, ids: string[], labels: Label[] = ["A", "B", "C"]): JudgeReply[] {
   let j: { lines?: unknown };
   try {
     j = JSON.parse(raw) as { lines?: unknown };
@@ -224,7 +240,7 @@ export function parseJudge(raw: string, ids: string[]): JudgeReply[] {
     if (!x || typeof x !== "object") continue;
     const id = x.id;
     if (typeof id !== "string" || !want.has(id) || seen.has(id)) continue;
-    const pick = x.pick === "A" || x.pick === "B" || x.pick === "C" ? x.pick : x.pick === "none" || x.pick === null ? null : undefined;
+    const pick = labels.includes(x.pick as Label) ? (x.pick as Label) : x.pick === "none" || x.pick === null ? null : undefined;
     const lang = x.lang === "zh" || x.lang === "ms" || x.lang === "en" ? x.lang : undefined;
     const conf = x.confidence === "high" || x.confidence === "medium" || x.confidence === "low" ? x.confidence : undefined;
     if (pick === undefined || !lang || !conf || typeof x.text !== "string") continue;
@@ -260,8 +276,7 @@ const CONF_RANK: Record<Confidence, number> = { low: 0, medium: 1, high: 2 };
  * 把 Opus 的回覆套用到句子上。時間碼、句子數量都不變。
  * - pick 是 A／B／C：定案原文用那一家的原文（簡體先轉繁體，再照標點規則清理）；
  * - pick 是 null：用 text（同樣清理）；text 裡有所有候選都沒有的字，加 novel 旗標、status needs_review；
- * - 選的候選或 text 用了只出現在提示裡的詞（hint-only）：不直接採用，原文維持原本的（主稿或名詞表換過的），
- *   Opus 的寫法記在 decision.proposed，status needs_review；
+ * - 選的候選或 text 用了只出現在提示裡的詞（hint-only）：照樣套用，信心改成 low、status needs_review；
  * - confidence low：status needs_review（定案照樣套用）；
  * - 這批該回卻沒回的句子：原文不動，status needs_review，decision 理由寫「Opus 沒有回這句」。
  * 定案後 lang 改成 Opus 給的語言，拿掉 lang-unsure。
@@ -290,28 +305,26 @@ export function applyJudgement(lines: LineRecord[], replies: JudgeReply[], asked
     const notes = { ...out.flagNotes };
     delete notes.novel;
     delete notes["lang-unsure"];
-    let conf = r.confidence;
+    const conf = r.confidence;
     let status: LineRecord["status"] = conf === "low" ? "needs_review" : "auto";
     const decision: Decision = { by: "opus", picked: r.pick ? SOURCE_OF[r.pick] : null, confidence: conf, reason: r.reason };
-    const hintOnly = l.candidates.find((c) => c.source === "third")?.hintOnly ?? [];
+    const hintOnly = [...new Set(l.candidates.flatMap((c) => c.hintOnly ?? []))];
     const textToks = normalizeTokens(text, o.normalize);
-    const usesHint = hintOnly.some((h) => hasRun(textToks, compareTokens(h))) || (r.pick === "C" && hintOnly.length > 0);
+    const usesHint = hintOnly.some((h) => hasRun(textToks, compareTokens(h))) || !!cand?.hintOnly?.length;
+    // Opus 的決定一律直接套用（Leon 2026-12-21）；下面兩種情況另外標成要人聽
+    out.source = text;
     if (usesHint) {
-      decision.proposed = text;
       decision.confidence = "low";
-      decision.reason = `${r.reason}（用了只出現在提示裡的「${hintOnly.join("、")}」，沒有直接套用）`;
+      decision.reason = `${r.reason}（「${hintOnly.join("、")}」只有看過名單的那家這樣寫，請聽一下）`;
       status = "needs_review";
-    } else {
-      out.source = text;
-      if (!r.pick) {
-        const novel = novelTokens(text, l.candidates.map((c) => c.text), o.terms, o.normalize);
-        if (novel.length) {
-          out = addFlag(out, "novel");
-          notes.novel = `候選裡沒有：${novel.join("、")}`;
-          status = "needs_review";
-          if (CONF_RANK[conf] > CONF_RANK.medium) conf = "medium";
-          decision.confidence = conf;
-        }
+    }
+    if (!r.pick) {
+      const novel = novelTokens(text, l.candidates.map((c) => c.text), o.terms, o.normalize);
+      if (novel.length) {
+        out = addFlag(out, "novel");
+        notes.novel = `候選裡沒有：${novel.join("、")}`;
+        status = "needs_review";
+        if (CONF_RANK[decision.confidence] > CONF_RANK.medium) decision.confidence = "medium";
       }
     }
     out.decision = decision;
@@ -343,7 +356,7 @@ export type JudgeOptions = JudgeContext &
   };
 
 export type JudgeUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null };
-export type JudgeOutcome = { lines: LineRecord[]; asked: number; failures: { ids: string[]; message: string }[]; usage: JudgeUsage };
+export type JudgeOutcome = { lines: LineRecord[]; asked: number; failures: { ids: string[]; message: string }[]; usage: JudgeUsage; /** 整集通讀（readthrough.ts）：改了幾處；沒做成時的原因 */ read?: { fixed: number; failure?: string } };
 
 /** 把要判斷的句子分批（依時間順序） */
 export function judgeBatches(ids: string[], size = 40): string[][] {
@@ -376,6 +389,7 @@ export async function judgeLines(input: LineRecord[], o: JudgeOptions): Promise<
   async function worker() {
     while (next < batches.length) {
       const batchIds = batches[next++];
+      const labels: Label[] = o.listened ? ["A", "B", "C", "D"] : ["A", "B", "C"];
       const batch = batchIds.map((id) => lines.find((l) => l.id === id)!).filter(Boolean);
       try {
         const res = await client.beta.messages.create(
@@ -384,7 +398,7 @@ export async function judgeLines(input: LineRecord[], o: JudgeOptions): Promise<
             max_tokens: 16000,
             betas: ["server-side-fallback-2026-07-01"],
             fallbacks: "default",
-            output_config: { effort: o.effort ?? "medium", format: { type: "json_schema", schema: judgeSchema(batchIds) as unknown as Record<string, unknown> } },
+            output_config: { effort: o.effort ?? "medium", format: { type: "json_schema", schema: judgeSchema(batchIds, labels) as unknown as Record<string, unknown> } },
             system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
             messages: [{ role: "user", content: judgeUserPrompt(batch, lines) }],
           },
@@ -397,7 +411,7 @@ export async function judgeLines(input: LineRecord[], o: JudgeOptions): Promise<
         usage.cacheReadTokens += u.cache_read_input_tokens ?? 0;
         usage.cacheWriteTokens += u.cache_creation_input_tokens ?? 0;
         const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
-        lines = applyJudgement(lines, parseJudge(text, batchIds), batchIds, o);
+        lines = applyJudgement(lines, parseJudge(text, batchIds, labels), batchIds, o);
       } catch (e) {
         const err = e as Error & { status?: number; name?: string };
         if (err?.name === "AbortError" || e instanceof JudgeError || err?.status === 401 || err?.status === 403) throw e;

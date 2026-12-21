@@ -61,18 +61,19 @@ export function opusCost(minutes: number, withAlt: boolean, mixed = false): numb
 /** 新流程估算用：每分鐘大約幾句（中文每秒約 4 個字、每句平均 6 個字） */
 export const LINES_PER_MINUTE = 40;
 /**
- * 新流程估算用：要送 Opus 判斷的句子比例（只是假設，實際看各家差多少）。
- * 有對照：兩家寫法不一樣（含小差異）加上人名、數字、品牌、笑點，抓三成五；
- * 只有一家：只有高風險和分不出語言的句子，抓一成五。
+ * 新流程估算用：要送 Opus 判斷的句子比例（實際看各家差多少）。
+ * 有對照：兩家寫法不一樣（含小差異）加上人名、數字、品牌、笑點。2026-12-21 用 CCY 長影片實測兩組各 5 分鐘，是 57% 和 59%，抓六成；
+ * 只有一家：只有高風險和分不出語言的句子，抓一成五（假設，沒有實測）。
  */
-export const JUDGE_SHARE = { dual: 0.35, single: 0.15 } as const;
+export const JUDGE_SHARE = { dual: 0.6, single: 0.15 } as const;
 
 /**
  * Opus 判斷 asked 句的費用（新流程，見 pipeline/judge.ts）：
  * 每 40 句一批；每批送系統提示（規則、節目背景、名詞表、腳本摘要，約 2,000 token；整集一樣會被快取，這裡照原價算，偏高），
  * 每句送「編號、時間、說話者、語言」約 40 token，每家候選約 8 token（平均 6 個字），前後文約 60 token；
  * 回傳每句約 45 token 的 JSON，每批另外抓 800 token 思考。
- * candidates：每句平均幾家候選（第三家只聽一部分，算 0.4 家）。
+ * candidates：每句平均幾家候選（第三家只聽分歧片段時算 0.4 家）。
+ * 2026-12-21 實測 120 句、四家候選：送出 21,594、回傳 7,539 token，和這個算法差不到 5%。
  */
 export function judgeCostFor(asked: number, candidates = 2, model = "claude-opus-5-5"): number {
   if (asked <= 0) return 0;
@@ -82,10 +83,34 @@ export function judgeCostFor(asked: number, candidates = 2, model = "claude-opus
   return llmCost(model, input, output) ?? 0;
 }
 
-/** 新流程整集的 Opus 判斷估算：句數 × 要判斷的比例（JUDGE_SHARE） */
-export function judgeCost(minutes: number, o: { second: boolean; third?: boolean }): number {
+/** 整集通讀（pipeline/readthrough.ts）：每句約送 22 token，思考加回覆每句約 8 token，每次呼叫另加固定提示和思考 */
+export function readCostFor(lines: number, model = "claude-opus-5-5"): number {
+  if (lines < 2) return 0;
+  const calls = Math.ceil(lines / 350);
+  return llmCost(model, lines * 22 + calls * 1200, lines * 8 + calls * 800) ?? 0;
+}
+
+/** 新流程整集的 Opus 判斷估算：句數 × 要判斷的比例（JUDGE_SHARE），加上整集通讀 */
+export function judgeCost(minutes: number, o: { second: boolean; third?: boolean; /** 第三家整段都聽 */ thirdAll?: boolean; listener?: boolean }): number {
   const asked = minutes * LINES_PER_MINUTE * (o.second ? JUDGE_SHARE.dual : JUDGE_SHARE.single);
-  return judgeCostFor(asked, 1 + (o.second ? 1 : 0) + (o.third ? 0.4 : 0));
+  return judgeCostFor(asked, 1 + (o.second ? 1 : 0) + (o.third ? (o.thirdAll ? 1 : 0.4) : 0) + (o.listener ? 1 : 0)) + readCostFor(minutes * LINES_PER_MINUTE);
+}
+
+/**
+ * 重聽（pipeline/listen.ts）的估算：每分鐘影片大約送出 5,400、回傳 700 token。
+ * 2026-12-21 用 CCY 長影片實測兩組各 5 分鐘：GPT-6.3 Astra 花 US$0.352 和 US$0.359（聲音的 token 已經算進去）。
+ */
+export function listenCost(minutes: number, model: string): number | null {
+  return llmCost(model, minutes * 5400, minutes * 700);
+}
+
+/**
+ * 全中文版、雙語翻譯（pipeline/translate.ts）跑之前的估算。2026-12-21 用 CCY 長影片實測：全中文版只有夾雜外語或講價錢的句子送模型，
+ * 5 分鐘送約 45 句、輸入約 6,400、輸出約 3,200 token，花 US$0.08–0.09。雙語每一句都要寫馬來文，句數大約四倍，是照句數推算的，沒有實測。
+ */
+export function lockedTranslateCost(minutes: number, target: "zh" | "bilingual", model: string): number | null {
+  const times = target === "zh" ? 1 : 4;
+  return llmCost(model, minutes * 1300 * times, minutes * 640 * times);
 }
 
 /** 改成只回傳修改之前（整份重寫）的估算，報告比較用 */
@@ -126,7 +151,7 @@ export function scriptCost(model: string, chars: number): number | null {
 
 export type CostLine = { total: number; parts: { label: string; usd: number | null }[]; unknown: string[] };
 
-/** 第三家（只聽分歧片段）預估要重聽的時間比例：假設一成五（含每段前後的上下文），實際看兩家差多少 */
+/** 第三家只聽分歧片段時，預估要重聽的時間比例：假設一成五（含每段前後的上下文），實際看兩家差多少 */
 export const THIRD_SHARE = 0.15;
 
 type CostService = { id: ProviderId; model: string; label: string };
@@ -140,9 +165,13 @@ export function estimate(o: {
   main: CostService;
   second?: CostService | null;
   third?: (CostService & { share?: number }) | null;
+  /** 重聽：聽著聲音比對各家寫法的模型 */
+  listener?: { model: string; label: string } | null;
   opus: boolean;
   /** 新流程：Opus 只判斷要看的句子（取代 opus 的整份校對估算） */
   judge?: boolean;
+  /** 一次寫定稿（取代重聽和判斷） */
+  composer?: { model: string; label: string } | null;
   mixed?: boolean;
   terms?: boolean;
   script?: { model: string; label: string; chars: number } | null;
@@ -156,7 +185,9 @@ export function estimate(o: {
   add(o.main.label, sttCost(o.main.id, o.main.model, o.minutes, { terms: o.terms }));
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes, { terms: o.terms }));
   if (o.third) add(o.third.label, sttCost(o.third.id, o.third.model, o.minutes * (o.third.share ?? THIRD_SHARE)));
-  if (o.judge) add("Claude Opus", judgeCost(o.minutes, { second: !!o.second, third: !!o.third }));
+  if (o.listener) add(o.listener.label, listenCost(o.minutes, o.listener.model));
+  if (o.composer) add(o.composer.label, composeCostFor(Math.round(o.minutes * LINES_PER_MINUTE), o.minutes, o.composer.model));
+  if (o.judge) add("Claude Opus", judgeCost(o.minutes, { second: !!o.second, third: !!o.third, thirdAll: (o.third?.share ?? THIRD_SHARE) >= 1, listener: !!o.listener }));
   else if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
   if (o.script) add(o.script.label, scriptCost(o.script.model, o.script.chars));
   return { total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), parts, unknown };
@@ -180,11 +211,32 @@ export const LLM_PRICES: Record<string, { in: number; out: number }> = {
   "gemini-3.8-flash": { in: 0.75, out: 3.75 },
   "gemini-3.6-flash": { in: 1.5, out: 7.5 },
   "gemini-3.5-flash-lite": { in: 0.3, out: 2.5 },
+  "gemini-helium": { in: 1.5, out: 7.5 },
 };
 
 export function llmCost(model: string, inputTokens: number, outputTokens: number): number | null {
   const p = LLM_PRICES[model];
   return p ? (inputTokens * p.in + outputTokens * p.out) / 1e6 : null;
+}
+
+/** 讀快取的 token 是輸入價的幾倍（各家官方定價頁，2026-12-21） */
+const CACHED_RATE: Record<string, number> = { "gpt-6.3-astra": 0.05, "gemini-helium": 0.05 };
+
+/** 一次寫定稿（pipeline/compose.ts）的實際費用：inputTokens 包含讀快取的部分 */
+export function composeModelCost(model: string, u: { inputTokens: number; outputTokens: number; cachedTokens: number }): number | null {
+  return llmCost(model, u.inputTokens - u.cachedTokens * (1 - (CACHED_RATE[model] ?? 0.1)), u.outputTokens);
+}
+
+/**
+ * 一次寫定稿跑之前的估算。2026-12-21 用兩集 CCY 長影片實測：
+ * 固定提示每批約 2,300 token；聲音每分鐘 GPT-6.3 Astra 約 1,200、Gemini 約 1,920 token；
+ * 每句送出約 20、寫回約 10 token（Gemini 加上思考約 18）。
+ */
+export function composeCostFor(lines: number, minutes: number, model: string): number | null {
+  if (lines <= 0) return 0;
+  const gemini = model.startsWith("gemini");
+  const batches = Math.max(1, Math.ceil(Math.max(lines / 200, minutes / 4)));
+  return llmCost(model, minutes * (gemini ? 1920 : 1200) + batches * 2300 + lines * 20, lines * (gemini ? 18 : 10));
 }
 
 /** 從 SRT 文字算字幕條數和字數（不含編號和時間）。 */

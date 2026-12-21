@@ -81,11 +81,8 @@ describe("讀 Premiere 的 .kys", () => {
 ${item(0, "cmd.set.marker", ch("m"))}
 ${item(1, "cmd.marker.gotomarker.previous", ch("a"), { opt: true, shift: true })}
 ${item(2, "cmd.marker.gotomarker.next", ch("s"), { opt: true, shift: true })}
-${item(3, "cmd.multicam.choose.camera.2", ch("2"), { shift: true })}
 </context.global></shortcuts></PremiereData>`;
     const { bindings } = parseKys(kys);
-    // 多機位選第 2 台攝影機 = 用第 2 個版本
-    expect(actionFor(press("Digit2", { shift: true }), bindings, true)).toBe("pick2");
     expect(actionFor(press("KeyM"), bindings, true)).toBe("toggleMark");
     expect(actionFor(press("KeyA", { alt: true, shift: true }), bindings, true)).toBe("prevMark");
     expect(actionFor(press("KeyS", { alt: true, shift: true }), bindings, true)).toBe("nextMark");
@@ -98,7 +95,7 @@ ${item(3, "cmd.multicam.choose.camera.2", ch("2"), { shift: true })}
 });
 
 describe("快速校對的鍵", () => {
-  it("預設鍵：A、S 上下句，M 標記，Shift+A／S 上下標記，< > 速度，D 聽前後，1／2／3 選版本，而且沒有兩個動作用同一個鍵", () => {
+  it("預設鍵：A、S 上下句，M 標記，Shift+A／S 上下標記，< > 速度，D 聽前後，F 沒問題，而且沒有兩個動作用同一個鍵", () => {
     const sigs = Object.values(DEFAULT_BINDINGS).flatMap((bs) => bs.map(bindingKey));
     expect(new Set(sigs).size).toBe(sigs.length);
     expect(actionFor(press("KeyA"), DEFAULT_BINDINGS, false)).toBe("prevCuePlay");
@@ -107,7 +104,18 @@ describe("快速校對的鍵", () => {
     expect(actionFor(press("KeyM", { alt: true }), DEFAULT_BINDINGS, false)).toBe("merge");
     expect(actionFor(press("KeyS", { shift: true }), DEFAULT_BINDINGS, false)).toBe("nextMark");
     expect(actionFor(press("Period", { shift: true }), DEFAULT_BINDINGS, false)).toBe("speedUp");
-    expect(actionFor(press("Digit3"), DEFAULT_BINDINGS, false)).toBe("pick3");
+    expect(actionFor(press("KeyF"), DEFAULT_BINDINGS, false)).toBe("acceptSuggestion");
+    expect(actionFor(press("Enter", { ctrl: true }), DEFAULT_BINDINGS, false)).toBe("acceptSuggestion");
+  });
+
+  it("舊的存檔有已經拿掉的動作（選版本）：不讀進來，也不佔住按鍵", () => {
+    const k = (code: string) => ({ code, mod: false, alt: false, shift: false, ctrl: false });
+    localStorage.setItem("atsub.shortcuts", JSON.stringify({ name: "舊.kys", bindings: { pick1: [k("KeyF")], keepOriginal: [k("KeyG")] }, found: ["pick1"] }));
+    const got = loadShortcuts()!;
+    expect(Object.keys(got.bindings)).not.toContain("pick1");
+    expect(got.found).toEqual([]);
+    expect(actionFor(press("KeyF"), got.bindings, false)).toBe("acceptSuggestion");
+    localStorage.removeItem("atsub.shortcuts");
   });
 
   it("舊的 .kys 存檔沒有新動作：補預設鍵，但不搶存檔已經用掉的鍵", () => {

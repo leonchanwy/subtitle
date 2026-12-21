@@ -10,24 +10,27 @@ import { downloadText } from "../lib/srt";
 import {
   type GlossarySuggestion,
   type ProofCue,
-  type Version,
+  CONFIDENCE_LABEL,
   SPEEDS,
-  applyVersion,
+  confirmCue,
   correctionsCsv,
+  isMedium,
+  levelOf,
   loadCorrections,
   loadSpeed,
   logCorrection,
+  lowerConfidence,
   markedIndexes,
+  needsCheck,
   nextMarked,
+  otherHearings,
   saveSpeed,
   stepCue,
   stepSpeed,
   suggestGlossary,
   toggleMark,
-  versionsOf,
 } from "../lib/proofread";
 import { LANG_LABEL, LANG_NAME, nextLang } from "../lib/lang";
-import { RISK_LABEL, assignSpeaker, riskFlags, speakerLabel } from "../lib/lineCues";
 import { breakpoints, detectCuts, searchRanges, snapToCuts } from "../lib/shotcut";
 import { etaText, readyFor, scannedSeconds, snapWithTable } from "../lib/cutscan";
 import type { CutScanView } from "../lib/useCutScan";
@@ -135,7 +138,8 @@ function playMedia(el: HTMLMediaElement) {
 
 const speedLabel = (v: number) => `${v}×`;
 
-export const needsCheck = (c: ReviewedCue) => (!!c.review && !c.review.resolved && c.review.status === "unsure") || !!c.langUnsure;
+/** 清單看哪些句子：要你確認的、信心中等的、全部 */
+type View = "check" | "medium" | "all";
 
 export default function SubtitlePreview({
   file,
@@ -154,7 +158,6 @@ export default function SubtitlePreview({
   fresh = false,
   glossary,
   onAddGlossary,
-  speakerChoices,
 }: {
   file: File;
   cues: ProofCue[];
@@ -181,8 +184,6 @@ export default function SubtitlePreview({
   glossary?: Glossary;
   /** 使用者按了「加進名詞表」 */
   onAddGlossary?: (s: GlossarySuggestion) => void;
-  /** 指定說話者是誰時的選單（這集人名、腳本人名）；有給才顯示「這是誰」 */
-  speakerChoices?: string[];
 }) {
   const [fallback, setFallback] = useState<Blob | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -233,19 +234,13 @@ export default function SubtitlePreview({
   const [time, setTime] = useState(0);
   const [aspect, setAspect] = useState(kind === "short" ? 9 / 16 : 16 / 9);
   const [selected, setSelected] = useState(0);
-  const [onlyFlags, setOnlyFlags] = useState(false);
+  /** 使用者點的分頁；還沒點過就自動：有要確認的先看要確認的，確認完了看全部 */
+  const [pickedView, setView] = useState<View | null>(null);
   /** 只看使用者按 M 標記的句子 */
   const [onlyMarks, setOnlyMarks] = useState(false);
-  const [speakerFilter, setSpeakerFilter] = useState<string | null>(null);
-  /** 只看有人名、數字、品牌、笑點旗標的句子 */
-  const [onlyRisk, setOnlyRisk] = useState(false);
-  /** 正在指定「這是誰」的那一句 */
-  const [naming, setNaming] = useState<number | null>(null);
   const [speed, setSpeedState] = useState(() => loadSpeed());
   const speedRef = useRef(speed);
   speedRef.current = speed;
-  /** 剛剛選了某一家的版本：可以復原 */
-  const [picked, setPicked] = useState<{ i: number; before: string; after: string; label: string } | null>(null);
   /** 改的像名詞時，提示加進名詞表 */
   const [glossHint, setGlossHint] = useState<GlossarySuggestion | null>(null);
   const [glossAdded, setGlossAdded] = useState<string | null>(null);
@@ -333,10 +328,11 @@ export default function SubtitlePreview({
   const shown = active >= 0 ? cues[active] : null;
   const flagged = cues.map((c, i) => (needsCheck(c) ? i : -1)).filter((i) => i >= 0);
   const marks = markedIndexes(cues);
-  const speakers = [...new Set(cues.map((c) => c.speaker).filter((x): x is string => !!x))];
-  const speakerShown = (id: string) => cues.find((c) => c.speaker === id && c.speakerName)?.speakerName ?? speakerLabel(id);
-  const risky = cues.map((c, i) => (riskFlags(c).length ? i : -1)).filter((i) => i >= 0);
-  const reviewed = cues.some((c) => c.review);
+  const medium = cues.flatMap((c, i) => (isMedium(c) ? [i] : []));
+  // 沒有請 AI 判斷時（只有程式猜的語言沒把握）照舊看全部
+  const view: View = pickedView ?? (flagged.some((i) => cues[i].review) ? "check" : "all");
+  /** 一句一句處理的清單：「信心中等」分頁就是信心中等的句子，其他都是要確認的 */
+  const queue = view === "medium" ? medium : flagged;
 
   // 選到的那一句捲到清單可見範圍（只捲清單，不捲整頁）
   useEffect(() => {
@@ -364,7 +360,7 @@ export default function SubtitlePreview({
   // 外面要求跳到某一句（例如在交片前檢查點一個問題）
   useEffect(() => {
     if (!jumpTo || !cues[jumpTo.i]) return;
-    if (!needsCheck(cues[jumpTo.i])) setOnlyFlags(false);
+    if (!needsCheck(cues[jumpTo.i])) setView("all");
     seek(jumpTo.i);
   }, [jumpTo?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = () => (active >= 0 ? active : Math.min(selected, cues.length - 1));
@@ -548,33 +544,44 @@ export default function SubtitlePreview({
     playCue(to);
   }
   /** 一次人手修正：記進修正紀錄；改的像名詞就提示加進名詞表 */
-  function noteCorrection(i: number, from: string, to: string, how: "typed" | "picked", pick?: Version["kind"]) {
+  function noteCorrection(i: number, from: string, to: string) {
     if (from === to) return;
     const c = cuesRef.current[i];
-    void logCorrection({ file: file.name, start: c?.start ?? 0, from, to, how, ...(pick ? { pick } : {}) });
+    void logCorrection({ file: file.name, start: c?.start ?? 0, from, to, how: "typed" });
     setCorrCount((n) => n + 1);
     setGlossAdded(null);
     setGlossHint(onAddGlossary ? suggestGlossary(from, to, glossary) : null);
   }
-  /** 1／2／3：用某一家的版本取代這句（可以復原） */
-  function pickVersion(i: number, n: 1 | 2 | 3) {
-    const c = cues[i];
-    const v = c && versionsOf(c).find((x) => x.n === n);
-    if (!c || !v || v.text === c.text) return;
-    const next = cues.slice();
-    next[i] = applyVersion(c, v);
-    commit(next);
-    setPicked({ i, before: c.text, after: v.text, label: v.label });
-    noteCorrection(i, c.text, v.text, "picked", v.kind);
+  /** 離開一句時才比較有沒有改，打字途中不跳提示；切開或合併了就不算改字。人改過的字就是確認過了 */
+  function finishTyping(i: number) {
+    const f = focusText.current;
+    focusText.current = null;
+    const now = cuesRef.current;
+    if (!f || f.i !== i || now.length !== f.count || !now[i] || now[i].start !== f.start || now[i].text === f.text) return;
+    noteCorrection(i, f.text, now[i].text);
+    if (!needsCheck(now[i]) && !now[i].confidence) return;
+    const next = now.slice();
+    next[i] = confirmCue(now[i]);
+    cuesRef.current = next;
+    onChange(next);
   }
-  function undoPick() {
-    if (!picked) return;
-    const c = cuesRef.current[picked.i];
-    setPicked(null);
-    if (!c || c.text !== picked.after) return;
-    const next = cuesRef.current.slice();
-    next[picked.i] = { ...c, text: picked.before };
-    commit(next);
+  /** 這句沒問題（留著現在的字），到下一句要處理的並播前後 2 秒。回傳下一句，沒有了回傳 -1 */
+  function confirm(i: number, play = true): number {
+    const c = cuesRef.current[i];
+    if (!c) return -1;
+    if (needsCheck(c) || c.confidence) {
+      const next = cuesRef.current.slice();
+      next[i] = confirmCue(c);
+      commit(next);
+    }
+    const to = queue.find((k) => k > i) ?? queue.find((k) => k !== i) ?? -1;
+    if (to < 0) {
+      media.current?.pause();
+      return -1;
+    }
+    seek(to);
+    if (play) playAround(to);
+    return to;
   }
   async function exportCorrections() {
     const list = await loadCorrections();
@@ -595,6 +602,11 @@ export default function SubtitlePreview({
     const u = chars.slice(0, p).join("").length; // 換成 UTF-16 位置
     input.setSelectionRange(u, u);
   }
+  /** 合併時信心取比較低的那句 */
+  const conf = (a: ProofCue, b: ProofCue) => {
+    const c = lowerConfidence(a.confidence, b.confidence);
+    return c ? { confidence: c } : {};
+  };
   /** 像文字編輯器：Enter 從游標處切成下一句 */
   function splitAt(i: number, pos: number) {
     const c = cues[i];
@@ -615,11 +627,18 @@ export default function SubtitlePreview({
     const b = cues[i];
     const m = mergeCues(a, b);
     const next = cues.slice();
-    next.splice(i - 1, 2, { ...m, review: a.review ?? b.review, ...(a.marked || b.marked ? { marked: true } : {}), ...(a.speaker ? { speaker: a.speaker } : {}) });
+    next.splice(i - 1, 2, { ...m, review: a.review ?? b.review, ...conf(a, b), ...(a.marked || b.marked ? { marked: true } : {}), ...(a.speaker ? { speaker: a.speaker } : {}) });
     commit(next);
     setSelected(i - 1);
     pendingFocus.current = { i: i - 1, pos: [...m.text].length - [...b.text].length };
     return true;
+  }
+  /** 正在改字時確認這句：記下修正，游標到下一句要處理的句尾 */
+  function nextInQueue(i: number) {
+    finishTyping(i);
+    const to = confirm(i);
+    if (to >= 0) pendingFocus.current = { i: to, pos: Number.MAX_SAFE_INTEGER };
+    else (document.activeElement as HTMLElement | null)?.blur?.();
   }
   function onLineKey(e: React.KeyboardEvent<HTMLInputElement>, i: number) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 中文輸入法選字中
@@ -631,12 +650,13 @@ export default function SubtitlePreview({
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === "Enter" && mod) {
       e.preventDefault();
-      if (cues[i]?.review && !cues[i].review!.resolved) resolve(i, "accepted");
+      nextInQueue(i);
       return;
     }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       if (start === end && pos > 0 && pos < len) splitAt(i, pos);
+      else if (view !== "all" && queue.includes(i)) nextInQueue(i);
       else if (i + 1 < cues.length) {
         // 在句尾按 Enter：這句改好了，到下一句，並播出來給你聽
         setSelected(i + 1);
@@ -708,7 +728,8 @@ export default function SubtitlePreview({
   function merge(i: number) {
     if (i < 0 || i >= cues.length - 1) return;
     const next = cues.slice();
-    const m: ProofCue = mergeCues(cues[i], cues[i + 1]);
+    const m: ProofCue = { ...mergeCues(cues[i], cues[i + 1]), ...conf(cues[i], cues[i + 1]) };
+    if (cues[i].review ?? cues[i + 1].review) m.review = cues[i].review ?? cues[i + 1].review;
     if (cues[i].marked || cues[i + 1].marked) m.marked = true;
     if (cues[i].speaker) m.speaker = cues[i].speaker;
     next.splice(i, 2, m);
@@ -732,14 +753,6 @@ export default function SubtitlePreview({
     next.splice(i, 1);
     commit(next);
     setSelected(Math.min(i, next.length - 1));
-  }
-  function resolve(i: number, how: "accepted" | "kept") {
-    const c = cues[i];
-    if (!c?.review) return;
-    const text = how === "accepted" ? c.review.suggestion : c.review.original;
-    const next = cues.slice();
-    next[i] = { ...c, text, review: { ...c.review, resolved: how } };
-    commit(next);
   }
   function setEdge(which: "start" | "end") {
     const i = target();
@@ -812,11 +825,6 @@ export default function SubtitlePreview({
         break;
       case "playAround":
         playAround(current());
-        break;
-      case "pick1":
-      case "pick2":
-      case "pick3":
-        pickVersion(current(), Number(a.slice(4)) as 1 | 2 | 3);
         break;
       case "stepBack":
       case "stepBack5":
@@ -894,12 +902,19 @@ export default function SubtitlePreview({
         }
         break;
       }
-      case "acceptSuggestion":
-        resolve(target(), "accepted");
+      case "acceptSuggestion": {
+        // 選到的那句要處理就確認它；不是的話直接到下一句要處理的
+        const i = target();
+        if (queue.includes(i)) confirm(i);
+        else {
+          const to = queue.find((k) => k > i) ?? queue[0];
+          if (to !== undefined) {
+            seek(to);
+            playAround(to);
+          }
+        }
         break;
-      case "keepOriginal":
-        resolve(target(), "kept");
-        break;
+      }
     }
   }
   const runRef = useRef(run);
@@ -935,13 +950,9 @@ export default function SubtitlePreview({
 
   const set = (p: Partial<PreviewLook>) => onLook({ ...look, ...p });
   const keyOf = (a: Action) => (bindings[a][0] ? formatBinding(bindings[a][0]) : "—");
-  const keysOf = (a: Action) => bindings[a].slice(0, 1).map((b, n) => <kbd key={n}>{formatBinding(b)}</kbd>);
-  // 篩選：剛改完、拿掉標記的那一句先留在畫面上，免得改到一半整行不見
-  const rows = cues
-    .map((c, i) => ({ c, i }))
-    .filter(({ c, i }) => (!onlyFlags || needsCheck(c)) && (!onlyMarks || c.marked || i === selected) && (!speakerFilter || c.speaker === speakerFilter) && (!onlyRisk || riskFlags(c).length > 0));
-  const focusRow = current();
-  const versions = cues[focusRow] ? versionsOf(cues[focusRow]) : [];
+  // 正在改的那一句、剛拿掉標記的那一句先留在畫面上，免得改到一半整行不見
+  const inView = (c: ProofCue, i: number) => view === "all" || i === typing || (view === "check" ? needsCheck(c) : isMedium(c));
+  const rows = cues.map((c, i) => ({ c, i })).filter(({ c, i }) => (onlyMarks ? c.marked || i === selected : inView(c, i)));
   const duration = Math.max(media.current?.duration || 0, cues[cues.length - 1]?.end ?? 0, 1);
 
   return (
@@ -1052,17 +1063,13 @@ export default function SubtitlePreview({
                 <kbd>{keyOf("prevCuePlay")}</kbd>
                 <kbd>{keyOf("nextCuePlay")}</kbd> 上／下一句
               </span>
+              {queue.length > 0 && (
+                <span>
+                  <kbd>{keyOf("acceptSuggestion")}</kbd> 沒問題，下一句要確認的
+                </span>
+              )}
               <span>
                 <kbd>{keyOf("toggleMark")}</kbd> 標記回來看
-              </span>
-              <span>
-                <kbd>{keyOf("speedDown")}</kbd>
-                <kbd>{keyOf("speedUp")}</kbd> 速度
-              </span>
-              <span>
-                {keysOf("pick1")}
-                {keysOf("pick2")}
-                {keysOf("pick3")} 選版本
               </span>
             </>
           )}
@@ -1103,17 +1110,9 @@ export default function SubtitlePreview({
             )}
           </p>
         )}
-        {(markMsg || picked || glossHint || glossAdded) && (
+        {(markMsg || glossHint || glossAdded) && (
           <div className="proof-msgs" role="status">
             {markMsg && <p className="proof-msg">{markMsg}</p>}
-            {picked && (
-              <p className="proof-msg">
-                第 {picked.i + 1} 句換成{picked.label}的版本。
-                <button type="button" className="link-btn" onClick={undoPick}>
-                  復原
-                </button>
-              </p>
-            )}
             {glossHint && (
               <p className="proof-msg gloss-hint">
                 加進名詞表：<strong>{glossHint.line}</strong>
@@ -1234,7 +1233,7 @@ export default function SubtitlePreview({
             </div>
             {kysError && <p className="key-msg bad">{kysError}</p>}
             <p className="hint">
-              Premiere 的「鍵盤快速鍵」視窗可以匯出 .kys 檔。瀏覽器不能倒著播，倒退鍵改成每按一次往回 2 秒。快速校對的鍵（上／下一句並播放、標記、速度、選版本）不是 Premiere 的鍵；你的 .kys 把同一個鍵用在別的動作時，以你的檔案為準，這裡顯示實際的鍵。Premiere 的「加標記」會對到這裡的標記。
+              Premiere 的「鍵盤快速鍵」視窗可以匯出 .kys 檔。瀏覽器不能倒著播，倒退鍵改成每按一次往回 2 秒。快速校對的鍵（沒問題、上／下一句並播放、標記、速度）不是 Premiere 的鍵；你的 .kys 把同一個鍵用在別的動作時，以你的檔案為準，這裡顯示實際的鍵。Premiere 的「加標記」會對到這裡的標記。
             </p>
             <div className="keys-grid">
               {ACTION_GROUPS.map((g) => (
@@ -1262,52 +1261,49 @@ export default function SubtitlePreview({
 
       <div className="cue-panel">
         <div className="cue-panel-head">
-          <strong>{cues.length} 句</strong>
-          {reviewed && (
-            <button type="button" className={`chip-btn ${onlyFlags ? "on" : ""}`} onClick={() => setOnlyFlags(!onlyFlags)}>
-              {flagged.length ? `只看要確認的（${flagged.length}）` : "全部確認完了 ✓"}
-            </button>
-          )}
-          {(marks.length > 0 || onlyMarks) && (
-            <button type="button" className={`chip-btn mark-chip ${onlyMarks ? "on" : ""}`} onClick={() => setOnlyMarks(!onlyMarks)} title={`上一個／下一個標記：${keyOf("prevMark")}／${keyOf("nextMark")}`}>
-              {marks.length ? `只看標記的（還剩 ${marks.length}）` : "標記都處理完了 ✓"}
-            </button>
-          )}
-          {(risky.length > 0 || onlyRisk) && (
-            <button
-              type="button"
-              className={`chip-btn risk-chip ${onlyRisk ? "on" : ""}`}
-              onClick={() => setOnlyRisk(!onlyRisk)}
-              title="人名、數字、品牌、笑點最容易錯，錯了也最明顯；已經先套用定案，不看也可以下一步"
-            >
-              只看人名、數字、品牌、笑點（{risky.length}）
-            </button>
-          )}
-          {speakers.length > 0 && (
-            <label className="speaker-filter">
-              <span>說話者</span>
-              <select value={speakerFilter ?? ""} onChange={(e) => setSpeakerFilter(e.target.value || null)} aria-label="依說話者篩選">
-                <option value="">全部</option>
-                {speakers.map((sp) => (
-                  <option key={sp} value={sp}>
-                    {speakerShown(sp)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          <div className="view-tabs" role="tablist" aria-label="看哪些句子">
+            {(
+              [
+                ["check", "要你確認", flagged.length],
+                ["medium", "信心中等", medium.length],
+                ["all", "全部", cues.length],
+              ] as const
+            ).map(([v, label, n]) => (
+              <button key={v} type="button" role="tab" aria-selected={!onlyMarks && view === v} className={`view-tab ${!onlyMarks && view === v ? "on" : ""}`} onClick={() => (setOnlyMarks(false), setView(v))}>
+                {label}
+                <span className="count">{n}</span>
+              </button>
+            ))}
+            {(marks.length > 0 || onlyMarks) && (
+              <button type="button" role="tab" aria-selected={onlyMarks} className={`view-tab ${onlyMarks ? "on" : ""}`} onClick={() => setOnlyMarks(!onlyMarks)} title={`上一個／下一個標記：${keyOf("prevMark")}／${keyOf("nextMark")}`}>
+                你標記的
+                <span className="count">{marks.length}</span>
+              </button>
+            )}
+          </div>
         </div>
+        {!onlyMarks && view !== "all" && rows.length === 0 && (
+          <p className="queue-done" role="status">
+            {view === "check" ? "沒有要你確認的句子了，可以直接下一步。" : "沒有信心中等的句子。"}
+          </p>
+        )}
         <div className="cue-list" ref={list} role="list">
           {rows.map(({ c, i }) => {
             const len = displayLength(c.text);
             const long = len > maxChars;
             const r = c.review;
+            const level = levelOf(c);
+            const open = needsCheck(c) || (view === "medium" && isMedium(c));
+            const here = i === selected;
+            // 「全部」分頁只有選到的那句展開，其他只留顏色和信心
+            const expand = open && (view !== "all" || here);
+            const others = expand ? otherHearings(c) : [];
             return (
               <div
                 key={`${i}-${c.start}`}
                 data-i={i}
                 role="listitem"
-                className={`cue-row ${i === active ? "playing" : ""} ${i === selected ? "selected" : ""} ${r && !r.resolved ? `flag-${r.status}` : c.langUnsure ? "flag-unsure" : ""} ${c.marked ? "marked" : ""}`}
+                className={`cue-row ${i === active ? "playing" : ""} ${i === selected ? "selected" : ""} ${open ? `level-${level}` : ""} ${c.marked ? "marked" : ""}`}
                 onClick={() => seek(i)}
               >
                 <div className="cue-meta">
@@ -1317,50 +1313,12 @@ export default function SubtitlePreview({
                       回來看
                     </span>
                   )}
-                  {c.speaker &&
-                    (speakerChoices ? (
-                      naming === i ? (
-                        <select
-                          className="speaker-pick"
-                          autoFocus
-                          value={c.speakerName ?? ""}
-                          aria-label={`${speakerLabel(c.speaker)}是誰`}
-                          onClick={(e) => e.stopPropagation()}
-                          onBlur={() => setNaming(null)}
-                          onChange={(e) => {
-                            let name = e.target.value;
-                            if (name === "\u0000other") name = window.prompt(`${speakerLabel(c.speaker!)}是誰？`, c.speakerName ?? "")?.trim() ?? c.speakerName ?? "";
-                            setNaming(null);
-                            commit(assignSpeaker(cues, c.speaker!, name));
-                          }}
-                        >
-                          <option value="">{speakerLabel(c.speaker)}（不指定）</option>
-                          {[...new Set([...speakerChoices, ...(c.speakerName ? [c.speakerName] : [])])].map((n) => (
-                            <option key={n} value={n}>
-                              {n}
-                            </option>
-                          ))}
-                          <option value={"\u0000other"}>其他名字…</option>
-                        </select>
-                      ) : (
-                        <button
-                          type="button"
-                          className="speaker-tag"
-                          title={`${speakerLabel(c.speaker)}：按一下指定這是誰，同一個說話者的句子一起套用`}
-                          onClick={(e) => (e.stopPropagation(), setNaming(i))}
-                        >
-                          {c.speakerName ?? speakerLabel(c.speaker)}
-                        </button>
-                      )
-                    ) : (
-                      <span className="speaker-tag">{c.speakerName ?? speakerLabel(c.speaker)}</span>
-                    ))}
-                  {riskFlags(c).map((f) => (
-                    <span key={f} className={`risk-tag ${f}`} title={c.flagNotes?.[f] ?? RISK_LABEL[f]}>
-                      {RISK_LABEL[f]}
+                  {level && (open || here) && (
+                    <span className={`level-chip ${level}`} title="AI 對這句寫法的信心：高、中、低">
+                      信心{CONFIDENCE_LABEL[level]}
                     </span>
-                  ))}
-                  {c.lang && (
+                  )}
+                  {c.lang && (c.lang !== "zh" || c.langUnsure || here) && (
                     <button
                       type="button"
                       className={`lang-chip ${c.lang} ${c.langUnsure ? "unsure" : ""}`}
@@ -1372,9 +1330,11 @@ export default function SubtitlePreview({
                       {c.langUnsure ? "?" : ""}
                     </button>
                   )}
-                  <span className={`len ${long ? "over" : ""}`} title={long ? `超過 ${maxChars} 字` : undefined}>
-                    {len} 字 · {(c.end - c.start).toFixed(1)}s
-                  </span>
+                  {(long || here) && (
+                    <span className={`len ${long ? "over" : ""}`} title={long ? `超過 ${maxChars} 字` : undefined}>
+                      {len} 字 · {(c.end - c.start).toFixed(1)}s
+                    </span>
+                  )}
                 </div>
                 <div className="cue-main">
                   <input
@@ -1389,11 +1349,7 @@ export default function SubtitlePreview({
                     }}
                     onBlur={() => {
                       setTyping((t) => (t === i ? null : t));
-                      // 離開這句時才比較，打字途中不跳提示；切開或合併了就不算改字
-                      const f = focusText.current;
-                      focusText.current = null;
-                      const now = cuesRef.current;
-                      if (f && f.i === i && now.length === f.count && now[i] && now[i].start === f.start && now[i].text !== f.text) noteCorrection(i, f.text, now[i].text, "typed");
+                      finishTyping(i);
                     }}
                     onKeyDown={(e) => onLineKey(e, i)}
                     onChange={(e) => edit(i, e.target.value)}
@@ -1406,64 +1362,29 @@ export default function SubtitlePreview({
                       if (i !== active) seekTo(cues[i].start + 0.01);
                     }}
                   />
-                  {r && !r.resolved && (
-                    <div className={`review-note ${r.status}`}>
-                      {r.status === "fixed" ? (
-                        <>
-                          <span className="review-badge">AI 改過</span>
-                          <span className="review-text">
-                            原本「<s>{r.original}</s>」・{r.reason}
-                          </span>
-                          <button type="button" className="link-btn" onClick={(e) => (e.stopPropagation(), resolve(i, "kept"))}>
-                            還原
-                          </button>
-                          <button type="button" className="link-btn" onClick={(e) => (e.stopPropagation(), resolve(i, "accepted"))}>
-                            沒問題
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <span className="review-badge">要確認</span>
-                          <span className="review-text">
-                            {r.suggestion === r.original ? "AI 沒改，請聽一下這句" : `AI 沒把握，先用了它的寫法・原本「${r.original}」`}
-                            {r.alt && r.alt !== r.suggestion && r.alt !== r.original ? `・另一家聽到「${r.alt}」` : ""}・{r.reason}
-                          </span>
-                          <button type="button" className="link-btn" title={`快捷鍵：${keyOf("keepOriginal")}`} onClick={(e) => (e.stopPropagation(), resolve(i, "kept"))}>
-                            改回原文
-                          </button>
-                          <button type="button" className="link-btn" title={`快捷鍵：${keyOf("acceptSuggestion")}`} onClick={(e) => (e.stopPropagation(), resolve(i, "accepted"))}>
-                            沒問題
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  )}
-                  {i === focusRow && versions.length > 0 && (
-                    <div className="versions" aria-label="各家版本">
-                      {versions.map((v) => (
-                        <button
-                          key={v.n}
-                          type="button"
-                          className={`version ${v.text === c.text ? "current" : ""}`}
-                          title={`快捷鍵：${keyOf(`pick${v.n}` as Action)}`}
-                          onClick={(e) => (e.stopPropagation(), pickVersion(i, v.n))}
-                        >
-                          <kbd>{v.n}</kbd>
-                          <span className="version-label">{v.label}</span>
-                          <span className="version-text">{v.text}</span>
+                  {expand ? (
+                    <div className="check-box">
+                      <p className="why">{r && !r.resolved && r.reason ? r.reason : c.langUnsure ? "分不出這句講的是哪種語言，按左邊的語言標籤可以換" : "AI 覺得這個寫法比較合理，但沒有十足把握"}</p>
+                      {others.length > 0 && <p className="heard">其他聽法：{others.map((t) => `「${t}」`).join("")}</p>}
+                      <div className="check-actions">
+                        <button type="button" className="btn small" title={`快捷鍵：${keyOf("playAround")}`} onClick={(e) => (e.stopPropagation(), setSelected(i), playAround(i))}>
+                          ▶ 聽這句
                         </button>
-                      ))}
-                      <button type="button" className="link-btn" title={`快捷鍵：${keyOf("playAround")}`} onClick={(e) => (e.stopPropagation(), playAround(i))}>
-                        聽前後 2 秒
-                      </button>
+                        <button type="button" className="btn small primary" title={`快捷鍵：${keyOf("acceptSuggestion")}`} onClick={(e) => (e.stopPropagation(), confirm(i))}>
+                          沒問題
+                        </button>
+                        <span className="tip">聽起來不對就直接改上面的字</span>
+                      </div>
                     </div>
-                  )}
-                  {i === focusRow && versions.length === 0 && (
-                    <div className="versions">
-                      <button type="button" className="link-btn" title={`快捷鍵：${keyOf("playAround")}`} onClick={(e) => (e.stopPropagation(), playAround(i))}>
-                        聽前後 2 秒
-                      </button>
-                    </div>
+                  ) : (
+                    here &&
+                    r?.status === "fixed" &&
+                    !r.resolved &&
+                    r.original !== c.text && (
+                      <p className="ai-note">
+                        AI 改過，原本聽成「{r.original}」{r.reason ? `・${r.reason}` : ""}
+                      </p>
+                    )
                   )}
                 </div>
                 <div className="cue-actions">

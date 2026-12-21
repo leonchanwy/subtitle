@@ -6,8 +6,9 @@
 |---|---|---|
 | 主稿 | ElevenLabs Scribe v3（`scribe_v3`） | 文字、逐字時間碼、說話者、笑聲等聲音事件 |
 | 對照 | Google Gemini Transcribe 1（`gemini-transcribe-1`） | 另一家獨立聽一次，按時間比對哪裡不同 |
-| 第三家（可選） | OpenAI GPT Transcribe（`gpt-transcribe`） | 只重聽前兩家有分歧的片段 |
-| 定案 | Claude Opus | 看三個版本決定每句寫法，標出把握程度 |
+| 第三家（可選） | OpenAI GPT Transcribe（`gpt-transcribe`） | 也獨立聽一整次，多一票交叉比對 |
+| 重聽（可選） | OpenAI GPT-6.3 Astra（`gpt-6.3-astra`），沒有 OpenAI key 時用 Gemini 3.8 Flash | 只聽有疑問的句子；看得到各家寫法、前後文和人名，聽著聲音比對 |
+| 定案 | Claude Opus | 只看有疑問的句子，決定每句寫法並直接套用，標出信心高／中／低 |
 
 缺 key 時自動退回能用的組合，畫面上說明一行：
 
@@ -75,7 +76,7 @@
 - **價格**：每分鐘 US$0.0045（模型頁）。
 - **停用公告**：`whisper-1`、`gpt-4o-transcribe`、`gpt-4o-mini-transcribe`、`gpt-4o-transcribe-diarize` 都公告 **2027-02-26** 停用。`gpt-transcribe` 沒有停用公告。
 
-我們的用法：沒有時間碼，不能做主稿，只重聽分歧片段。每段 5–12 秒（含前後上下文，`buildClips`），`prompt` 只放節目背景、這集主題、這段主題、來賓名和腳本摘要（不放整份腳本，也不放前兩家寫的字，免得照抄），保守抓 600 字以內；`keywords[]` 只放人名和名詞，最多 50 個；`languages[]` 預設 `zh`、`ms`、`en`。同時送 2 段，失敗重試一次，key 錯誤時剩下的段不再送，一段失敗不影響其他段。
+我們的用法：沒有時間碼，不能做主稿。預設整段都聽：照主稿的句子切成最長 25 秒的片段（`coverWindows`），回來的字再照文字對齊分給每一句；命令列加 `--third-diverge` 才只聽分歧片段（每段 5–12 秒，`buildClips`）。`prompt` 只放節目背景、這集主題、這段主題、來賓名和腳本摘要（不放整份腳本，也不放前兩家寫的字，免得照抄），保守抓 600 字以內；`keywords[]` 只放人名和名詞，最多 50 個；`languages[]` 預設 `zh`、`ms`、`en`。同時送 2 段，失敗重試一次，key 錯誤時剩下的段不再送，一段失敗不影響其他段。
 
 來源：
 
@@ -97,7 +98,9 @@
 ## 程式在哪裡
 
 - 各家請求和解析、說話者、聲音事件：`web/src/lib/transcribe.ts`
-- 第三家重聽片段：`web/src/lib/thirdListen.ts`（`transcribeClips`、`buildClips`、`thirdListenCost`）
+- 第三家：`web/src/lib/thirdListen.ts`（`transcribeClips`、`buildClips`、`thirdListenCost`），切段在 `web/src/lib/pipeline/diverge.ts`（`coverWindows`）
+- 重聽：`web/src/lib/pipeline/listen.ts`（`audioListener`、`listenerFor`），請求在 `web/src/lib/relisten.ts`
+- 對照和第三家的字分給每一句：`web/src/lib/pipeline/textAlign.ts`（照文字對齊，不是只看時間）
 - 只跑幾段：`web/src/lib/ranges.ts`（`parseRanges`、`cutRanges`、`rangeChunks`）
 - 費用：`web/src/lib/cost.ts`（`estimate` 的 `third`、`THIRD_SHARE`）
 - 測試：`web/src/test/providers.test.ts`

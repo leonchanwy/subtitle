@@ -8,7 +8,7 @@ import { clearHistory, episodeFiles, getEntry, listHistory, recordTranslate } fr
 import { clearKeys, setKey } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
 import { editSource, exportIssues, linesToSrt, lockLines } from "../lib/pipeline/lock";
-import { type AskFn, foreignWords, lineNeeds, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
+import { type AskFn, foreignWords, hasAmount, lineNeeds, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import { type Episode, type LineRecord, emptyLine } from "../lib/pipeline/types";
 import { handOff, takeHandoff } from "../lib/srt";
 import { downloadsFor } from "../pages/History";
@@ -67,11 +67,18 @@ describe("每句要做什麼", () => {
     expect(lineNeeds(sample()[2], { target: "bilingual" })).toEqual({ fill: [], need: [] });
     expect(planTranslation(sample(), { target: "bilingual" }).send).toBe(0);
   });
-  it("夾雜外語詞：人名、品牌、縮寫、OK、對照表裡的詞不算", () => {
+  it("夾雜外語詞：名單上的人名品牌、縮寫、OK、對照表裡的詞不算；名單外大寫開頭的（地名）要算", () => {
     expect(foreignWords("我想去 pasar 買菜")).toEqual(["pasar"]);
-    expect(foreignWords("Zaza 你 OK 嗎 LRT 很擠 RM5")).toEqual([]);
+    expect(foreignWords("Zaza 你 OK 嗎 LRT 很擠 RM5", new Set(["zaza"]))).toEqual([]);
+    expect(foreignWords("我們住 Kampung Baru")).toEqual(["Kampung", "Baru"]);
     expect(foreignWords("But 我覺得很 chill")).toEqual(["But", "chill"]);
     expect(foreignWords("我們去 mamak", new Set(["mamak"]))).toEqual([]);
+    expect(foreignWords("來 いただきます")).toEqual(["いただきます"]); // 日文也要寫成中文
+  });
+
+  it("講到價錢的句子要送模型（CCY 定稿寫 RM）；約數和一般數字不送", () => {
+    for (const t of ["一碗才三塊半", "十塊錢", "花了一千五", "兩千三這樣", "50 令吉"]) expect(hasAmount(t)).toBe(true);
+    for (const t of ["幾百塊而已", "一起去吧", "等了二十分鐘", "一千個人", "今天很熱"]) expect(hasAmount(t)).toBe(false);
   });
 });
 

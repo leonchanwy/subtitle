@@ -25,6 +25,14 @@ export type FakeOptions = {
   third?: (start: number, end: number) => string;
   /** 判斷：每句回哪一家（A／B／C）或 null 加自己寫的字 */
   judge?: (id: string) => { pick: "A" | "B" | "C" | null; text?: string; confidence?: "high" | "medium" | "low" };
+  /** 整集通讀：拿到送出的原文，回要改的字；沒給就不改 */
+  read?: (prompt: string) => { id: string; from: string; to: string; reason: string }[];
+  /** AI 整理腳本（Claude Haiku）回什麼；沒給就回空的名詞和摘要 */
+  scriptAi?: () => { terms: { text: string; group: string; sure: boolean; note: string }[]; summary: string };
+  /** 重聽（OpenAI 的 /v1/responses）：第幾句（從 1 開始）聽到什麼；沒給或回 null 就當聽不清楚 */
+  listen?: (n: number) => { text: string; lang?: "zh" | "ms" | "en" } | null;
+  /** 一次寫定稿（compose.ts）：第幾行、各家聽到的（原樣）、有沒有附聲音，回「字幕」或「?字幕」；沒給就照 A 寫 */
+  compose?: (n: number, heard: string, audio: boolean) => string;
   /** 讓某個服務回錯誤 */
   fail?: Partial<Record<"elevenlabs" | "gemini" | "openai" | "anthropic", { status: number; body: string }>>;
   /** ElevenLabs 回傳的時間要不要加上片段起點（真的服務回的是片段內的時間）；預設 true */
@@ -67,13 +75,25 @@ export function fakeFetch(o: FakeOptions, offsets: { elevenlabs?: number; gemini
       const words = spread(o.main).map((w) => ({ type: "word", text: w.text, start: w.start - off, end: w.end - off, speaker_id: w.speaker }));
       return json({ words, text: o.main.map((s) => s.text).join(" ") });
     }
+    const written = which === "openai" || which === "gemini" ? composeReply(body, o.compose) : null;
+    if (written) return json(written);
     if (which === "gemini") {
       const off = offsets.gemini ?? 0;
       const words = spread(o.second ?? []).map((w) => ({ type: "word_info", text: w.text, start_offset: `${(w.start - off).toFixed(3)}s`, end_offset: `${(w.end - off).toFixed(3)}s` }));
       return json({ outputs: [{ type: "transcription", words }] });
     }
+    if (which === "openai" && url.endsWith("/v1/responses")) return json(listenReply(body, o.listen));
     if (which === "openai") {
       return json({ text: o.third ? o.third(0, 0) : "", usage: { type: "duration", seconds: 6 } });
+    }
+    if (which === "anthropic" && (body as { output_config?: { format?: { schema?: { properties?: Record<string, unknown> } } } })?.output_config?.format?.schema?.properties?.terms) {
+      // 整理腳本的請求（schema 有 terms）
+      const out = o.scriptAi?.() ?? { terms: [], summary: "" };
+      return json({ id: "m", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn", usage: { input_tokens: 2000, output_tokens: 600 } });
+    }
+    if (which === "anthropic" && (body as { output_config?: { format?: { schema?: { properties?: Record<string, unknown> } } } })?.output_config?.format?.schema?.properties?.fixes) {
+      // 整集通讀（schema 有 fixes）
+      return json({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: JSON.stringify({ fixes: o.read?.(String((body as { messages: { content: string }[] }).messages[0].content)) ?? [] }) }], stop_reason: "end_turn", usage: { input_tokens: 300, output_tokens: 50 } });
     }
     if (which === "anthropic") {
       const b = body as { output_config: { format: { schema: { properties: { lines: { items: { properties: { id: { enum: string[] } } } } } } } } };
@@ -87,6 +107,42 @@ export function fakeFetch(o: FakeOptions, offsets: { elevenlabs?: number; gemini
     return new Response("not found", { status: 404 });
   };
   return { fetch: f as typeof fetch, calls };
+}
+
+/** 一次寫定稿的回覆（OpenAI、Gemini 兩種格式）；不是這種請求就回 null */
+export function composeReply(body: unknown, write: FakeOptions["compose"] = (_n, heard) => heard.replace(/^.*?A(?:B|C)*\s?/, "").split(" ┃ ")[0]) {
+  type Part = { text?: string; type?: string; inlineData?: unknown };
+  const b = body as { instructions?: string; input?: { content: Part[] }[]; systemInstruction?: { parts: Part[] }; contents?: { parts: Part[] }[] } | null;
+  const system = b?.instructions ?? b?.systemInstruction?.parts[0]?.text ?? "";
+  if (!system.includes("字幕定稿員")) return null;
+  const parts = b!.input?.[0].content ?? b!.contents![0].parts;
+  const user = parts.find((p) => p.text)!.text!;
+  const audio = parts.some((p) => p.type === "input_audio" || p.inlineData);
+  const asked = user.slice(Math.max(user.indexOf("要寫的 "), 0)).split("\n").slice(1);
+  const text = asked
+    .flatMap((r) => {
+      const m = r.match(/^(\d+) (.*)$/);
+      if (!m) return [];
+      const t = write(+m[1], m[2], audio);
+      return [t.startsWith("?") ? `${m[1]}?|${t.slice(1)}` : `${m[1]}|${t}`];
+    })
+    .join("\n");
+  return b!.instructions
+    ? { output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 4000, output_tokens: 100, input_tokens_details: { cached_tokens: 1000 } } }
+    : { candidates: [{ content: { parts: [{ text: "想一下", thought: true }, { text }] } }], usageMetadata: { promptTokenCount: 4000, candidatesTokenCount: 80, thoughtsTokenCount: 20 } };
+}
+
+/** 照題目裡「要重新聽寫的句子」的編號回答（Responses API 的格式） */
+export function listenReply(body: unknown, hear?: FakeOptions["listen"]) {
+  const b = body as { input: { content: { type: string; text?: string }[] }[] };
+  const user = b.input[0].content.find((c) => c.type === "input_text")!.text!;
+  const asked = user.slice(user.indexOf("要重新聽寫的句子："));
+  const ids = [...asked.matchAll(/^\[(\d+)\] 約在/gm)].map((m) => Number(m[1]));
+  const lines = ids.map((id) => {
+    const h = hear?.(id) ?? null;
+    return { id, heard: h?.text ?? "", lang: h?.lang ?? "zh", confident: !!h, unclear: !h };
+  });
+  return { output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ lines }) }] }], usage: { input_tokens: 500, output_tokens: 100 } };
 }
 
 export const noSleep = async () => {};

@@ -1,4 +1,4 @@
-// 校對頁的鍵盤快速校對：速度、A／S 跳句、M 標記、只看標記、.kys 覆蓋、打字時單鍵不觸發、1／2／3 選版本、名詞表提示、修正紀錄。
+// 校對頁：只列要人確認的句子、信心高中低、沒問題到下一句；鍵盤快速校對（速度、A／S 跳句、M 標記、.kys 覆蓋、打字時單鍵不觸發）、名詞表提示、修正紀錄。
 // 句子都是自己編的。
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -20,7 +20,12 @@ import {
   stepCue,
   stepSpeed,
   suggestGlossary,
-  versionsOf,
+  confirmCue,
+  isMedium,
+  levelOf,
+  lowerConfidence,
+  needsCheck,
+  otherHearings,
 } from "../lib/proofread";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -95,6 +100,8 @@ const texts = () => Array.from(container.querySelectorAll<HTMLInputElement>(".cu
 const selectedIndex = () => rows().findIndex((r) => r.className.includes("selected"));
 const button = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent?.trim() === label);
 const click = (el: HTMLElement | undefined) => act(async () => el!.click());
+const tab = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>(".view-tab")).find((b) => b.textContent!.startsWith(label))!;
+const showAll = () => click(tab("全部"));
 const media = () => container.querySelector("video")!;
 function typeInto(input: HTMLInputElement, value: string) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -135,6 +142,7 @@ describe("播放速度", () => {
 describe("A／S 跳句", () => {
   it("S 到下一句、A 到上一句，跳過去就從那句開頭播放", async () => {
     show();
+    await showAll();
     await key("KeyS");
     expect(selectedIndex()).toBe(0);
     expect(plays).toBe(1);
@@ -165,6 +173,7 @@ describe("A／S 跳句", () => {
 describe("M 標記之後回來看", () => {
   it("按 M 標記、再按一次取消；清單和時間軸都看得到，和 AI 的要確認分開", async () => {
     show();
+    await showAll();
     await key("KeyS");
     await key("KeyS");
     await key("KeyM");
@@ -199,8 +208,8 @@ describe("M 標記之後回來看", () => {
 
   it("只看有標記的、跳到上一個／下一個標記、改好了清掉，顯示還剩幾個", async () => {
     show(base.map((c, i) => (i === 0 || i === 2 ? { ...c, marked: true } : c)));
-    expect(button("只看標記的（還剩 2）")).toBeTruthy();
-    await click(button("只看標記的（還剩 2）"));
+    expect(tab("你標記的").textContent).toBe("你標記的2");
+    await click(tab("你標記的"));
     expect(texts()).toEqual(["今天我們去海邊", "小棒說風很大"]);
     await key("KeyS", { shift: true }); // 下一個標記
     expect(rows().find((r) => r.className.includes("selected"))!.dataset.i).toBe("0");
@@ -211,11 +220,11 @@ describe("M 標記之後回來看", () => {
     // 改好了：按這句的按鈕拿掉標記，這句先留在畫面上
     await click(rows()[0].querySelector<HTMLButtonElement>(".mark-btn")!);
     expect(last![0].marked).toBeUndefined();
-    expect(button("只看標記的（還剩 1）")).toBeTruthy();
+    expect(tab("你標記的").textContent).toBe("你標記的1");
     expect(texts()).toContain("今天我們去海邊");
     await key("KeyS", { shift: true });
     await key("KeyM");
-    expect(button("標記都處理完了 ✓")).toBeTruthy();
+    expect(tab("你標記的").textContent).toBe("你標記的0");
   });
 });
 
@@ -223,16 +232,16 @@ describe("快捷鍵", () => {
   it("提示列只放最常用的鍵", () => {
     show();
     const hints = container.querySelector(".key-hints")!.textContent!;
-    for (const t of ["播放", "上／下一句", "標記回來看", "速度", "選版本"]) expect(hints).toContain(t);
-    expect(hints).not.toContain("在播放點切開");
+    for (const t of ["播放", "上／下一句", "沒問題，下一句要確認的", "標記回來看"]) expect(hints).toContain(t);
+    for (const t of ["在播放點切開", "選版本"]) expect(hints).not.toContain(t);
     expect(container.querySelector(".key-hints")!.textContent).toMatch(/A.*S/);
   });
 
-  it("打字時 A、S、M、1、2、3 不會觸發", async () => {
+  it("打字時 A、S、M、F 不會觸發", async () => {
     show();
-    const input = container.querySelectorAll<HTMLInputElement>(".cue-text")[3];
+    const input = container.querySelectorAll<HTMLInputElement>(".cue-text")[0];
     await act(async () => input.focus());
-    for (const code of ["KeyA", "KeyS", "KeyM", "Digit1", "Digit2"]) {
+    for (const code of ["KeyA", "KeyS", "KeyM", "KeyF"]) {
       await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { code, key: code.slice(-1).toLowerCase(), bubbles: true })));
     }
     expect(last).toBeNull();
@@ -262,50 +271,127 @@ describe("快捷鍵", () => {
   });
 });
 
-describe("各家版本", () => {
-  it("列出主稿、對照、AI 建議，按 1／2／3 取代這句，可以復原", async () => {
-    show();
-    await click(rows()[3]);
-    const labels = Array.from(rows()[3].querySelectorAll(".version-label")).map((e) => e.textContent);
-    expect(labels).toEqual(["主稿", "對照", "AI 建議"]);
-    await key("Digit2");
-    expect(texts()[3]).toBe("吃飯然後回處");
-    expect(last![3].review!.resolved).toBe("kept");
-    expect(container.textContent).toContain("第 4 句換成對照的版本");
-    await click(button("復原"));
-    expect(texts()[3]).toBe("吃飯然後回去");
+describe("只看要確認的句子", () => {
+  const unsure = (text: string, start: number, x: Partial<ProofCue> = {}): ProofCue => ({ start, end: start + 2, text, confidence: "low", review: { status: "unsure", suggestion: text, original: text, alt: "", reason: "各家聽到的不同" }, ...x });
+  const queue: ProofCue[] = [
+    { start: 0, end: 2, text: "大家好", confidence: "high", speaker: "S1" },
+    unsure("我們去夜市", 2, {
+      candidates: [
+        { source: "main", provider: "a", model: "m", text: "我們去 夜市！" },
+        { source: "second", provider: "b", model: "m", text: "我們去意識" },
+        { source: "third", provider: "c", model: "m", text: "我們去意識。" },
+        { source: "fourth", provider: "d", model: "m", text: "我們去業師" },
+      ],
+    }),
+    { start: 4, end: 6, text: "好啊走吧", confidence: "medium", speaker: "S2" },
+    unsure("三十塊太貴", 6, { confidence: "medium" }),
+  ];
+
+  it("一打開只列要確認的；顯示信心、原因和其他聽法，不用選版本，也沒有說話者", async () => {
+    show(queue);
+    expect(tab("要你確認").textContent).toBe("要你確認2");
+    expect(tab("要你確認").getAttribute("aria-selected")).toBe("true");
+    expect(texts()).toEqual(["我們去夜市", "三十塊太貴"]);
+    expect(rows().map((r) => r.querySelector(".level-chip")!.textContent)).toEqual(["信心低", "信心中"]);
+    expect(rows()[0].textContent).toContain("各家聽到的不同");
+    // 和現在的字一樣的（只差標點、空格）不列，重複的只列一次
+    expect(rows()[0].querySelector(".heard")!.textContent).toBe("其他聽法：「我們去意識」「我們去業師」");
+    expect(rows()[0].querySelectorAll(".heard button")).toHaveLength(0);
+    for (const t of ["主稿", "說話者", "S1", "保留原文"]) expect(container.textContent).not.toContain(t);
     await key("Digit1");
-    expect(texts()[3]).toBe("吃飯然後回家");
-    await key("KeyZ", { ctrl: true });
-    expect(texts()[3]).toBe("吃飯然後回去");
-    // 聽前後 2 秒
-    await key("KeyD");
-    expect(media().currentTime).toBeCloseTo(6, 2);
-    expect(plays).toBeGreaterThan(0);
+    expect(last).toBeNull();
   });
 
-  it("有核心資料的 candidates 時，1 主稿、2 對照、3 第三家", () => {
-    const v = versionsOf({
-      start: 0,
-      end: 1,
-      text: "x",
-      candidates: [
-        { source: "third", provider: "openai", model: "m", text: "三" },
-        { source: "main", provider: "elevenlabs", model: "scribe_v3", text: "一" },
-        { source: "second", provider: "gemini", model: "g", text: "" },
-      ],
-    });
-    expect(v.map((x) => [x.n, x.text])).toEqual([
-      [1, "一"],
-      [3, "三"],
-    ]);
-    expect(v[0].label).toBe("主稿（elevenlabs）");
+  it("按沒問題（或 F）留著現在的字、自動到下一句並播放，都確認完會說；可以復原", async () => {
+    show(queue);
+    await click(rows()[0].querySelector<HTMLButtonElement>(".btn.primary")!);
+    expect(last![1]).toMatchObject({ text: "我們去夜市", review: { resolved: "accepted" } });
+    expect(last![1].confidence).toBeUndefined();
+    expect(texts()).toEqual(["三十塊太貴"]);
+    expect(rows()[0].className).toContain("selected");
+    expect(plays).toBe(1);
+    expect(media().currentTime).toBeCloseTo(4, 2); // 下一句開頭往前 2 秒
+    await key("KeyF");
+    expect(last!.some(needsCheck)).toBe(false);
+    expect(tab("要你確認").textContent).toBe("要你確認0");
+    await key("KeyZ", { ctrl: true });
+    expect(tab("要你確認").textContent).toBe("要你確認1");
+  });
+
+  it("自己切到「要你確認」而且都處理完時，直接說可以下一步", async () => {
+    show(queue.filter((c) => !needsCheck(c)));
+    // 沒有要確認的：自動看全部
+    expect(tab("全部").getAttribute("aria-selected")).toBe("true");
+    await click(tab("要你確認"));
+    expect(container.querySelector(".queue-done")!.textContent).toContain("沒有要你確認的句子了");
+  });
+
+  it("直接改字就算確認過：離開那一格就從清單拿掉，也記進修正紀錄", async () => {
+    show(queue);
+    const input = container.querySelectorAll<HTMLInputElement>(".cue-text")[0];
+    await act(async () => input.focus());
+    await act(async () => typeInto(input, "我們去夜市吧"));
+    expect(texts()).toHaveLength(2); // 打字途中不會不見
+    await act(async () => input.blur());
+    expect(last![1]).toMatchObject({ text: "我們去夜市吧", review: { resolved: "accepted" } });
+    expect(texts()).toEqual(["三十塊太貴"]);
+    await correctionsSaved();
+    expect((await loadCorrections()).map((c) => [c.from, c.to])).toEqual([["我們去夜市", "我們去夜市吧"]]);
+  });
+
+  it("改字時按 Enter：確認這句，游標到下一句要確認的", async () => {
+    show(queue);
+    const input = container.querySelectorAll<HTMLInputElement>(".cue-text")[0];
+    await act(async () => input.focus());
+    input.setSelectionRange(input.value.length, input.value.length);
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true })));
+    expect(last![1].review!.resolved).toBe("accepted");
+    expect((document.activeElement as HTMLInputElement).value).toBe("三十塊太貴");
+  });
+
+  it("「信心中等」列出 AI 沒要求確認、但不是很有把握的句子，也能一句一句過", async () => {
+    show(queue);
+    await click(tab("信心中等"));
+    expect(texts()).toEqual(["好啊走吧"]);
+    await click(rows()[0].querySelector<HTMLButtonElement>(".btn.primary")!);
+    expect(last![2].confidence).toBeUndefined();
+    expect(container.querySelector(".queue-done")!.textContent).toContain("沒有信心中等的句子");
+  });
+
+  it("「全部」只有選到的那句展開；AI 改過的句子選到才說原本聽成什麼", async () => {
+    show([...queue, { start: 8, end: 10, text: "我們回家", confidence: "high", review: { status: "fixed", suggestion: "我們回家", original: "我們回加", alt: "", reason: "同音字" } }]);
+    await showAll();
+    expect(container.querySelectorAll(".check-box")).toHaveLength(0);
+    expect(container.textContent).not.toContain("我們回加");
+    await click(rows()[1]);
+    expect(container.querySelectorAll(".check-box")).toHaveLength(1);
+    await click(rows()[4]);
+    expect(rows()[4].querySelector(".ai-note")!.textContent).toContain("原本聽成「我們回加」");
+    expect(rows()[4].querySelector(".level-chip")!.textContent).toBe("信心高");
+  });
+
+  it("聽這句：從前 2 秒播到後 2 秒", async () => {
+    show();
+    await click(rows()[0].querySelector<HTMLButtonElement>(".check-actions .btn")!);
+    expect(media().currentTime).toBeCloseTo(6, 2);
+    expect(plays).toBe(1);
+  });
+
+  it("信心的規則", () => {
+    expect(levelOf(queue[0])).toBe("high");
+    expect(levelOf({ start: 0, end: 1, text: "x", langUnsure: true })).toBe("low"); // 舊存檔沒有信心
+    expect(levelOf(unsure("x", 0, { confidence: "high" }))).toBe("medium"); // 要確認的不會標高
+    expect([isMedium(queue[2]), isMedium(queue[3])]).toEqual([true, false]);
+    expect(confirmCue({ start: 0, end: 1, text: "x", confidence: "low", langUnsure: true })).toEqual({ start: 0, end: 1, text: "x", langUnsure: false });
+    expect([lowerConfidence("high", "low"), lowerConfidence("medium", "high"), lowerConfidence(undefined, "high")]).toEqual(["low", "medium", "high"]);
+    expect(otherHearings({ start: 0, end: 1, text: "回家", review: { status: "unsure", suggestion: "回家", original: "回加", alt: "會家", reason: "" } })).toEqual(["回加", "會家"]);
   });
 });
 
 describe("人手修正：名詞表提示和錯誤紀錄", () => {
   it("改了拉丁字母的人名：提示一行，一鍵加進名詞表，修正也記下來", async () => {
     show();
+    await showAll();
     const input = container.querySelectorAll<HTMLInputElement>(".cue-text")[1];
     await act(async () => input.focus());
     await act(async () => typeInto(input, "我見到 Lim Li 了"));
@@ -326,6 +412,7 @@ describe("人手修正：名詞表提示和錯誤紀錄", () => {
 
   it("改一般的字不跳提示，但一樣記進錯誤紀錄", async () => {
     show();
+    await showAll();
     const input = container.querySelectorAll<HTMLInputElement>(".cue-text")[0];
     await act(async () => input.focus());
     await act(async () => typeInto(input, "今天我們去河邊"));
@@ -333,14 +420,6 @@ describe("人手修正：名詞表提示和錯誤紀錄", () => {
     expect(container.querySelector(".gloss-hint")).toBeNull();
     await correctionsSaved();
     expect((await loadCorrections()).map((c) => c.to)).toEqual(["今天我們去河邊"]);
-  });
-
-  it("選版本也記一筆", async () => {
-    show();
-    await click(rows()[3]);
-    await key("Digit1");
-    await correctionsSaved();
-    expect(await loadCorrections()).toMatchObject([{ from: "吃飯然後回去", to: "吃飯然後回家", how: "picked", pick: "main" }]);
   });
 
   it("什麼時候算名詞", () => {
@@ -361,18 +440,3 @@ describe("人手修正：名詞表提示和錯誤紀錄", () => {
   });
 });
 
-describe("說話者篩選", () => {
-  it("句子有說話者才顯示篩選", async () => {
-    show();
-    expect(container.querySelector('[aria-label="依說話者篩選"]')).toBeNull();
-    act(() => root.unmount());
-    root = createRoot(container);
-    show(base.map((c, i) => ({ ...c, speaker: i % 2 ? "S2" : "S1" })));
-    const sel = container.querySelector<HTMLSelectElement>('[aria-label="依說話者篩選"]')!;
-    await act(async () => {
-      sel.value = "S2";
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(texts()).toEqual(["我見到 Lim Lee 了", "吃飯然後回去"]);
-  });
-});

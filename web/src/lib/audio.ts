@@ -23,12 +23,12 @@ export class StreamResampler {
   /** pending[0] 在整條音軌裡的位置（原始取樣） */
   private pendingStart = 0;
   private started = false;
+  private readonly srcRate: number;
+  private readonly outRate: number;
 
-  constructor(
-    private readonly srcRate: number,
-    expectedSeconds: number,
-    private readonly outRate = TARGET_SAMPLE_RATE,
-  ) {
+  constructor(srcRate: number, expectedSeconds: number, outRate = TARGET_SAMPLE_RATE) {
+    this.srcRate = srcRate;
+    this.outRate = outRate;
     this.ratio = srcRate / outRate;
     this.out = new Float32Array(Math.max(1, Math.ceil(expectedSeconds * outRate) + outRate));
   }

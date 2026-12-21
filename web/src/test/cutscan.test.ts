@@ -335,7 +335,10 @@ class FakeWorker {
   onerror: ((e: ErrorEvent) => void) | null = null;
   got: WorkerIn[] = [];
   terminated = false;
-  constructor(private readonly script: (w: FakeWorker, m: WorkerIn) => void) {}
+  private readonly script: (w: FakeWorker, m: WorkerIn) => void;
+  constructor(script: (w: FakeWorker, m: WorkerIn) => void) {
+    this.script = script;
+  }
   postMessage(m: WorkerIn) {
     this.got.push(m);
     queueMicrotask(() => this.script(this, m));
