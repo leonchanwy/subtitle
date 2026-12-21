@@ -417,7 +417,7 @@ export function FileDrop({
       </span>
       {file ? (
         <span className="drop-text">
-          <strong>{file.name}</strong>
+          <strong title={file.name}>{file.name}</strong>
           <small>{formatSize(file.size)} · 點一下換檔案</small>
         </span>
       ) : (

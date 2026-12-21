@@ -156,7 +156,7 @@ const SHOW_FONTS = {
 } as const;
 
 /**
- * 依字幕台的短影片風格（shortStyle.ts）算樣式：使用者在第 2 步改過的字級、位置都會帶過來。
+ * 依 Audit 網頁版的短影片風格（shortStyle.ts）算樣式：使用者在第 2 步改過的字級、位置都會帶過來。
  * 節目短片用思源黑體／宋體的 Google 版名稱（Noto Sans TC、Noto Serif TC），是看畫面推測的。
  */
 function styleFromLook(card: Card, roles: boolean, look: ShortLook): CardStyle {
@@ -188,7 +188,7 @@ function styleFromLook(card: Card, roles: boolean, look: ShortLook): CardStyle {
   return st;
 }
 
-/** 依文件規格算出一張卡的樣式；roles 表示這支片用了角色分色（底框加深到 50%）。給了 look 就照字幕台的短影片風格 */
+/** 依文件規格算出一張卡的樣式；roles 表示這支片用了角色分色（底框加深到 50%）。給了 look 就照 Audit 網頁版的短影片風格 */
 export function styleOf(card: Card, roles = false, look?: ShortLook): CardStyle {
   if (look) return styleFromLook(card, roles, look);
   const isInner = card.kind === "variety" && card.varietyType === "inner";
@@ -274,7 +274,7 @@ export function exportFcpXml(input: Card[], opt: XmlExportOptions): string {
   const layers = buildLayers(cards, opt.splitRoles ?? roles);
   const toF = (s: number) => secondsToFrames(s, opt.frameRate);
   const seqEnd = Math.max(0, ...cards.map((c) => toF(c.end)));
-  const name = opt.sequenceName?.trim() || "字幕台字卡";
+  const name = opt.sequenceName?.trim() || "Audit 網頁版字卡";
 
   let clipNo = 0;
   const trackXml: string[] = [];
@@ -532,7 +532,7 @@ export type BundleOptions = { frameRate: FrameRate; baseName?: string; splitRole
 function readme(fr: FrameRate): string {
   const r = rateInfo(fr);
   return [
-    "字幕台匯出的 Premiere 檔案",
+    "Audit 網頁版匯出的 Premiere 檔案",
     "",
     `影格率：${r.fps}${r.dropFrame ? "（drop frame）" : ""}，畫面 1080×1920`,
     "",

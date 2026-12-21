@@ -1,4 +1,4 @@
-/* 字幕台：安靜、清楚的工具介面。淺色和深色都支援。 */
+/* Audit 網頁版：安靜、清楚的工具介面。淺色和深色都支援。 */
 :root {
   --bg: #f7f7f8;
   --panel: #ffffff;
@@ -2835,8 +2835,23 @@ button.check-item:hover {
 .prep-rows {
   margin-top: 4px;
 }
+/* 右欄最寬就是卡片的寬度：很長的檔名、片種說明不會把整列撐出卡片外 */
 .prep-rows .option-row {
+  grid-template-columns: 76px minmax(0, 1fr);
   align-items: start;
+}
+.prep-rows .option-row > * {
+  min-width: 0;
+}
+.prep-rows .preset-pick {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin-top: 0;
+}
+.prep-rows .preset-pick .segmented {
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 .prep-rows .option-label {
   padding-top: 10px;
@@ -2851,7 +2866,6 @@ button.check-item:hover {
 }
 .preset-pick .hint {
   display: block;
-  margin-top: 6px;
 }
 .adv-title {
   margin: 18px 0 8px;

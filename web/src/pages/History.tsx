@@ -110,8 +110,8 @@ export default function History() {
 
   async function doExport() {
     const data = await exportAll();
-    downloadText(JSON.stringify(data, null, 1), `字幕台紀錄_${today()}.json`, "application/json");
-    setMessage({ kind: "success", text: `已經匯出 ${data.entries.length} 筆紀錄。這個檔案可以放到雲端硬碟備份，之後在任何電腦的字幕台按「匯入」就能拿回來。` });
+    downloadText(JSON.stringify(data, null, 1), `Audit網頁版紀錄_${today()}.json`, "application/json");
+    setMessage({ kind: "success", text: `已經匯出 ${data.entries.length} 筆紀錄。這個檔案可以放到雲端硬碟備份，之後在任何電腦的 Audit 網頁版按「匯入」就能拿回來。` });
   }
 
   async function doImport(f: File) {

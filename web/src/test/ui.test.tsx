@@ -60,7 +60,7 @@ const wait = async (cond: () => boolean, ms = 3000) => {
 
 describe("每一頁都能打開", () => {
   it.each([
-    ["#/", "字幕台"],
+    ["#/", "Audit 網頁版"],
     ["#/translate", "雙語字幕翻譯"],
     ["#/sync", "時間軸同步"],
     ["#/resize", "雙語字幕大小"],

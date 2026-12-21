@@ -71,7 +71,7 @@ export default function App() {
 
   const route = ROUTES.find((r) => r.path === path);
   useEffect(() => {
-    document.title = route ? `${route.label} · 字幕台` : "字幕台 · 影片轉字幕、雙語翻譯";
+    document.title = route ? `${route.label} · Audit 網頁版` : "Audit 網頁版 · 影片轉字幕、雙語翻譯";
   }, [route]);
 
   let content;
@@ -106,9 +106,9 @@ export default function App() {
         </button>
         <a href="#/" className="brand">
           <span className="logo" aria-hidden>
-            字
+            A
           </span>
-          字幕台
+          Audit 網頁版
         </a>
         <button className="icon-btn" aria-label="API Key" onClick={() => openKeys()}>
           🔑
@@ -118,9 +118,9 @@ export default function App() {
       <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
         <a href="#/" className="brand brand-side">
           <span className="logo" aria-hidden>
-            字
+            A
           </span>
-          字幕台
+          Audit 網頁版
         </a>
         <nav aria-label="工具">
           {GROUPS.map((g) => (

@@ -46,7 +46,7 @@ import { judgeFiles, loadOpenCc } from "./judgeCli";
 export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或影片檔 [選項]
 
   --ranges "9:00-11:00,23:20-26:20"   只跑這幾段（不給就整集）
-  --glossary 名詞檔.json 或 .csv        字幕台匯出的專有名詞檔
+  --glossary 名詞檔.json 或 .csv        Audit 網頁版匯出的專有名詞檔
   --script 腳本.txt／.md／.docx        這集的腳本（只抽名詞和摘要，不會照腳本改字幕）
   --plan best                           怎麼定案（CCY 長影片預設 best；缺 key 時自動換）：
                                         best  最準確：三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
@@ -452,14 +452,14 @@ export type EpisodeContext = {
 /** 讀好的名詞檔、這集人名、腳本（還沒組成這集的名詞） */
 export type EpisodeInputs = { glossary: Glossary; entries: GlossaryEntry[]; names: string[]; script: ScriptState | null; notes: string[] };
 
-/** 名詞檔（字幕台匯出的 JSON 或 CSV）轉成名詞表；讀不懂的格式退回只讀人名欄 */
+/** 名詞檔（Audit 網頁版匯出的 JSON 或 CSV）轉成名詞表；讀不懂的格式退回只讀人名欄 */
 export function glossaryFromFile(text: string): { glossary: Glossary; entries: GlossaryEntry[]; note?: string } {
   const p = parseGlossaryFile(text);
   const glossary = Object.fromEntries(GROUPS.map((g) => [g, ""])) as Glossary;
   if (p.error || !p.entries.length) {
     const forms = parseNameList(text).flatMap((n) => n.forms);
     glossary.people = forms.join("\n");
-    return { glossary, entries: forms.map((zh) => ({ group: "people", zh, ms: "", misheard: [] })), note: `名詞檔不是字幕台匯出的格式${p.error ? `（${p.error}）` : ""}，只讀了 ${forms.length} 個名字。` };
+    return { glossary, entries: forms.map((zh) => ({ group: "people", zh, ms: "", misheard: [] })), note: `名詞檔不是 Audit 網頁版匯出的格式${p.error ? `（${p.error}）` : ""}，只讀了 ${forms.length} 個名字。` };
   }
   for (const g of GROUPS) glossary[g] = p.entries.filter((e) => e.group === g).map((e) => formatEntryLine(e)).join("\n");
   return { glossary, entries: p.entries, ...(p.skipped.length ? { note: `名詞檔有 ${p.skipped.length} 行沒有讀進來。` } : {}) };

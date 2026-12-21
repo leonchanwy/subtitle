@@ -211,7 +211,7 @@ export function sizeOf(value: unknown): number {
 
 export type StorageUsage = {
   kind: BackendKind;
-  /** 字幕台自己存的資料大約多大（紀錄加上其他小資料） */
+  /** Audit 網頁版自己存的資料大約多大（紀錄加上其他小資料） */
   bytes: number;
   /** 瀏覽器給這個網站的空間（知道的話） */
   quota?: number;

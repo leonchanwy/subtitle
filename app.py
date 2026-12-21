@@ -1,5 +1,5 @@
 # subtitle.streamlit.app 的搬家提示頁。
-# 這個 repo 現在是「字幕台」TypeScript 靜態網站（在 web/），網址是 subtitle.leonc.jp。
+# 這個 repo 現在是「Audit 網頁版」TypeScript 靜態網站（在 web/），網址是 subtitle.leonc.jp。
 import streamlit as st
 
 NEW_SITE_URL = "https://subtitle.leonc.jp"
@@ -11,7 +11,7 @@ st.title("🎬 字幕工具已經搬到新網站")
 st.warning("這個網址（subtitle.streamlit.app）已經停用，之後會關閉。")
 st.markdown(
     f"""
-### 新網站：字幕台
+### 新網站：Audit 網頁版
 
 👉 **[{NEW_SITE_URL}]({NEW_SITE_URL})**
 

@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "字幕台：在瀏覽器裡執行的 AI 字幕工具（subtitle.leonc.jp），API key 只留在使用者自己的瀏覽器",
+  "description": "Audit 網頁版：在瀏覽器裡執行的 AI 字幕工具（subtitle.leonc.jp），API key 只留在使用者自己的瀏覽器",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

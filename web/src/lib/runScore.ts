@@ -1,4 +1,4 @@
-// 結果檔評分：把字幕台跑出來的結果檔（RunResult，每句一筆、各家候選都在裡面）和人工定稿比，
+// 結果檔評分：把 Audit 網頁版跑出來的結果檔（RunResult，每句一筆、各家候選都在裡面）和人工定稿比，
 // 寫成人看得懂的判斷：原話版聽得準不準、三家各自的表現、分歧抓到多少真正的錯、Opus 選得對不對、
 // 還錯在哪幾類、最值得改的是什麼、花了多少錢。
 // 只 import 不碰瀏覽器的模組（score.ts、pipeline/normalize.ts），Node 命令列（web/scripts/judge-run.mjs）也能跑。
@@ -630,7 +630,7 @@ export function runReportMarkdown(r: RunScoreReport, o: { title?: string; exampl
   const m = r.meta;
   out.push(`# ${o.title ?? "測試結果判斷"}`);
   out.push("");
-  out.push(`- 結果檔：${m.sourceName}（${m.createdAt}，字幕台 ${m.appVersion}）`);
+  out.push(`- 結果檔：${m.sourceName}（${m.createdAt}，Audit 網頁版 ${m.appVersion}）`);
   if (o.refName) out.push(`- 定稿：${o.refName}`);
   out.push(`- 範圍：${m.ranges?.length ? m.ranges.map((x) => `${clock(x.start)}–${clock(x.end)}`).join("、") : "整集"}；這次 ${num(m.lines)} 句，定稿同一範圍 ${num(m.refCues)} 句`);
   if (m.services) {
