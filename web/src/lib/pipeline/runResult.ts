@@ -108,7 +108,7 @@ function lineErrors(l: unknown, i: number): string[] {
 export function validateRunResult(v: unknown): { ok: true; value: RunResult } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   if (!isObj(v)) return { ok: false, errors: ["檔案內容不是 JSON 物件"] };
-  if (v.format !== "subtitle-run") errors.push("不是字幕台的結果檔（format 不是 subtitle-run）");
+  if (v.format !== "subtitle-run") errors.push("不是 Audit 網頁版的結果檔（format 不是 subtitle-run）");
   if (v.version !== 1) errors.push(`結果檔版本 ${String(v.version)} 不認得，這個版本只讀得懂第 1 版`);
   if (typeof v.sourceName !== "string") errors.push("沒有來源檔名");
   if (typeof v.createdAt !== "string") errors.push("沒有建立時間");

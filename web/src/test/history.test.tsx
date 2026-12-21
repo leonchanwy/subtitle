@@ -130,8 +130,8 @@ describe("紀錄", () => {
     expect(r).toEqual({ added: 1, updated: 1, skipped: 1, invalid: 1 });
     expect((await getEntry("a"))!.title).toBe("備份裡改過");
     expect(await listHistory()).toHaveLength(3);
-    await expect(importAll("{ 不是 JSON")).rejects.toThrow("不是字幕台的紀錄備份");
-    await expect(importAll(JSON.stringify({ format: "別的", entries: [] }))).rejects.toThrow("不是字幕台的紀錄備份");
+    await expect(importAll("{ 不是 JSON")).rejects.toThrow("不是 Audit 網頁版的紀錄備份");
+    await expect(importAll(JSON.stringify({ format: "別的", entries: [] }))).rejects.toThrow("不是 Audit 網頁版的紀錄備份");
     await expect(importAll(JSON.stringify({ format: "atsub-history", version: 99, entries: [] }))).rejects.toThrow("比較新的版本");
   });
   it("超過保留上限：新的照存、不刪舊的，狀態標出超過；快到上限也會標出", async () => {
@@ -361,7 +361,7 @@ describe("紀錄頁", () => {
     await wait(() => !!item("a"));
     await click(btn("匯出全部紀錄"));
     await wait(() => downloads.length === 1);
-    expect(downloads[0].name).toMatch(/^字幕台紀錄_\d{8}\.json$/);
+    expect(downloads[0].name).toMatch(/^Audit網頁版紀錄_\d{8}\.json$/);
     const backup = JSON.parse(downloads[0].text);
     expect(backup).toMatchObject({ format: "atsub-history", version: 1 });
 

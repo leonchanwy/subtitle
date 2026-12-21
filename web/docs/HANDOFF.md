@@ -1,11 +1,13 @@
 # 交接文件（2026-12-21 更新）
 
-這份記錄字幕台目前的狀態、沒做完的項目，以及需要 Leon 自己處理的事。之後不論是人或 Claude 接手，先讀這份。
+這份記錄 Audit 網頁版目前的狀態、沒做完的項目，以及需要 Leon 自己處理的事。之後不論是人或 Claude 接手，先讀這份。
 
 ## 現在的狀態
 
 - 網站：https://subtitle.leonc.jp（Cloudflare Workers，main 合併後自動部署）
-- 最後一次上線：PR #26（2026-12-20）。
+- 最後一次上線：PR #28（2026-12-21）。
+- 網站名稱：2026-12-21 Leon 決定從「字幕台」改成「Audit 網頁版」，左上角的圖示字也從「字」改成「A」。
+  - Premiere 字卡包（cards.json）裡的 `generator` 還是寫「字幕台」：sweetice-premiere 面板可能靠它認檔，要改得兩邊一起改。
 - `next` 分支有還沒上線的改動（2026-12-21，只在本機 commit，沒有 push）：轉錄準確度、新的校對頁、一次寫定稿，見下面「還沒上線」。
 - 測試：`cd web && npm ci && npx tsc --noEmit && npx vitest run && npx vite build`，目前 775 個測試全過。
   不要用 `tsc -b`。

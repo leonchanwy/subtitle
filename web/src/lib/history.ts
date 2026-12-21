@@ -355,9 +355,9 @@ export async function importAll(json: string): Promise<ImportResult> {
   try {
     data = JSON.parse(json) as Partial<HistoryExport>;
   } catch {
-    throw new Error("這個檔案不是字幕台的紀錄備份（讀不出內容）。");
+    throw new Error("這個檔案不是 Audit 網頁版的紀錄備份（讀不出內容）。");
   }
-  if (data?.format !== EXPORT_FORMAT || !Array.isArray(data.entries)) throw new Error("這個檔案不是字幕台的紀錄備份。");
+  if (data?.format !== EXPORT_FORMAT || !Array.isArray(data.entries)) throw new Error("這個檔案不是 Audit 網頁版的紀錄備份。");
   if (typeof data.version !== "number" || data.version > EXPORT_VERSION) throw new Error("這個備份是比較新的版本做的，請重新整理網站拿到最新版再匯入。");
   const r: ImportResult = { added: 0, updated: 0, skipped: 0, invalid: 0 };
   for (const e of data.entries) {
