@@ -95,11 +95,11 @@ function gemini(parts: [string, number, number][]) {
   });
 }
 
-type Calls = { eleven: FormData[]; gemini: number; openai: FormData[]; listen: unknown[]; compose: string[]; judge: { system: string; user: string }[] };
+type Calls = { eleven: FormData[]; gemini: number; openai: FormData[]; listen: unknown[]; compose: string[]; judge: { system: string; user: string }[]; translate: string[][] };
 
 /** 攔截三家轉錄和 Claude：第二句主稿寫馬來文、對照寫諧音中文（分歧），第三家和重聽都聽到馬來文，Opus 選 C */
 function mockApis(): Calls {
-  const calls: Calls = { eleven: [], gemini: 0, openai: [], listen: [], compose: [], judge: [] };
+  const calls: Calls = { eleven: [], gemini: 0, openai: [], listen: [], compose: [], judge: [], translate: [] };
   // 一次寫定稿：第二句講馬來文，寫成中文意思、沒把握；其他照主稿
   const write = (n: number, heard: string) => (n === 2 ? "?你要吃什麼？" : heard.replace(/^.*?A(?:B|C)*\s?/, "").split(" ┃ ")[0]);
   const elWords = eleven([
@@ -150,6 +150,21 @@ function mockApis(): Calls {
       // 重聽、一次寫定稿（OpenAI、Gemini）也走這個注入的 fetch，轉給上面的假服務
       if (/api\.openai\.com|googleapis/.test(String(input instanceof Request ? input.url : input))) return globalThis.fetch(input, init);
       const body = JSON.parse(String(init?.body ?? "{}"));
+      const claude = (text: string) =>
+        new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 100, output_tokens: 20 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      const content = body.messages?.[0]?.content;
+      const user = typeof content === "string" ? content : Array.isArray(content) ? content.map((b: { text?: string }) => b.text ?? "").join("") : "";
+      // 交片步驟寫馬來文行：照每句要的寫（馬來文寫 Terjemahan、外語句的中文寫中文意思）
+      const at = user.indexOf("翻譯以下字幕 (JSON):\n");
+      if (at >= 0) {
+        const items = JSON.parse(user.slice(at + "翻譯以下字幕 (JSON):\n".length).split("\n\n")[0]) as { id: string; need?: string[] }[];
+        calls.translate.push(items.map((it) => it.id));
+        return claude(JSON.stringify({ items: items.map((it) => ({ id: it.id, ...(it.need?.includes("ms") ? { ms: `Terjemahan ${it.id}` } : {}), ...(it.need?.includes("zh") ? { zh: "中文意思" } : {}) })) }));
+      }
+      if (!body.output_config) return claude('{"items":[]}');
       calls.judge.push({ system: (body.system ?? []).map((b: { text: string }) => b.text).join("\n"), user: String(body.messages?.[0]?.content ?? "") });
       const ids: string[] = body.output_config.format.schema.properties.lines.items.properties.id.enum;
       const lines = ids.map((id) => (id === "l0002" ? { id, pick: "C", text: "", lang: "ms", confidence: "high", reason: "A 和 C 都是馬來文" } : { id, pick: "A", text: "", lang: "zh", confidence: "high", reason: "A 通順" }));
@@ -178,9 +193,7 @@ async function toStep3(o: { ranges?: string; third?: boolean } = {}) {
     Object.defineProperty(input, "files", { value: [new File(["x"], "ep.mp4", { type: "video/mp4", lastModified: 5 })], configurable: true });
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  await wait(() => container.textContent!.includes("這是什麼影片？"));
-  await clickText("下一步");
-  await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+  await wait(() => !!container.querySelector(".drop.has-file"));
   await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, "Amira, Kenji");
   if (o.third === false) await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="再請 GPT Transcribe 聽一次"]')!.click());
   if (o.ranges) await setValue(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="只跑這幾段的時間範圍"]')!, o.ranges);
@@ -253,7 +266,7 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     const calls = mockApis();
     await toStep3({ third: false });
     expect(container.querySelector('[aria-label="這次的分工"]')!.textContent).not.toContain("第三家");
-    await clickText("開始轉字幕");
+    await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
     expect(calls.openai).toHaveLength(0);
     // 沒有第三家，Opus 不能選 C：照「選了沒有的候選」處理，標成要確認；校對頁一打開只列這一句
@@ -286,8 +299,8 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     await showAll();
     expect(cueTexts()[2]).toBe("今天我們去夜市吧");
     expect(container.textContent).not.toContain("說話者 1");
-    await clickText("下一步：下載");
-    await wait(() => container.textContent!.includes("下載字幕"));
+    await clickText("校對好了，下一步：交片");
+    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("下載結果檔"))!.click());
     const r = JSON.parse(await lastBlobText()) as RunResult;
     expect(r.episode.lines[2].source).toBe("今天我們去夜市吧");
@@ -295,15 +308,16 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     expect((r.settings.services as { third: unknown }).third).toBeNull();
   }, 30000);
 
-  it("下載：原話版（預設）、全中文版（外語句還沒翻譯時寫待翻譯）、雙語版要先翻譯；交給翻譯帶鎖定的每句一筆資料", async () => {
-    mockApis();
+  it("交片：雙語 SRT 要先寫馬來文行，在交片這一步直接寫；寫好下載深藍字的雙語 SRT；全中文、原話版也能下載", async () => {
+    const calls = mockApis();
     await toStep3();
-    await clickText("開始轉字幕");
+    await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
-    await clickText("下一步：下載");
-    await wait(() => container.textContent!.includes("下載字幕"));
+    await clickText("校對好了，下一步：交片");
+    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
 
-    await clickText("下載 SRT");
+    // 原話版收在「其他格式」
+    await clickText("下載原話 SRT");
     const source = await lastBlobText();
     expect(source.split("\n\n")[1]).toContain("kau nak makan apa");
     expect(source).not.toContain("speaker");
@@ -315,19 +329,27 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     expect(zh).toContain("〔待翻譯〕kau nak makan apa");
     expect(zh).toContain("大家好我是 Amira");
 
+    // 雙語要先寫馬來文行：不用跳到翻譯頁
     expect(button("下載雙語 SRT")!.disabled).toBe(true);
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
-    const link = Array.from(container.querySelectorAll<HTMLAnchorElement>("a")).find((a) => a.textContent === "做全中文／雙語 →")!;
-    expect(link.getAttribute("href")).toBe("#/translate");
-    await act(async () => link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
-    const handoff = setItem.mock.calls.find(([k]) => k === "atsub.handoff");
-    expect(handoff).toBeTruthy();
-    const data = JSON.parse(handoff![1]) as { content: string; episode: { lines: { locked?: boolean; lang?: string; ms?: { text: string } }[] }; langs: string[] };
-    expect(data.episode.lines.every((l) => l.locked)).toBe(true);
-    // 講馬來文的句子，馬來文行直接等於原文
-    expect(data.episode.lines[1].ms?.text).toBe("kau nak makan apa");
-    expect(data.langs).toEqual(["zh", "ms", "zh"]);
-    expect(data.content).toContain("kau nak makan apa");
+    expect(container.textContent).toContain("先寫好馬來文行才能下載");
+    expect(container.textContent).toContain("講馬來文的句子直接用原話");
+    await clickText("寫馬來文");
+    await wait(() => !button("下載雙語 SRT")!.disabled);
+    // 講馬來文的那句不送 AI 寫馬來文
+    expect(calls.translate.flat()).toHaveLength(3);
+    expect(container.textContent).toContain("3 句都有馬來文了");
+    await clickText("下載雙語 SRT");
+    const bi = await lastBlobText();
+    // 和 CCY 定稿一樣：中文在上、馬來文在下，每行深藍字
+    expect(bi.split("\n\n")[0]).toBe("1\n00:00:00,000 --> 00:00:01,500\n<font color=#32347CFF>大家好我是 Amira</font>\n<font color=#32347CFF>Terjemahan l0001</font>");
+    // 講馬來文的那句：馬來文行用原話（照馬來文規則句首大寫），中文行由 AI 寫
+    expect(bi).toContain("<font color=#32347CFF>中文意思</font>\n<font color=#32347CFF>Kau nak makan apa</font>");
+    expect(bi).not.toContain("〔待翻譯〕");
+    // 不加顏色的雙語收在其他格式
+    await clickText("下載不加顏色的雙語 SRT");
+    expect(await lastBlobText()).not.toContain("<font");
+    // 寫好的馬來文行跟著自動存檔（下次接著做還在）
+    await wait(() => loadWork()?.episode?.lines[2].ms?.text === "Terjemahan l0003", 3000);
   }, 30000);
 });
 
@@ -341,7 +363,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(card("最準確").getAttribute("aria-checked")).toBe("true");
     expect(roles()).toContain("GPT-6.3 Astra（聽著聲音、看各家的寫法，直接寫出全中文版");
     expect(roles()).not.toContain("重聽");
-    await clickText("開始轉字幕");
+    await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
     expect(calls.compose).toEqual(["https://api.openai.com/v1/responses"]);
     expect([calls.eleven.length, calls.gemini, calls.openai.length, calls.listen.length, calls.judge.length]).toEqual([1, 1, 1, 0, 0]);
@@ -355,8 +377,8 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await wait(() => loadWork()?.episode?.lines[1].zh?.text === "你想吃什麼？", 3000);
     expect(loadWork()!.episode!.lines[1].source).toBe("kau nak makan apa");
 
-    await clickText("下一步：下載");
-    await wait(() => container.textContent!.includes("下載字幕"));
+    await clickText("校對好了，下一步：交片");
+    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
     await clickText("下載全中文 SRT");
     const zh = await lastBlobText();
     expect(zh).toContain("你想吃什麼？");
@@ -381,7 +403,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(container.querySelector('[aria-label="第二家轉錄服務"]')).toBeNull();
     expect(container.querySelector('input[aria-label="再請 GPT Transcribe 聽一次"]')).toBeNull();
     expect(roles()).toContain("Gemini Helium（聽著聲音、看主稿的寫法");
-    await clickText("開始轉字幕");
+    await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
     expect(calls.compose).toHaveLength(1);
     expect(calls.compose[0]).toContain("gemini-helium:generateContent");
@@ -398,5 +420,31 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(card("Claude Opus").getAttribute("aria-checked")).toBe("true");
     await act(async () => card("依停頓").click());
     expect(card("依停頓").getAttribute("aria-checked")).toBe("true");
+  }, 30000);
+
+  it("缺 ElevenLabs key：自動改用 Gemini 轉錄並說明，照樣可以開始；不拿舊的 whisper-1 當第二家；一把轉錄的 key 都沒有才不能開始", async () => {
+    const calls = mockApis();
+    await toStep3();
+    await act(async () => setKey("elevenlabs", ""));
+    expect(container.textContent).toContain("ElevenLabs 還沒填 key，這次改用 Gemini 轉錄、少一家給 AI 參考，錯字會多一些；填了 ElevenLabs 的 key 最準。");
+    // 同一個原因只說一次
+    expect(container.textContent).not.toContain("有一家轉錄還沒填 key");
+    expect(roles()).toContain("主稿：Gemini");
+    // OpenAI 的 key 已經請 GPT Transcribe 整段聽，不再加 whisper-1
+    expect(roles()).not.toContain("對照");
+    expect(roles()).toContain("第三家");
+    expect(button("開始做字幕")!.disabled).toBe(false);
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect(calls.eleven).toHaveLength(0);
+    expect(calls.gemini).toBeGreaterThan(0);
+    await clickText("回到準備");
+    await wait(() => !!button("重新做一次"));
+    await act(async () => {
+      setKey("google", "");
+      setKey("openai", "");
+    });
+    expect(container.textContent).toContain("還沒有可以轉錄的 key：填 ElevenLabs 的最準，只有 Gemini 的也可以。");
+    expect(button("重新做一次")!.disabled).toBe(true);
   }, 30000);
 });

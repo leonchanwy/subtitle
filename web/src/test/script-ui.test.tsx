@@ -69,9 +69,7 @@ async function toStep3() {
     Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  await wait(() => container.textContent!.includes("這是什麼影片？"));
-  await click("下一步");
-  await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+  await wait(() => !!container.querySelector(".drop.has-file"));
   const list = container.querySelector('[aria-label="轉錄服務"]')!;
   const el = Array.from(list.querySelectorAll<HTMLButtonElement>("button.provider")).find((x) => x.textContent!.includes("ElevenLabs"))!;
   await act(async () => el.click());
@@ -91,7 +89,7 @@ describe("這集的腳本", () => {
     await toStep3();
     expect(button("有這集的腳本？")).toBeTruthy();
     expect(container.querySelector('[aria-label="貼上這集的腳本"]')).toBeNull();
-    expect(button("開始轉字幕")!.disabled).toBe(false);
+    expect(button("開始做字幕")!.disabled).toBe(false);
   });
 
   it("貼上腳本：抽到的名詞分組、預設勾選有把握的；人名加進這集人名；名詞送給轉錄服務，摘要放進 Claude 判斷的腳本摘要", async () => {
@@ -148,7 +146,7 @@ describe("這集的腳本", () => {
     expect(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!.value).toBe("阿傑、Puan Siti Aminah");
     expect(container.textContent).toContain("加了 2 個人名");
 
-    await click("開始轉字幕");
+    await click("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
 
     // 確認的名詞送給 ElevenLabs 當關鍵詞，取消的沒送

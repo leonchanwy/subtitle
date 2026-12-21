@@ -65,9 +65,9 @@ describe("每一頁都能打開", () => {
     ["#/sync", "時間軸同步"],
     ["#/resize", "雙語字幕大小"],
     ["#/correct", "錯字修正"],
-    ["#/exactsub", "上傳影片"],
+    ["#/exactsub", "開始做字幕"],
     ["#/transcribe", "影音轉字幕"],
-    ["#/whisper", "上傳影片"],
+    ["#/whisper", "開始做字幕"],
   ])("%s", async (hash, text) => {
     await go(hash);
     await wait(() => container.textContent!.includes(text));
@@ -147,22 +147,17 @@ const pickProvider = async (name: string, group = "轉錄服務") => {
   await act(async () => b.click());
 };
 
-/** 一步一步走：上傳 → 風格（預設）→ 轉錄 → 校對 */
+/** 準備（放影片、選轉錄服務和做法）→ 開始 → 校對 */
 async function uploadAndRun(hash: string, opts: { opus?: boolean; dualWith?: string } = {}) {
   await go(hash);
   await wait(() => !!container.querySelector("input[type=file]"));
-  // 第一步只有上傳
-  expect(container.querySelector("button.provider")).toBeNull();
   const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
   await act(async () => {
     Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
   // 選好檔案自動到第二步
-  await wait(() => container.textContent!.includes("這是什麼影片？"));
-  expect(container.querySelector("button.provider")).toBeNull();
-  await clickText("下一步");
-  await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+  await wait(() => !!container.querySelector(".drop.has-file"));
   await pickProvider("ElevenLabs");
   if (opts.opus) {
     const card = Array.from(container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("Claude Opus"))!;
@@ -173,13 +168,13 @@ async function uploadAndRun(hash: string, opts: { opus?: boolean; dualWith?: str
     expect(container.querySelector<HTMLInputElement>('input[aria-label="再請一家轉錄當參考"]')!.checked).toBe(true);
     await pickProvider(opts.dualWith, "第二家轉錄服務");
   }
-  await clickText("開始轉字幕");
+  await clickText("開始做字幕");
   await wait(() => !!container.querySelector(".cue-list"), 15000);
 }
 
 async function toDownload() {
-  await clickText(button("下一步：下載") ? "下一步：下載" : Array.from(container.querySelectorAll("button")).find((b) => b.textContent!.startsWith("下一步（"))!.textContent!);
-  await wait(() => container.textContent!.includes("下載字幕"));
+  await clickText("校對好了，下一步：交片");
+  await wait(() => !!container.querySelector('section[aria-label="交片"]'));
 }
 
 const cueTexts = () => Array.from(container.querySelectorAll<HTMLInputElement>(".cue-text")).map((i) => i.value);
@@ -195,13 +190,11 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await wait(() => container.textContent!.includes("這是什麼影片？"));
-    await clickText("下一步");
-    await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+    await wait(() => !!container.querySelector(".drop.has-file"));
     const opus = Array.from(container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("Claude Opus"))!;
     expect(opus.getAttribute("aria-checked")).toBe("true");
     expect(container.textContent).toContain("還沒填 Claude 的 key，這次先用依停頓斷句");
-    const start = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始轉字幕")!;
+    const start = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始做字幕")!;
     expect(start.disabled).toBe(false);
     await act(async () => setKey("anthropic", "sk-ant-test"));
     expect(container.textContent).toContain("還沒有第二家轉錄服務的 key，這次只用一家");
@@ -224,9 +217,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await wait(() => container.textContent!.includes("這是什麼影片？"));
-    await clickText("下一步");
-    await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+    await wait(() => !!container.querySelector(".drop.has-file"));
     const main = container.querySelector('[aria-label="轉錄服務"] button[aria-checked="true"]')!;
     expect(main.textContent).toContain("ElevenLabs");
     const second = container.querySelector('[aria-label="第二家轉錄服務"] button[aria-checked="true"]')!;
@@ -255,7 +246,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
         el.dispatchEvent(new Event("input", { bubbles: true }));
       });
     };
-    const start = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始轉字幕")!;
+    const start = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始做字幕")!;
     await setVal(ranges, "11:00-9:00");
     expect(container.textContent).toContain("結束時間要比開始晚");
     expect(start().disabled).toBe(true);
@@ -479,7 +470,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(cueTexts()).toEqual(["吃飯然後回去"]);
       expect(container.querySelector(".level-chip")!.textContent).toBe("信心低");
       expect(container.querySelector(".heard")!.textContent).toContain("「吃飯然後回家」");
-      expect(button("下一步：下載")).toBeTruthy();
+      expect(button("校對好了，下一步：交片")).toBeTruthy();
       await clickText("沒問題");
       expect(container.textContent).toContain("AI 已經處理好 2 句，沒有要你確認的句子");
       expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);
@@ -497,8 +488,8 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(container.textContent).toContain("瀏覽器播不了這支影片的畫面");
       expect(container.querySelector("video")).toBeNull();
       expect(container.querySelector("audio")).not.toBeNull();
-      // 回到轉錄步驟：顯示費用估算（7 秒的檔案）
-      await clickText("上一步");
+      // 回到準備：顯示費用估算（7 秒的檔案）
+      await clickText("回到準備");
       await wait(() => container.textContent!.includes("這次大概"));
       expect(container.textContent).toContain("ElevenLabs");
       expect(container.textContent).toContain("價格查於 2026-12-20");
@@ -579,9 +570,7 @@ describe("CCY 長影片字幕標準", () => {
       Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await wait(() => container.textContent!.includes("這是什麼影片？"));
-    const toggle = Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("斷句規則"))!;
-    await act(async () => toggle.click());
+    await wait(() => !!container.querySelector(".drop.has-file"));
     const field = (label: string) => container.querySelector<HTMLInputElement & HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
     const setVal = async (el: HTMLInputElement | HTMLTextAreaElement, v: string) => {
       await act(async () => {
@@ -707,15 +696,13 @@ describe("轉錄品質：人名、影片資訊、混講", () => {
         Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
         input.dispatchEvent(new Event("change", { bubbles: true }));
       });
-      await wait(() => container.textContent!.includes("這是什麼影片？"));
-      await clickText("下一步");
-      await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+      await wait(() => !!container.querySelector(".drop.has-file"));
       await pickProvider("ElevenLabs");
       // CCY 長影片預設用混講
       expect(container.querySelector<HTMLSelectElement>('select[aria-label="語言"]')!.value).toBe("zh+ms");
-      expect(container.textContent).toContain("這集人名還沒填");
+      expect(container.querySelector('input[aria-label="這一集的人名"]')!.getAttribute("placeholder")).toContain("來賓的名字最常被聽錯");
       // 不擋：開始按鈕還是可以按
-      expect(button("開始轉字幕")!.disabled).toBe(false);
+      expect(button("開始做字幕")!.disabled).toBe(false);
       const type = async (label: string, value: string) => {
         const el = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
         await act(async () => {
@@ -727,8 +714,7 @@ describe("轉錄品質：人名、影片資訊、混講", () => {
       await type("這一集的人名", "Amira, Kenji");
       await type("節目名", "示範節目");
       await type("這支影片在講什麼", "大家聊約會遲到");
-      expect(container.textContent).not.toContain("這集人名還沒填");
-      await clickText("開始轉字幕");
+      await clickText("開始做字幕");
       await wait(() => !!container.querySelector(".cue-list"), 15000);
       // 人名排在專有名詞最前面
       expect(form!.getAll("keyterms").slice(0, 2)).toEqual(["Amira", "Kenji"]);

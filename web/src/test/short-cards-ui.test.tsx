@@ -87,8 +87,9 @@ async function open() {
     Object.defineProperty(input, "files", { value: [new File(["x"], "clip.mp4", { type: "video/mp4" })], configurable: true });
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
-  await wait(() => container.textContent!.includes("這是什麼影片？"));
-  const short = Array.from(container.querySelectorAll<HTMLButtonElement>("button.kind-card")).find((b) => b.textContent!.includes("短影片"))!;
+  await wait(() => !!container.querySelector(".drop.has-file"));
+  // 片種和其他設定都在準備這一步：選創作短片
+  const short = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="片種"] button')).find((b) => b.textContent === "創作短片")!;
   await act(async () => short.click());
 }
 
@@ -110,7 +111,7 @@ function readZipNames(bytes: Uint8Array): { name: string; text: string }[] {
 }
 
 describe("短影片的兩個風格", () => {
-  it("第 2 步可以選創作短片或節目短片，節目短片的畫面數字可以改、可以恢復預設", async () => {
+  it("準備這一步可以選創作短片或節目短片，節目短片的畫面數字可以改、可以恢復預設", async () => {
     const { getPreset, basePreset } = await import("../lib/presets");
     await open();
     expect(container.textContent).toContain("創作短片");
@@ -118,8 +119,6 @@ describe("短影片的兩個風格", () => {
     await clickText("節目短片");
     expect(container.textContent).toContain("只用全形問號");
     expect(localStorage.getItem("atsub.preset")).toBe("short-show");
-    const toggle = Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("斷句規則"))!;
-    await act(async () => toggle.click());
     expect(container.textContent).toContain("量自最近 10 支節目短片");
     expect(field("規則：小字字級").value).toBe("46");
     expect(field("規則：小字位置").value).toBe("1229");
@@ -154,16 +153,14 @@ describe("短影片的兩個風格", () => {
     setKey("anthropic", "sk-ant-test");
     await open();
     // 預設是創作短片
-    expect(container.querySelector('[aria-label="斷句風格"] [aria-checked="true"]')!.textContent).toBe("創作短片");
-    await clickText("下一步");
-    await wait(() => container.textContent!.includes("用哪一家轉錄？"));
+    expect(container.querySelector('[aria-label="片種"] [aria-checked="true"]')!.textContent).toBe("創作短片");
     const pause = Array.from(container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("依停頓"))!;
     await act(async () => pause.click());
-    await clickText("開始轉字幕");
+    await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
 
     // 短影片多一個「字卡」步驟
-    expect(Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent)).toEqual(["上傳", "風格", "轉錄", "校對", "字卡", "下載"]);
+    expect(Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent)).toEqual(["準備", "校對", "字卡", "交片"]);
     const cues = Array.from(container.querySelectorAll<HTMLInputElement>(".cue-text")).map((i) => i.value);
     expect(cues).toEqual(["為什麼你們不愛喝氣泡水", "它喝起來就有一點", "海鹽的味道"]);
     // 預覽照創作短片畫：小字 54 px（畫面寬 5%）、中心在 73%
@@ -206,8 +203,8 @@ describe("短影片的兩個風格", () => {
     // 字卡存在瀏覽器
     expect(JSON.parse(localStorage.getItem("atsub.shortCards")!).extras).toHaveLength(2);
 
-    await clickText("下一步：下載");
-    await wait(() => container.textContent!.includes("下載字幕"));
+    await clickText("下一步：交片");
+    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
     expect(container.textContent).toContain("匯出給 Premiere");
     expect(container.textContent).toContain("web/docs/premiere-export.md");
     await setValue(field<HTMLSelectElement>("影格率"), "25");
