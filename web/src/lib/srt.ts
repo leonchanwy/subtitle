@@ -88,6 +88,25 @@ export function formatSrt(
   return output.join("\n").trim();
 }
 
+/** 每行放什麼時，代表原文（上傳的 SRT 本來的字）的值 */
+export const ORIGINAL_ROW = "原文";
+
+/**
+ * 使用者自己排每一行放什麼：rows 每一項是 ORIGINAL_ROW 或一種語言，第一項是第一行。
+ * 某句沒有翻好就寫缺失標記；給 color 就每行包一層字色（CCY 定稿的深藍字）。
+ */
+export function formatSrtRows(subtitles: Subtitle[], translations: (Translation | null | undefined)[], rows: string[], color?: string): string {
+  const paint = (text: string) => (color ? text.split("\n").map((l) => `<font color=${color}>${l.trim()}</font>`).join("\n") : text);
+  return subtitles
+    .map((sub, i) => {
+      const t = translations[i];
+      const text = rows.map((r, k) => (r === ORIGINAL_ROW ? (t?.original ?? sub.text) : (t?.[r] ?? (k === 0 ? MISSING_MARKER_ZH : MISSING_MARKER_EN))));
+      return `${sub.id}\n${sub.timestamp}\n${paint(text.join("\n"))}\n`;
+    })
+    .join("\n")
+    .trim();
+}
+
 export function downloadText(content: string, fileName: string, mime = "text/plain") {
   const blob = new Blob([content], { type: `${mime};charset=utf-8` });
   const url = URL.createObjectURL(blob);

@@ -2927,3 +2927,17 @@ button.check-item:hover {
     padding-top: 0;
   }
 }
+
+/* 下載前選每一行放什麼：兩個選單並排，窄螢幕自動換行 */
+.row-picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+}
+.row-picker .mini {
+  min-width: 130px;
+}
+.card.result .actions .btn.big {
+  white-space: nowrap;
+}

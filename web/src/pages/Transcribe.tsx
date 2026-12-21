@@ -106,7 +106,7 @@ const SECOND_ORDER: Record<ProviderId, ProviderId[]> = {
 /** 各家服務用中性的字母方塊代表（不使用各家商標） */
 const MARKS: Record<ProviderId, string> = { elevenlabs: "EL", gemini: "Ge", groq: "Gq", xai: "xA", azure: "Ms", openai: "OA" };
 
-type StepDef = { n: number; label: string; icon: React.ReactNode };
+type StepDef = { n: number; label: string; icon: React.ReactNode; beta?: boolean };
 /**
  * 照剪輯的工作分步：準備（影片、片種、人名、腳本、做法，按開始）→ 校對（只聽 AI 沒把握的句子）→ 交片（下載進 Premiere）。
  * 短影片在校對和交片之間多一個「字卡」步驟。
@@ -116,7 +116,7 @@ function stepsFor(kind: VideoKind): StepDef[] {
     { n: 1, label: "準備", icon: <IconUpload size={18} /> },
     { n: 2, label: "校對", icon: <IconEye size={18} /> },
   ];
-  if (kind === "short") return [...head, { n: 3, label: "字卡", icon: <IconSparkle size={18} /> }, { n: 4, label: "交片", icon: <IconDownload size={18} /> }];
+  if (kind === "short") return [...head, { n: 3, label: "字卡", icon: <IconSparkle size={18} />, beta: true }, { n: 4, label: "交片", icon: <IconDownload size={18} /> }];
   return [...head, { n: 3, label: "交片", icon: <IconDownload size={18} /> }];
 }
 const MAX_STEP = 4;
@@ -136,7 +136,10 @@ function Stepper({ steps, step, reachable, doneUpTo, onGo }: { steps: StepDef[];
           <li key={s.n} className={state} aria-current={s.n === step ? "step" : undefined}>
             <button type="button" disabled={!can} onClick={() => onGo(s.n)}>
               <span className="stepper-icon">{state === "done" ? <IconCheck size={16} /> : s.icon}</span>
-              <span className="stepper-label">{s.label}</span>
+              <span className="stepper-label">
+                {s.label}
+                {s.beta && <span className="pill beta">Beta</span>}
+              </span>
             </button>
           </li>
         );
@@ -1584,7 +1587,9 @@ export default function Transcribe() {
       {step === cardsStep && result && file && (
         <section className="card wizard-card wide" aria-label="字卡">
           <div className="wizard-head">
-            <h2 className="wizard-title">加字卡</h2>
+            <h2 className="wizard-title">
+              加字卡 <span className="pill beta big">Beta</span>
+            </h2>
             <span className="result-note">
               {preset.label} · {extras.length} 張字卡
             </span>
@@ -1791,7 +1796,9 @@ export default function Transcribe() {
           </div>
           {preset.look && (
             <div className="premiere-export">
-              <p className="next-title">匯出給 Premiere</p>
+              <p className="next-title">
+                匯出給 Premiere <span className="pill beta">Beta</span>
+              </p>
               <div className="actions">
                 <button className="btn" onClick={downloadPremiere} disabled={!shortCards.length}>
                   下載 Premiere 字卡包（.zip）

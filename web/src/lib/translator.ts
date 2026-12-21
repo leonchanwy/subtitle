@@ -1,6 +1,6 @@
 // 雙語字幕翻譯，邏輯對應 SubtitleX 的 SubtitleTranslator（批次、連續上下文、並行、重試、JSON 解析）
 import type { Subtitle, Translation } from "./srt";
-import { FAIL_MARKER_EN, FAIL_MARKER_ZH, MISSING_MARKER_EN, MISSING_MARKER_ZH } from "./srt";
+import { FAIL_MARKER_EN, FAIL_MARKER_ZH, MISSING_MARKER_EN, MISSING_MARKER_ZH, ORIGINAL_ROW } from "./srt";
 import {
   type ApiProvider,
   AuthenticationError,
@@ -541,6 +541,24 @@ export function downloadFormats(lang1: string, lang2: string, mixed = false, zhM
     { label: `只有 ${lang1}`, type: "single", l1: lang1 },
     { label: `只有 ${lang2}`, type: "single", l1: lang2 },
   ];
+}
+
+/** 翻譯頁下載時預設每行放什麼：華馬混講或套用 CCY 標準是上中文、下馬來文；有馬來語是原文加馬來語；其他是原文加第一種語言 */
+export function defaultRows(lang1: string, lang2: string, mixed = false, zhMs = false): { rows: string[]; ccy: boolean } {
+  const both = [lang1, lang2];
+  if ((mixed || zhMs) && both.includes("馬來語") && both.includes("繁體中文")) return { rows: ["繁體中文", "馬來語"], ccy: true };
+  if (both.includes("馬來語")) return { rows: [ORIGINAL_ROW, "馬來語"], ccy: true };
+  return { rows: [ORIGINAL_ROW, lang1], ccy: false };
+}
+
+/** 每行可以放的東西：套用 CCY 標準時中文行就是原文，不另外列原文 */
+export function rowChoices(lang1: string, lang2: string, zhMs = false): string[] {
+  return [...new Set([...(zhMs ? [] : [ORIGINAL_ROW]), lang1, lang2])];
+}
+
+export function rowsFileName(rows: string[], color?: string): string {
+  if (color && rows.join() === "繁體中文,馬來語") return "subtitle_CCY_中馬.srt";
+  return `subtitle_${color ? "CCY_" : ""}${rows.join("_")}.srt`;
 }
 
 export function downloadFileName(f: DownloadFormat): string {

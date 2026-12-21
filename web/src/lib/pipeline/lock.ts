@@ -118,7 +118,15 @@ function srtTime(sec: number): string {
   return `${p(h)}:${p(m)}:${p(s)},${p(r, 3)}`;
 }
 
+/** 使用者自己排每一行放什麼時的一行：中文、馬來文或原話 */
+export type SrtRow = "zh" | "ms" | "source";
+
+/** 照每行放的東西推出是哪一種版本：有馬來文行算雙語，只有中文行算全中文，只有原話算原話版 */
+export const rowsMode = (rows: SrtRow[]): SrtMode => (rows.includes("ms") ? "bilingual" : rows.includes("zh") ? "zh" : "source");
+
 export type SrtOptions = {
+  /** 每一行放什麼，第一項是第一行；沒給就照 mode（雙語是上中文、下馬來文） */
+  rows?: SrtRow[];
   /**
    * 雙語的中文行用哪一版：zh 全中文（預設，華文句裡夾雜的外語詞也寫成中文，CCY 長影片的定稿就是這樣）、
    * source 原話（華文句照實際講的話，外語句才用中文意思）。全中文版（mode zh）一律用全中文。
@@ -133,6 +141,12 @@ const spoken = (t: TranslatedLine | null | undefined, source: string) => (t?.tex
 
 /** 一句在某種輸出裡的文字（一行或兩行） */
 export function lineText(l: LineRecord, mode: SrtMode, o: SrtOptions = {}): string[] {
+  if (o.rows?.length) {
+    // 中文行：有馬來文行時照雙語選的中文行版本，沒有馬來文行就和全中文版一樣
+    const zh = lineText(l, rowsMode(o.rows) === "bilingual" ? "bilingual" : "zh", { zhRow: o.zhRow })[0];
+    const ms = lineText(l, "bilingual", { zhRow: o.zhRow })[1];
+    return o.rows.map((r) => (r === "source" ? l.source : r === "zh" ? zh : ms));
+  }
   const lang = l.lang ?? "zh";
   if (mode === "source") return [l.source];
   const zhRow = mode === "zh" ? "zh" : (o.zhRow ?? "zh");

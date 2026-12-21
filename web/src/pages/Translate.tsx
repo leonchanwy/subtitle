@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { translateCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import {
@@ -21,16 +21,18 @@ import { glossaryEntries, glossaryPairs, loadGlossary } from "../lib/glossary";
 import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs } from "../lib/presets";
 import { type TranslateFlag, type ZhMsSetup, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
-import { type Handoff, type Subtitle, type Translation, baseName, cleanText, downloadText, formatSrt, parseSrt, readFileText, takeHandoff } from "../lib/srt";
+import { type Handoff, type Subtitle, type Translation, ORIGINAL_ROW, baseName, cleanText, downloadText, formatSrtRows, parseSrt, readFileText, takeHandoff } from "../lib/srt";
 import TranslateEpisode from "./TranslateEpisode";
 import {
   type BatchStatus,
   LANGUAGE_OPTIONS,
   SubtitleTranslator,
   TEMPERATURE,
-  downloadFileName,
-  downloadFormats,
+  CCY_COLOR,
   CCY_MALAY_STYLE,
+  defaultRows,
+  rowChoices,
+  rowsFileName,
 } from "../lib/translator";
 import { recordTranslate, subsToSrt, takePendingOpen } from "../lib/history";
 
@@ -143,7 +145,8 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     flags?: TranslateFlag[];
     cont?: boolean[];
   } | null>(() => (reopen ? { ...reopen.data, name: baseName(reopen.sourceName) } : null));
-  const [formatIdx, setFormatIdx] = useState(0);
+  // 下載時每行放什麼、要不要 CCY 深藍字；null 表示照這次結果的預設
+  const [layout, setLayout] = useState<{ rows: string[]; ccy: boolean } | null>(null);
   const abort = useRef<AbortController | null>(null);
   const [downloaded, setDownloaded] = useState(!!reopen);
   useLeaveWarning(!!result && !downloaded);
@@ -197,6 +200,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     setError(null);
     setNotice(null);
     setResult(null);
+    setLayout(null);
     setStatuses([]);
     setProgress(0);
     let subs: Subtitle[];
@@ -235,7 +239,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
       setResult(done);
       void recordTranslate(done, `${provider} ${model}`, handoff?.preset).catch(() => {});
       setDownloaded(false);
-      setFormatIdx(0);
+      setLayout(null);
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);
       else setNotice(`完成，共 ${subs.length} 條，花了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒。`);
     } catch (e) {
@@ -246,9 +250,12 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     }
   }
 
-  const formats = useMemo(() => (result ? downloadFormats(result.lang1, result.lang2, result.mixed, result.standard) : []), [result]);
-  const fmt = formats[formatIdx];
-  const output = useMemo(() => (result && fmt ? formatSrt(result.subs, result.trans, fmt.type, fmt.l1, fmt.l2, fmt.color) : ""), [result, fmt]);
+  const lay = layout ?? (result ? defaultRows(result.lang1, result.lang2, result.mixed, result.standard) : null);
+  const choices = result ? rowChoices(result.lang1, result.lang2, result.standard).map((v) => ({ value: v, label: v === ORIGINAL_ROW ? "原文（上傳的字幕）" : v })) : [];
+  // CCY 深藍字只在有馬來文時才給選
+  const canColor = !!result && [result.lang1, result.lang2].includes(MS);
+  const color = canColor && lay?.ccy ? CCY_COLOR : undefined;
+  const output = useMemo(() => (result && lay ? formatSrtRows(result.subs, result.trans, lay.rows, color) : ""), [result, lay, color]);
   const failedCount = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
   // 交片前檢查：中文一行、馬來文一行（華馬混講用合併後的結果）；翻譯失敗的那行不檢查
   const checkCues = useMemo<CheckCue[]>(() => {
@@ -274,10 +281,10 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
 
   return (
     <div>
-      <PageHeader icon="🌐" title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。可以下載原文＋譯文、雙譯文或單一語言。" />
+      <PageHeader icon="🌐" title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。下載時自己選第一行、第二行放什麼。" />
 
-      {handoff?.langs && <Alert kind="info">已接上剛才的混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文；講英文的句子中文和馬來文都用翻譯。下載時選「CCY 雙語（華馬混講）」就是上中文、下馬來文。</Alert>}
-      {ccy && !handoff?.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：中文行照原樣保留、只翻馬來文，下載時選「CCY 雙語」就會是上中文、下馬來文的深藍色字幕。</Alert>}
+      {handoff?.langs && <Alert kind="info">已接上剛才的混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文；講英文的句子中文和馬來文都用翻譯。下載時預設就是上中文、下馬來文的深藍字。</Alert>}
+      {ccy && !handoff?.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：中文行照原樣保留、只翻馬來文，下載時預設就是上中文、下馬來文的深藍字。</Alert>}
       <Section step={1} title="上傳字幕">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
       </Section>
@@ -468,7 +475,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
         {error && <Alert kind="error">{error}</Alert>}
       </Section>
 
-      {result && fmt && (
+      {result && lay && (
         <Result
           title="翻譯完成"
           note={notice ?? `共 ${result.subs.length} 條`}
@@ -482,14 +489,14 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
             ) : undefined
           }
         >
-          <select className="inline-select" aria-label="下載格式" value={formatIdx} onChange={(e) => setFormatIdx(+e.target.value)}>
-            {formats.map((f, i) => (
-              <option key={f.label} value={i}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-          <button className="btn primary big" onClick={() => (downloadText(output, downloadFileName(fmt)), setDownloaded(true))}>
+          <RowPicker choices={choices} rows={lay.rows} onRows={(rows) => setLayout({ ...lay, rows })} />
+          {canColor && (
+            <label className="check inline">
+              <input type="checkbox" checked={lay.ccy} onChange={(e) => setLayout({ ...lay, ccy: e.target.checked })} />
+              深藍字（CCY 定稿）
+            </label>
+          )}
+          <button className="btn primary big" onClick={() => (downloadText(output, rowsFileName(lay.rows, color)), setDownloaded(true))}>
             下載 SRT
           </button>
           <CopyButton text={output} />

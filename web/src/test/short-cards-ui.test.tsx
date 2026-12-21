@@ -160,7 +160,9 @@ describe("短影片的兩個風格", () => {
     await wait(() => !!container.querySelector(".cue-list"), 15000);
 
     // 短影片多一個「字卡」步驟
-    expect(Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent)).toEqual(["準備", "校對", "字卡", "交片"]);
+    expect(Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent)).toEqual(["準備", "校對", "字卡Beta", "交片"]);
+    // 字卡還是試用版：步驟和匯出 Premiere 都標 Beta
+    expect(container.querySelector(".stepper li:nth-child(3) .pill.beta")?.textContent).toBe("Beta");
     const cues = Array.from(container.querySelectorAll<HTMLInputElement>(".cue-text")).map((i) => i.value);
     expect(cues).toEqual(["為什麼你們不愛喝氣泡水", "它喝起來就有一點", "海鹽的味道"]);
     // 預覽照創作短片畫：小字 54 px（畫面寬 5%）、中心在 73%
