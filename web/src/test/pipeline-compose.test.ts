@@ -136,7 +136,7 @@ describe("費用", () => {
 
 describe("選方案", () => {
   const both = { openai: "o", google: "g" };
-  it("CCY 長影片預設最準；缺 key 換另一個並說明；都沒有就分步", () => {
+  it("CCY 長影片預設最準確；缺 key 換另一個並說明；都沒有就分步", () => {
     expect(pickPlan(both, { ccyLong: true })).toEqual({ plan: "best" });
     expect(pickPlan(both, { ccyLong: true, want: "saver" })).toEqual({ plan: "saver" });
     expect(pickPlan({ google: "g" }, { ccyLong: true })).toMatchObject({ plan: "saver", note: expect.stringContaining("沒有 OpenAI 的 key") });
@@ -162,7 +162,7 @@ const input = (): PipelineInput => ({ sourceName: "測試.wav", pcm: new Float32
 const hosts = (calls: { url: string }[]) => [...new Set(calls.map((c) => new URL(c.url).host))].sort();
 
 describe("接進整條流程", () => {
-  it("最準：三家轉錄，一次寫完；不重聽、不叫 Claude；結果檔記下用量、不含 key", async () => {
+  it("最準確：三家轉錄，一次寫完；不重聽、不叫 Claude；結果檔記下用量、不含 key", async () => {
     const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "", compose: (n, heard, audio) => (audio && n === 3 ? (heard.includes("kau nak makan apa") ? "你要吃什麼？" : "沒看到對照") : heard.replace(/^.*?ABC?/, "").split(" ┃ ")[0]) });
     const deps = createDeps(KEYS, { plan: "best", fetch: ff.fetch, sleep: noSleep });
     expect([deps.listener, deps.judge]).toEqual([null, null]);
@@ -177,7 +177,7 @@ describe("接進整條流程", () => {
     for (const k of Object.values(KEYS)) expect(JSON.stringify(run.result)).not.toContain(k);
     expect(run.warnings).toEqual([]);
   });
-  it("最省：只有主稿和 Gemini，思考的內容不會寫進字幕", async () => {
+  it("平衡：只有主稿和 Gemini，思考的內容不會寫進字幕", async () => {
     const ff = fakeFetch({ main: MAIN });
     const deps = createDeps(KEYS, { plan: "saver", fetch: ff.fetch, sleep: noSleep });
     expect([deps.second, deps.third, deps.notes.length]).toEqual([null, null, 0]);

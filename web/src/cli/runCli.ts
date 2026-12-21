@@ -49,8 +49,8 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
   --glossary 名詞檔.json 或 .csv        字幕台匯出的專有名詞檔
   --script 腳本.txt／.md／.docx        這集的腳本（只抽名詞和摘要，不會照腳本改字幕）
   --plan best                           怎麼定案（CCY 長影片預設 best；缺 key 時自動換）：
-                                        best  最準：三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
-                                        saver 最省：只用主稿，Gemini 聽著聲音直接寫出全中文版
+                                        best  最準確：三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
+                                        saver 平衡：價錢約三分之一，只用主稿，Gemini 聽著聲音直接寫出全中文版
                                         steps 分步的流程：重聽、Claude 判斷、通讀，先出原話版；全中文版另外用 --translate 翻
   --organize-script                     腳本再用便宜模型整理名詞和摘要（和網站的「AI 整理」一樣；要和 --script 一起用）
   --names "阿明,Aisyah"                  這集人名（也可以給一個檔案，一行或逗號分開）

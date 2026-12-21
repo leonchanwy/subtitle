@@ -20,7 +20,7 @@ export type KeySet = Partial<Record<"elevenlabs" | "google" | "openai" | "anthro
 export type MainChoice = "elevenlabs" | "gemini";
 
 /**
- * 怎麼定案：best 最準、saver 最省（都是一次寫定稿，見 compose.ts）；
+ * 怎麼定案：best 最準確、saver 平衡（準確度和價錢兼顧）（都是一次寫定稿，見 compose.ts）；
  * steps 是分步的舊流程（重聽 → Claude 判斷 → 通讀），只寫原話版，全中文版要另外翻。
  */
 export type FlowPlan = ComposePlan | "steps";
@@ -42,7 +42,7 @@ export function pickPlan(keys: { openai?: string; google?: string }, o: { ccyLon
   return { plan: "steps", note: `${lack}，也沒有 ${KEY_LABEL[PLAN_KEY[other]]} 的，這次用分步的流程。` };
 }
 
-export const PLAN_LABEL: Record<FlowPlan, string> = { best: "最準", saver: "最省", steps: "分步" };
+export const PLAN_LABEL: Record<FlowPlan, string> = { best: "最準確", saver: "平衡", steps: "分步" };
 
 export type DepsChoice = {
   /** 定案的方案；沒給就是 steps。saver 只用主稿，不請對照和第三家 */

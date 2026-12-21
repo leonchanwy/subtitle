@@ -335,10 +335,10 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
   const card = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="radio"].mode-card')).find((b) => b.querySelector(".mode-label")!.textContent!.startsWith(label))!;
   const roles = () => container.querySelector('[aria-label="這次的分工"]')!.textContent!;
 
-  it("最準：不呼叫 Claude 也不重聽；校對和下載都是全中文版，原話版另外下載；改字改的是中文行", async () => {
+  it("最準確：不呼叫 Claude 也不重聽；校對和下載都是全中文版，原話版另外下載；改字改的是中文行", async () => {
     const calls = mockApis();
     await toStep3();
-    expect(card("最準").getAttribute("aria-checked")).toBe("true");
+    expect(card("最準確").getAttribute("aria-checked")).toBe("true");
     expect(roles()).toContain("GPT-6.3 Astra（聽著聲音、看各家的寫法，直接寫出全中文版");
     expect(roles()).not.toContain("重聽");
     await clickText("開始轉字幕");
@@ -365,10 +365,18 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(await lastBlobText()).toContain("kau nak makan apa");
   }, 30000);
 
-  it("最省：只用主稿和 Gemini，不問對照和第三家；選擇記在瀏覽器", async () => {
+  it("平衡：只用主稿和 Gemini，不問對照和第三家；選擇記在瀏覽器", async () => {
     const calls = mockApis();
     await toStep3();
-    await act(async () => card("最省").click());
+    // 只擺最準確和平衡兩張，價錢連轉錄一起算；分步和依停頓收在「其他做法」
+    expect(card("Claude Opus")).toBeUndefined();
+    expect(card("最準確").textContent).toContain("連轉錄");
+    expect(card("平衡").textContent).toContain("連轉錄");
+    await clickText("其他做法（Claude Opus 分步、依停頓）");
+    expect(card("Claude Opus").getAttribute("aria-checked")).toBe("false");
+    await clickText("收起其他做法");
+    expect(card("依停頓")).toBeUndefined();
+    await act(async () => card("平衡").click());
     expect(localStorage.getItem("atsub.plan")).toBe("saver");
     expect(container.querySelector('[aria-label="第二家轉錄服務"]')).toBeNull();
     expect(container.querySelector('input[aria-label="再請 GPT Transcribe 聽一次"]')).toBeNull();
@@ -380,11 +388,11 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect([calls.eleven.length, calls.gemini, calls.openai.length, calls.judge.length]).toEqual([1, 0, 0, 0]);
   }, 30000);
 
-  it("缺 OpenAI key：改用最省並說明；連 Gemini 也沒有就用分步；其他影片風格沒有這兩張卡", async () => {
+  it("缺 OpenAI key：改用平衡並說明；連 Gemini 也沒有就用分步；其他影片風格沒有這兩張卡", async () => {
     mockApis();
     await toStep3();
     await act(async () => setKey("openai", ""));
-    expect(card("最省").getAttribute("aria-checked")).toBe("true");
+    expect(card("平衡").getAttribute("aria-checked")).toBe("true");
     expect(container.textContent).toContain("沒有 OpenAI 的 key");
     await act(async () => setKey("google", ""));
     expect(card("Claude Opus").getAttribute("aria-checked")).toBe("true");

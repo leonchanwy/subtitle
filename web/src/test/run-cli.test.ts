@@ -407,7 +407,7 @@ describe("命令列跑一次", () => {
   describe("--plan（怎麼定案）", () => {
     const only = (fetch: typeof globalThis.fetch, files: Record<string, string> = {}) => fakeIo({ env: KEYS, fetch, files });
 
-    it("不給就用最準：全中文版一次寫好，不呼叫 Claude；加 --translate zh 說明不用另外翻", async () => {
+    it("不給就用最準確：全中文版一次寫好，不呼叫 Claude；加 --translate zh 說明不用另外翻", async () => {
       const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼" });
       const t = only(ff.fetch);
       expect(await main(["片.mp4", "--names", "阿明", "--translate", "zh", "--out", "r.json"], t.io)).toBe(0);
@@ -420,14 +420,14 @@ describe("命令列跑一次", () => {
       for (const k of Object.values(KEYS)) expect(t.written["r.json"] + t.all()).not.toContain(k);
     });
 
-    it("--plan saver 只呼叫主稿和 Gemini；沒有 OpenAI 的 key 時自動換成最省並說明", async () => {
+    it("--plan saver 只呼叫主稿和 Gemini；沒有 OpenAI 的 key 時自動換成平衡並說明", async () => {
       const a = fakeFetch({ main: MAIN });
       expect(await main(["片.mp4", "--plan", "saver", "--out", "r.json"], only(a.fetch).io)).toBe(0);
       expect(a.calls.map((c) => new URL(c.url).host)).toEqual(["api.elevenlabs.io", "generativelanguage.googleapis.com"]);
       const b = fakeFetch({ main: MAIN });
       const t = fakeIo({ env: { ...KEYS, OPENAI_API_KEY: "" }, fetch: b.fetch });
       expect(await main(["片.mp4", "--out", "r.json"], t.io)).toBe(0);
-      expect(t.all()).toContain("這次改用「最省」");
+      expect(t.all()).toContain("這次改用「平衡」");
       expect(JSON.parse(t.written["r.json"]).settings.services.composer.model).toBe("gemini-helium");
     });
 

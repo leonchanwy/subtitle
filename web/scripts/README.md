@@ -174,8 +174,8 @@ export ANTHROPIC_API_KEY=你的key
 | --- | --- |
 | `ELEVENLABS_API_KEY` | 主稿沒辦法跑，不會開始。只有 Gemini 的 key 時可以加 `--main gemini` |
 | `GEMINI_API_KEY`（也接受 `GOOGLE_API_KEY`） | 沒有對照，只用主稿。有 OpenAI 的 key 時，和網站一樣照樣請 GPT Transcribe 整段聽一次 |
-| `OPENAI_API_KEY` | CCY 長影片改用「最省」。分步流程沒有第三家（GPT Transcribe），用兩家（或一家）加 Claude Opus；重聽改用 Gemini 3.8 Flash |
-| `ANTHROPIC_API_KEY` | 最準、最省不受影響。分步流程不判斷：用主稿定案，各家不一致的句子標成要確認 |
+| `OPENAI_API_KEY` | CCY 長影片改用「平衡」。分步流程沒有第三家（GPT Transcribe），用兩家（或一家）加 Claude Opus；重聽改用 Gemini 3.8 Flash |
+| `ANTHROPIC_API_KEY` | 最準確、平衡不受影響。分步流程不判斷：用主稿定案，各家不一致的句子標成要確認 |
 
 這些說明也會寫進結果檔的 `settings.notes`。
 
@@ -217,9 +217,9 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `--no-second`、`--no-third`、`--no-listen`、`--no-judge` | 關掉對照、第三家、重聽、Opus 判斷 |
 | `--third-diverge` | （分步）第三家只聽有分歧的片段（舊的做法，便宜一點、比較不準） |
 | `--listener` | （分步）重聽用 `openai`（GPT-6.3 Astra，預設）或 `gemini`（Gemini 3.8 Flash） |
-| `--translate` | 判斷完接著做全中文版（`zh`）或雙語（`bilingual`），一起評分。最準、最省本來就寫全中文版，只有要馬來文時才需要 `bilingual`。規則和網站翻譯頁同一份（`pipeline/translateSetup.ts`） |
+| `--translate` | 判斷完接著做全中文版（`zh`）或雙語（`bilingual`），一起評分。最準確、平衡本來就寫全中文版，只有要馬來文時才需要 `bilingual`。規則和網站翻譯頁同一份（`pipeline/translateSetup.ts`） |
 | `--reuse` | 用之前結果檔裡存的主稿和對照，不再付這兩家的轉錄費；第三家、重聽、判斷會重跑 |
-| `--rejudge` | 和 `--reuse` 一起用：第三家和重聽的結果也沿用，只重新判斷。最準、最省是只重寫字幕，不再付轉錄費（補人名後重寫時用） |
+| `--rejudge` | 和 `--reuse` 一起用：第三家和重聽的結果也沿用，只重新判斷。最準確、平衡是只重寫字幕，不再付轉錄費（補人名後重寫時用） |
 | `--keep` | 和 `--reuse`、`--translate` 一起用：句子照結果檔，只翻譯和評分 |
 | `--reread` | （分步）和 `--reuse` 一起用：不重新轉錄、不重新判斷，只把整集通讀一遍，改同音字和名詞（跑完才補人名時用，5 分鐘約 US$0.03）。加 `--translate` 只重翻改過的句子；要全部重翻再加 `--keep` |
 | `--listen-thinking`、`--judge-effort` | 實驗用：重聽的思考程度、Opus 的用力程度（`low`、`medium`、`high`）。2026-12-21 實測調高都沒有比較準，維持預設 |
@@ -228,8 +228,8 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 
 | 方案 | 怎麼做 | 要哪些 key | 27 分鐘一集大約 |
 | --- | --- | --- | --- |
-| `best` 最準 | 三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版 | ElevenLabs、OpenAI、Gemini（對照，可以沒有） | US$1.4 |
-| `saver` 最省 | 只用主稿，Gemini Helium 聽著聲音直接寫出全中文版 | ElevenLabs、Gemini | US$0.4 |
+| `best` 最準確 | 三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版 | ElevenLabs、OpenAI、Gemini（對照，可以沒有） | US$1.4 |
+| `saver` 平衡 | 只用主稿，Gemini Helium 聽著聲音直接寫出全中文版 | ElevenLabs、Gemini | US$0.4 |
 | `steps` 分步 | 重聽、Claude 判斷、整集通讀，先出原話版；全中文版另外用 `--translate` 翻 | 四把都要 | US$3.8，加全中文版 US$0.5 |
 
 `best` 和 `saver` 只有 `--preset ccy-long` 能用（寫法照 CCY 的定稿），其他風格一律分步。缺 key 時自動換有 key 的方案，畫面說明一行。
@@ -252,7 +252,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 
 `--score` 評分時，人名名單只用 `--names` 和名詞檔裡的人名，不含腳本找到的，所以開不開這個選項都用同一份名單比。
 
-費用是照官方價格估的（`web/src/lib/cost.ts`，和網站畫面上的估算用同一組函式），實際以各家帳單為準。Opus 判斷的預估照分鐘數算，實際照要判斷的句數算；跑到判斷之前會用句數再估一次，放不下就停。判斷裡包含最後的整集通讀（`pipeline/readthrough.ts`）。第三家照整段時間算，重聽、全中文版和一次寫定稿照 2026-12-21 實測的用量估。分步流程整集會超過預設上限 US$3，要整集跑時自己把 `--budget` 調到 5；最準、最省不用調。
+費用是照官方價格估的（`web/src/lib/cost.ts`，和網站畫面上的估算用同一組函式），實際以各家帳單為準。Opus 判斷的預估照分鐘數算，實際照要判斷的句數算；跑到判斷之前會用句數再估一次，放不下就停。判斷裡包含最後的整集通讀（`pipeline/readthrough.ts`）。第三家照整段時間算，重聽、全中文版和一次寫定稿照 2026-12-21 實測的用量估。分步流程整集會超過預設上限 US$3，要整集跑時自己把 `--budget` 調到 5；最準確、平衡不用調。
 
 結果檔的 `settings` 裡：`services` 是這次用了哪幾家（`{ provider, model }`），`estimate` 是開始前的預估，`costUsd` 是實際累計，`warnings` 是沒有擋住流程、但要讓人知道的事（例如對照失敗、第三家有幾段沒聽、Claude 有幾句沒判斷完），`stopped` 是因為預算停下的原因。
 

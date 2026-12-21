@@ -6,7 +6,7 @@ import { formatClock, parseRanges, rangesSeconds } from "../lib/ranges";
 import { GPT_TRANSCRIBE_MODEL } from "../lib/thirdListen";
 import { MIXED, cleanForLang, labelLangs } from "../lib/lang";
 import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName } from "../lib/work";
-import { PRICES_CHECKED, PRICE_NOTES, LINES_PER_MINUTE, aboutUsd, composeCostFor, estimate, formatUsd, judgeCost, listenCost, sttCost, sttPriceText } from "../lib/cost";
+import { PRICES_CHECKED, PRICE_NOTES, aboutUsd, estimate, formatUsd, judgeCost, listenCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalConverter } from "../lib/exactsub";
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
 import { COMPOSE_PLANS, createComposer } from "../lib/pipeline/compose";
@@ -236,10 +236,12 @@ export default function Transcribe() {
   const [toTraditional, setToTraditional] = useState(true);
   // 預設交給 Claude Opus 斷句校對，並請第二家轉錄給 Claude 比對；沒有 key 時會自動退回（見下面的 effectiveMode）
   const [mode, setMode] = useState<SegMode>("opus");
-  // 交給 AI 時用哪個方案：最準、最省（一次寫定稿）或分步；只有 CCY 長影片可以選前兩個
+  // 交給 AI 時用哪個方案：最準確、平衡（一次寫定稿）或分步；只有 CCY 長影片可以選前兩個
   const [wantPlan, setWantPlanState] = useState<FlowPlan>(() => stored<FlowPlan>(PLAN_KEY, (v) => v in PLAN_LABEL, "best"));
   const [extraPrompt, setExtraPrompt] = useState("");
   const [showMore, setShowMore] = useState(false);
+  // CCY 長影片的「其他做法」（分步、依停頓）要不要展開
+  const [showOther, setShowOther] = useState(false);
   const [dual, setDual] = useState(true);
   const [secondId, setSecondId] = useState<ProviderId>("gemini");
   // 重聽：各家不一致的句子，請能直接聽聲音的模型比對各家寫法再聽一次（預設開，最貴也最有用的一步）
@@ -317,7 +319,7 @@ export default function Transcribe() {
   const composing = mode === "opus" && plan !== "steps";
   const effectiveMode: SegMode = mode === "opus" && !composing && !keys.anthropic ? "rule" : mode;
   const composeWith = plan === "steps" ? null : COMPOSE_PLANS[plan];
-  // 最省的方案只用主稿
+  // 平衡的方案只用主稿
   const compare = effectiveMode === "opus" && !(composing && plan === "saver");
   // 第二家：先用選的那家；那家沒 key 就換一家有 key 的（優先和主服務互補、便宜的）
   const secondCandidates = [secondId, ...SECOND_ORDER[providerId]].filter((id, i, a) => id !== providerId && a.indexOf(id) === i);
@@ -875,17 +877,35 @@ export default function Transcribe() {
     const usd = f(runMinutes ?? 60) ?? 0;
     return runMinutes == null ? `每小時影片${aboutUsd(usd)}` : aboutUsd(usd);
   };
-  const composePrice = (p: "best" | "saver") => per((m) => composeCostFor(Math.round(m * LINES_PER_MINUTE), m, COMPOSE_PLANS[p].model));
+  // 最準確和平衡兩張卡：兩個都要選，所以價錢連轉錄一起算（照現在選的轉錄服務和開關）
+  const planPrice = (p: "best" | "saver") =>
+    per(
+      (m) =>
+        estimate({
+          minutes: m,
+          main: { id: provider.id, model, label: provider.short },
+          second: p === "best" && dual && autoSecondId ? { id: secondProvider.id, model: secondProvider.models[0].id, label: secondProvider.short } : null,
+          third: p === "best" && third && keys.openai ? { id: "openai", model: GPT_TRANSCRIBE_MODEL, label: "GPT Transcribe", share: 1 } : null,
+          opus: false,
+          composer: { model: COMPOSE_PLANS[p].model, label: COMPOSE_PLANS[p].label },
+          terms: provider.supportsTerms && sttTerms.length > 0,
+        }).total,
+    );
   const modeCards: { m: SegMode; plan?: FlowPlan; icon: JSX.Element; label: string; tip: string; price: string; best?: boolean }[] = [
     ...(ccyLong
       ? ([
-          { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: "AI 聽著聲音直接寫全中文版・要 OpenAI key", price: composePrice("best"), best: true },
-          { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: "只用一家轉錄，Gemini 聽著聲音寫・要 Gemini key", price: composePrice("saver") },
+          { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: "錯字最少・三家轉錄，AI 聽著聲音寫・要 OpenAI key", price: `連轉錄${planPrice("best")}`, best: true },
+          { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: "價錢約三分之一，錯字多一些・要 Gemini key", price: `連轉錄${planPrice("saver")}` },
         ] as const)
       : []),
     { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyLong ? "分步：先定原話版，全中文版另外翻・要 Claude key" : "只判斷有疑問的句子・要 Claude key", price: per((m) => judgeCost(m, judgeWith)), best: !ccyLong },
     { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "在你的電腦上算，馬上好", price: "免費" },
   ];
+  // CCY 長影片只擺最準確和平衡兩張；分步和依停頓收在「其他做法」，選著其中一個時自動打開
+  const otherCards = ccyLong ? modeCards.filter((o) => o.plan !== "best" && o.plan !== "saver") : [];
+  const otherPicked = otherCards.some((o) => mode === o.m && (!o.plan || plan === o.plan));
+  const otherOpen = showOther || otherPicked;
+  const shownCards = ccyLong && !otherOpen ? modeCards.filter((o) => !otherCards.includes(o)) : modeCards;
 
   const advancedSummary = [
     provider.models.find((m) => m.id === model)?.id,
@@ -1243,23 +1263,30 @@ export default function Transcribe() {
             </div>
             <div className="option-row">
               <span className="option-label">斷句校對</span>
-              <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
-                {modeCards.map((o) => {
-                  const on = mode === o.m && (!o.plan || plan === o.plan);
-                  return (
-                    <button key={o.plan ?? o.m} type="button" role="radio" aria-checked={on} className={`mode-card ${on ? "selected" : ""}`} onClick={() => pickMode(o.m, ccyLong ? o.plan : undefined)} disabled={running}>
-                      {o.icon}
-                      <span>
-                        <span className="mode-label">
-                          {o.label}
-                          {o.best && <span className="pill accent">推薦</span>}
+              <div>
+                <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
+                  {shownCards.map((o) => {
+                    const on = mode === o.m && (!o.plan || plan === o.plan);
+                    return (
+                      <button key={o.plan ?? o.m} type="button" role="radio" aria-checked={on} className={`mode-card ${on ? "selected" : ""}`} onClick={() => pickMode(o.m, ccyLong ? o.plan : undefined)} disabled={running}>
+                        {o.icon}
+                        <span>
+                          <span className="mode-label">
+                            {o.label}
+                            {o.best && <span className="pill accent">推薦</span>}
+                          </span>
+                          <small>{o.tip}</small>
+                          <small className="price">{o.price}</small>
                         </span>
-                        <small>{o.tip}</small>
-                        <small className="price">{o.price}</small>
-                      </span>
-                    </button>
-                  );
-                })}
+                      </button>
+                    );
+                  })}
+                </div>
+                {ccyLong && !otherPicked && (
+                  <button type="button" className="link-btn" aria-expanded={otherOpen} onClick={() => setShowOther(!otherOpen)} disabled={running}>
+                    {otherOpen ? "收起其他做法" : "其他做法（Claude Opus 分步、依停頓）"}
+                  </button>
+                )}
               </div>
             </div>
             {compare && (

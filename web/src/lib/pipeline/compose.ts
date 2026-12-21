@@ -367,7 +367,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
 
 // ---------- 兩種方案 ----------
 
-/** 最準：三家轉錄加 GPT-6.3 Astra 邊聽邊寫；最省：只用主稿，加 Gemini 邊聽邊寫 */
+/** 最準確：三家轉錄加 GPT-6.3 Astra 邊聽邊寫；平衡：只用主稿，加 Gemini 邊聽邊寫 */
 export type ComposePlan = "best" | "saver";
 
 export type ComposePlanDef = { plan: ComposePlan; provider: "openai" | "gemini"; model: string; label: string; sources: CandidateSource[] };
