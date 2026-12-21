@@ -324,12 +324,20 @@ describe("翻譯頁：從影音轉字幕帶來 Episode", () => {
     const preview = () => container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value;
     expect(preview()).toContain("我想去巴剎買菜\nTerjemahan l0004");
     expect(preview()).toContain("我們今天去夜市\nTerjemahan l0001");
-    const select = container.querySelector<HTMLSelectElement>("select[aria-label=下載格式]")!;
-    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["雙語：上中文、下馬來文", "全中文版", "原話版（照實際講的話）"]);
-    await act(async () => {
-      select.value = "source";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    const row = (n: string) => container.querySelector<HTMLSelectElement>(`select[aria-label="${n}"]`)!;
+    const pick = async (n: string, v: string) =>
+      act(async () => {
+        row(n).value = v;
+        row(n).dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    expect(Array.from(row("第一行").options).map((o) => o.textContent)).toEqual(["中文", "馬來文", "原話（照實際講的話）"]);
+    expect([row("第一行").value, row("第二行").value]).toEqual(["zh", "ms"]);
+    // 上馬來文、下中文
+    await pick("第一行", "ms");
+    expect(preview()).toContain("Terjemahan l0001\n我們今天去夜市");
+    // 原話版：第一行原話、不要第二行
+    await pick("第一行", "source");
+    await pick("第二行", "");
     expect(preview()).toContain("我想去 pasar 買菜");
     expect(preview()).not.toContain("Terjemahan");
     let saved: Awaited<ReturnType<typeof listHistory>> = [];

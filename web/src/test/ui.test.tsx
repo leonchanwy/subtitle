@@ -112,13 +112,29 @@ describe("雙語字幕翻譯介面", () => {
     expect(new Set(claudeModels)).toEqual(new Set(["claude-opus-5-5"]));
     const preview = container.querySelector<HTMLTextAreaElement>("textarea.preview")!;
     expect(preview.value.split("\n").slice(0, 4)).toEqual(["1", preview.value.split("\n")[1], expect.stringContaining("第1句"), expect.stringContaining("粵:第1句")]);
-    const select = Array.from(container.querySelectorAll("select")).at(-1)!;
-    await act(async () => {
-      select.value = "2";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value.split("\n")[2]).toContain("粵:");
-    expect(container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value.split("\n")[3]).toContain("EN:");
+    // 自己選第一行、第二行放什麼
+    const row = (n: string) => container.querySelector<HTMLSelectElement>(`select[aria-label="${n}"]`)!;
+    const pick = async (n: string, v: string) =>
+      act(async () => {
+        row(n).value = v;
+        row(n).dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    const lines = () => container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value.split("\n");
+    expect(Array.from(row("第一行").options).map((o) => o.value)).toEqual(["原文", "廣東話口語", "英文"]);
+    expect(Array.from(row("第二行").options).map((o) => o.textContent)).toEqual(["原文（上傳的字幕）", "廣東話口語", "英文", "不要第二行"]);
+    // 第一行選了第二行的語言：兩行對調
+    await pick("第一行", "廣東話口語");
+    expect(lines()[2]).toContain("粵:");
+    expect(lines()[3]).not.toContain("粵:");
+    expect(lines()[3]).toContain("第1句");
+    await pick("第二行", "英文");
+    expect(lines()[2]).toContain("粵:");
+    expect(lines()[3]).toContain("EN:");
+    // 不要第二行：每句只剩一行
+    await pick("第二行", "");
+    expect(lines().slice(0, 5)).toEqual(["1", lines()[1], expect.stringContaining("粵:第1句"), "", "2"]);
+    // 沒有馬來文就不給選 CCY 深藍字
+    expect(container.textContent).not.toContain("深藍字（CCY 定稿）");
     // 翻好就存進「紀錄」
     let saved: Awaited<ReturnType<typeof listHistory>> = [];
     await wait(() => (void listHistory().then((l) => (saved = l)), saved.some((e) => e.tool === "translate")));
@@ -652,6 +668,12 @@ describe("CCY 長影片字幕標準", () => {
     expect(preview).toContain("小胖要去嗎？</font>\n<font color=#32347CFF>Lim Li nak pergi?");
     expect(preview).toContain("我們走吧</font>\n<font color=#32347CFF>Jom pergi</font>");
     expect(preview).toContain("香蕉飛去開會了</font>\n<font color=#32347CFF>[要確認]</font>");
+    // 預設上中文、下馬來文、深藍字；取消深藍字就是純文字
+    expect([...container.querySelectorAll<HTMLSelectElement>('select[aria-label="第一行"], select[aria-label="第二行"]')].map((x) => x.value)).toEqual(["繁體中文", "馬來語"]);
+    const blue = Array.from(container.querySelectorAll<HTMLLabelElement>("label.check")).find((l) => l.textContent!.includes("深藍字（CCY 定稿）"))!.querySelector("input")!;
+    expect(blue.checked).toBe(true);
+    await act(async () => blue.click());
+    expect(container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value).toContain("我們走吧\nJom pergi");
     const panel = container.querySelector<HTMLDetailsElement>("[data-testid=check-panel]")!;
     await wait(() => panel.textContent!.includes("翻譯要確認"));
     expect(panel.textContent).toContain("香蕉不會開會");

@@ -268,6 +268,49 @@ export function NeedKeys({ ids }: { ids: Provider[] }) {
   );
 }
 
+/**
+ * 下載前選每一行放什麼：第一行一定要有，第二行可以不要。
+ * 選到和另一行一樣的東西就把兩行對調，不會出現兩行一樣。
+ */
+export function RowPicker<T extends string>({ choices, rows, onRows, disabled }: { choices: { value: T; label: string }[]; rows: T[]; onRows: (rows: T[]) => void; disabled?: boolean }) {
+  const set = (k: 0 | 1, v: string) => {
+    if (k === 1 && !v) return onRows([rows[0]]);
+    const next = [...rows];
+    next[k] = v as T;
+    const other = k === 0 ? 1 : 0;
+    if (next[other] === v) {
+      if (rows[k] !== undefined) next[other] = rows[k];
+      else next[other] = choices.find((c) => c.value !== v)!.value;
+    }
+    onRows(next);
+  };
+  return (
+    <span className="row-picker">
+      <label className="mini">
+        <span>第一行</span>
+        <select className="inline-select" aria-label="第一行" value={rows[0]} onChange={(e) => set(0, e.target.value)} disabled={disabled}>
+          {choices.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="mini">
+        <span>第二行</span>
+        <select className="inline-select" aria-label="第二行" value={rows[1] ?? ""} onChange={(e) => set(1, e.target.value)} disabled={disabled}>
+          {choices.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+          <option value="">不要第二行</option>
+        </select>
+      </label>
+    </span>
+  );
+}
+
 // ---------- 版面元件 ----------
 
 export function PageHeader({ icon, title, desc, beta }: { icon: string; title: string; desc: string; beta?: boolean }) {

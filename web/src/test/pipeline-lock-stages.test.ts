@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MISSING, canTranslate, editSource, exportIssues, linesToSrt, lockLines, setTranslation, staleRows, lockNew } from "../lib/pipeline/lock";
+import { MISSING, canTranslate, editSource, exportIssues, linesToSrt, lockLines, rowsMode, setTranslation, staleRows, lockNew } from "../lib/pipeline/lock";
 import { STAGE_ORDER, computeStageHashes, hashString, markStage, planRerun, stableStringify } from "../lib/pipeline/stages";
 import { buildRunResult, runSummary, stripSecrets, validateRunResult } from "../lib/pipeline/runResult";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
@@ -74,6 +74,15 @@ describe("三種 SRT 從同一份資料產生", () => {
     expect(srt).not.toContain("S1");
     expect(exportIssues(locked, "bilingual")).toEqual({ unlocked: 0, missing: 1, stale: 0, needsReview: 0 });
     expect(exportIssues(sample(), "source").unlocked).toBe(3);
+  });
+
+  it("自己排每行：上馬來文、下中文；原話配馬來文；只有中文行時和全中文版一樣", () => {
+    expect(linesToSrt(locked, "bilingual", { rows: ["ms", "zh"] })).toContain("Saya nak balik rumah\n我要回家");
+    expect(linesToSrt(locked, "bilingual", { rows: ["source", "ms"] })).toContain("OK see you\n" + MISSING);
+    expect(linesToSrt(locked, "zh", { rows: ["zh"], zhRow: "source" })).toBe(linesToSrt(locked, "zh"));
+    expect(rowsMode(["ms", "zh"])).toBe("bilingual");
+    expect(rowsMode(["source", "zh"])).toBe("zh");
+    expect(rowsMode(["source"])).toBe("source");
   });
 });
 

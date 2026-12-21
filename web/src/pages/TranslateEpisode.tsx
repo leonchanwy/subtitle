@@ -1,7 +1,7 @@
 // 翻譯頁的新框架流程：從影音轉字幕帶過來每句一筆的資料（Episode），照鎖定的原文翻中文行和馬來文行。
 // 講的語言那一行直接用原話，不送模型；原話版、全中文版、雙語版都從同一份資料輸出。
 import { useMemo, useRef, useState } from "react";
-import { Alert, CopyButton, Field, NeedKeys, PageHeader, Progress, Result, RunButton, Section, Segmented, useLeaveWarning } from "../components";
+import { Alert, CopyButton, Field, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
 import { PRICES_CHECKED, formatUsd, translateLinesCost } from "../lib/cost";
@@ -9,7 +9,7 @@ import { loadGlossary } from "../lib/glossary";
 import { recordTranslate } from "../lib/history";
 import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
-import { exportIssues, lineText, linesToSrt, lockLines } from "../lib/pipeline/lock";
+import { type SrtRow, exportIssues, lineText, linesToSrt, lockLines, rowsMode } from "../lib/pipeline/lock";
 import { type LineTranslateFlag, type TranslateTarget, type ZhRowChoice, keepWords, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
 import { translationSetup } from "../lib/pipeline/translateSetup";
@@ -41,12 +41,19 @@ export function episodeToSubs(lines: LineRecord[], zhRow: ZhRowChoice): { subs: 
   };
 }
 
-type Output = "bilingual" | "zh" | "source";
-const OUTPUTS: { value: Output; label: string }[] = [
-  { value: "bilingual", label: "雙語：上中文、下馬來文" },
-  { value: "zh", label: "全中文版" },
-  { value: "source", label: "原話版（照實際講的話）" },
+/** 下載時每一行可以放的東西 */
+const ROW_CHOICES: { value: SrtRow; label: string }[] = [
+  { value: "zh", label: "中文" },
+  { value: "ms", label: "馬來文" },
+  { value: "source", label: "原話（照實際講的話）" },
 ];
+const ROW_NAMES: Record<SrtRow, string> = { zh: "中文", ms: "馬來文", source: "原話" };
+
+/** 下載檔名：常用的三種照舊叫雙語、全中文、原話，其他照每行的順序 */
+function rowsName(rows: SrtRow[]): string {
+  const k = rows.join();
+  return k === "zh,ms" ? "雙語" : k === "zh" ? "全中文" : k === "source" ? "原話" : rows.map((r) => ROW_NAMES[r]).join("");
+}
 
 export default function TranslateEpisode({ episode, name, preset, initial }: { episode: Episode; name: string; preset?: string; initial?: { target?: TranslateTarget; zhRow?: ZhRowChoice; reopenedAt?: number } }) {
   const { keys } = useKeys();
@@ -65,7 +72,9 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   const [notice, setNotice] = useState<string | null>(initial?.reopenedAt ? `從紀錄打開的翻譯結果（${new Date(initial.reopenedAt).toLocaleString()}）。可以換格式下載，或繼續翻譯。` : null);
   const [flags, setFlags] = useState<LineTranslateFlag[]>([]);
   const [translated, setTranslated] = useState(!!initial?.reopenedAt);
-  const [output, setOutput] = useState<Output>("bilingual");
+  // 下載時每行放什麼：預設上中文、下馬來文
+  const [rows, setRows] = useState<SrtRow[]>(["zh", "ms"]);
+  const output = rowsMode(rows);
   const [downloaded, setDownloaded] = useState(!!initial?.reopenedAt);
   const abort = useRef<AbortController | null>(null);
   useLeaveWarning(translated && !downloaded);
@@ -108,7 +117,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
       setFlags(r.flags);
       setTranslated(true);
       setDownloaded(false);
-      setOutput(target === "zh" ? "zh" : "bilingual");
+      setRows(target === "zh" ? ["zh"] : ["zh", "ms"]);
       const ep: Episode = { ...episode, lines: r.lines };
       void recordTranslate({ ...episodeToSubs(r.lines, zhRow), lang1: MS, lang2: ZH, name: baseName(name), standard: ccy, mixed: true, episode: ep, target, zhRow }, `${provider} ${model}`, preset).catch(() => {});
       const parts = [`送模型翻了 ${r.asked.zh} 句中文行、${r.asked.ms} 句馬來文行`, `${r.spoken.zh + r.spoken.ms} 行直接用原話`];
@@ -124,7 +133,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
     }
   }
 
-  const srt = useMemo(() => linesToSrt(lines, output, { zhRow }), [lines, output, zhRow]);
+  const srt = useMemo(() => linesToSrt(lines, output, { zhRow, rows }), [lines, output, zhRow, rows]);
   const issuesForOutput = exportIssues(lines, output);
   const index = useMemo(() => new Map(live.map((l, i) => [l.id, i])), [live]);
   const checkCues = useMemo<CheckCue[]>(
@@ -140,7 +149,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
     const confirm: Issue[] = flags.filter((f) => f.kind !== "glossary" && index.has(f.id)).map((f) => ({ i: index.get(f.id)!, kind: "confirm", msg: f.msg }));
     return [...confirm, ...runChecks(checkCues, getPreset("ccy-long"), { pairs: setup.pairs, toTraditional: toTrad })];
   }, [translated, flags, index, checkCues, setup, toTrad]);
-  const fileName = `${baseName(name)}_${output === "bilingual" ? "雙語" : output === "zh" ? "全中文" : "原話"}.srt`;
+  const fileName = `${baseName(name)}_${rowsName(rows)}.srt`;
 
   return (
     <div>
@@ -242,13 +251,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
           {issuesForOutput.unlocked > 0 && <Alert kind="warn">還有 {issuesForOutput.unlocked} 句原文沒有鎖定，這些句子沒有翻譯。</Alert>}
           {output !== "source" && <CheckPanel issues={issues} times={checkCues.map((c) => c.start)} manual />}
         </>}>
-          <select className="inline-select" aria-label="下載格式" value={output} onChange={(e) => setOutput(e.target.value as Output)}>
-            {OUTPUTS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
+          <RowPicker choices={ROW_CHOICES} rows={rows} onRows={setRows} />
           <button className="btn primary big" onClick={() => (downloadText(srt, fileName), setDownloaded(true))}>
             下載 SRT
           </button>
