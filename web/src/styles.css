@@ -2830,3 +2830,86 @@ button.check-item:hover {
   font-size: 12.5px;
   color: var(--muted);
 }
+
+/* ---------- 影音轉字幕：準備、交片（照剪輯的工作重新排） ---------- */
+.prep-rows {
+  margin-top: 4px;
+}
+.prep-rows .option-row {
+  align-items: start;
+}
+.prep-rows .option-label {
+  padding-top: 10px;
+}
+.names-field {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.names-field > input {
+  width: 100%;
+}
+.preset-pick .hint {
+  display: block;
+  margin-top: 6px;
+}
+.adv-title {
+  margin: 18px 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.adv-title:first-child {
+  margin-top: 4px;
+}
+.cost-more summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.cost-more p {
+  margin: 6px 0 2px;
+}
+.srt-output.main {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.malay-panel {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+.malay-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.malay-head small {
+  display: block;
+  color: var(--muted);
+}
+.malay-head .actions {
+  margin: 0;
+}
+.malay-panel .advanced {
+  margin: 0;
+}
+.malay-panel .advanced-body {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+@media (max-width: 640px) {
+  .prep-rows .option-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .prep-rows .option-label {
+    padding-top: 0;
+  }
+}

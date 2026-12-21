@@ -124,6 +124,8 @@ export type SrtOptions = {
    * source 原話（華文句照實際講的話，外語句才用中文意思）。全中文版（mode zh）一律用全中文。
    */
   zhRow?: "zh" | "source";
+  /** 每一行字幕包一層字色，例如 CCY 定稿的深藍字 #32347CFF（Premiere 讀 SRT 時會讀） */
+  color?: string;
 };
 
 /** 講的語言那一行：有整理過、沒過期的版本就用，不然用原文 */
@@ -147,7 +149,8 @@ export function linesToSrt(lines: LineRecord[], mode: SrtMode, o: SrtOptions = {
   for (const l of lines) {
     if (!l.source.trim()) continue;
     n++;
-    out.push(`${n}\n${srtTime(l.start)} --> ${srtTime(l.end)}\n${lineText(l, mode, o).join("\n")}\n`);
+    const rows = lineText(l, mode, o).map((r) => (o.color ? `<font color=${o.color}>${r.trim()}</font>` : r));
+    out.push(`${n}\n${srtTime(l.start)} --> ${srtTime(l.end)}\n${rows.join("\n")}\n`);
   }
   return out.join("\n");
 }

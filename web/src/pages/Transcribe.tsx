@@ -1,6 +1,6 @@
 import { type JSX, useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, useLeaveWarning } from "../components";
-import { IconCheck, IconDownload, IconEye, IconLandscape, IconMic, IconPause, IconPortrait, IconSparkle, IconStyle, IconUpload } from "../icons";
+import { IconCheck, IconDownload, IconEye, IconPause, IconSparkle, IconUpload } from "../icons";
 import { AudioReadError, decodeToMono16k, encodeWav } from "../lib/audio";
 import { formatClock, parseRanges, rangesSeconds } from "../lib/ranges";
 import { GPT_TRANSCRIBE_MODEL } from "../lib/thirdListen";
@@ -71,6 +71,8 @@ import {
   transcribeChunks,
 } from "../lib/transcribe";
 import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
+import MalayPanel, { malayStatus } from "./MalayPanel";
+import { CCY_COLOR } from "../lib/translator";
 
 const PROVIDER_KEY = "atsub.transcribeProvider";
 /** 第三家（GPT Transcribe 只聽分歧片段）開或關，記在瀏覽器 */
@@ -78,11 +80,20 @@ const THIRD_KEY = "atsub.thirdListen";
 const LISTEN_KEY = "atsub.audioListen";
 const PLAN_KEY = "atsub.plan";
 const PRESET_KEY = "atsub.preset";
+/** 長影片、短影片各記上次用的片種，選了直式影片就換回上次用的短影片片種 */
+const kindKey = (k: VideoKind) => `atsub.preset.${k}`;
+const lastPresetOf = (k: VideoKind): PresetId => {
+  const fallback = k === "short" ? "short-show" : "ccy-long";
+  const id = normalizePresetId(stored<string>(kindKey(k), (v) => normalizePresetId(v) !== null, fallback)) ?? fallback;
+  return getPreset(id).kind === k ? id : fallback;
+};
 /** 節目名：每個風格各記一個 */
 const showKey = (id: string) => `atsub.showName.${id}`;
 /** CCY 長影片常混講華文、馬來文和英文，預設用混講（ElevenLabs 會加馬來文當第二語言，Gemini 兩種語言都列） */
 const defaultLanguage = (id: PresetId) => (id === "ccy-long" ? MIXED : "zh");
 const RECOMMENDED_ORDER: ProviderId[] = ["elevenlabs", "gemini", "groq", "xai", "azure", "openai"];
+/** 選的主稿沒有 key 時，照這個順序找有 key 的（準的排前面） */
+const MAIN_ORDER: ProviderId[] = ["elevenlabs", "gemini", "azure", "xai", "groq", "openai"];
 /** 第二家的優先順序：和主服務不同引擎、費用低的排前面 */
 const SECOND_ORDER: Record<ProviderId, ProviderId[]> = {
   elevenlabs: ["gemini", "groq", "xai", "azure", "openai"],
@@ -96,18 +107,23 @@ const SECOND_ORDER: Record<ProviderId, ProviderId[]> = {
 const MARKS: Record<ProviderId, string> = { elevenlabs: "EL", gemini: "Ge", groq: "Gq", xai: "xA", azure: "Ms", openai: "OA" };
 
 type StepDef = { n: number; label: string; icon: React.ReactNode };
-/** 短影片在校對和下載之間多一個「字卡」步驟 */
+/**
+ * 照剪輯的工作分步：準備（影片、片種、人名、腳本、做法，按開始）→ 校對（只聽 AI 沒把握的句子）→ 交片（下載進 Premiere）。
+ * 短影片在校對和交片之間多一個「字卡」步驟。
+ */
 function stepsFor(kind: VideoKind): StepDef[] {
   const head: StepDef[] = [
-    { n: 1, label: "上傳", icon: <IconUpload size={18} /> },
-    { n: 2, label: "風格", icon: <IconStyle size={18} /> },
-    { n: 3, label: "轉錄", icon: <IconMic size={18} /> },
-    { n: 4, label: "校對", icon: <IconEye size={18} /> },
+    { n: 1, label: "準備", icon: <IconUpload size={18} /> },
+    { n: 2, label: "校對", icon: <IconEye size={18} /> },
   ];
-  if (kind === "short") return [...head, { n: 5, label: "字卡", icon: <IconSparkle size={18} /> }, { n: 6, label: "下載", icon: <IconDownload size={18} /> }];
-  return [...head, { n: 5, label: "下載", icon: <IconDownload size={18} /> }];
+  if (kind === "short") return [...head, { n: 3, label: "字卡", icon: <IconSparkle size={18} /> }, { n: 4, label: "交片", icon: <IconDownload size={18} /> }];
+  return [...head, { n: 3, label: "交片", icon: <IconDownload size={18} /> }];
 }
-const MAX_STEP = 6;
+const MAX_STEP = 4;
+/** 校對是第 2 步 */
+const PROOF = 2;
+/** 片種的排法：CCY 長影片最常用，排第一 */
+const PICK_ORDER: PresetId[] = ["ccy-long", "short-show", "short-creative", "long"];
 const FPS_KEY = "atsub.premiereFps";
 
 function Stepper({ steps, step, reachable, doneUpTo, onGo }: { steps: StepDef[]; step: number; reachable: number; doneUpTo: number; onGo: (n: number) => void }) {
@@ -165,19 +181,23 @@ function ProviderCard({ p, selected, hasKey, onPick, disabled, compact, price }:
   );
 }
 
-function CostLine({ cost, providers }: { cost: ReturnType<typeof estimate> | null; providers: ProviderId[] }) {
-  if (!cost) return <p className="cost-line">選好檔案後會顯示這次大概要花多少錢。</p>;
+function CostLine({ cost, providers, minutes }: { cost: ReturnType<typeof estimate> | null; providers: ProviderId[]; minutes: number | null }) {
+  if (!cost) return <p className="cost-line">選好影片後會顯示這次大概要花多少錢。</p>;
   const known = cost.parts.filter((p) => p.usd != null);
   const notes = providers.map((id) => PRICE_NOTES[id]).filter(Boolean);
   return (
     <div className="cost-line">
       <span>
         這次大概 <strong>{formatUsd(cost.total)}</strong>
-        {known.length > 1 && <span className="cost-parts">（{known.map((p) => `${p.label} ${formatUsd(p.usd!)}`).join(" + ")}）</span>}
+        {minutes != null && <span className="cost-parts">（{Math.max(1, Math.round(minutes))} 分鐘）</span>}
       </span>
-      <small>
-        估算，價格查於 {PRICES_CHECKED}，用你自己的 key 付費。{notes.join(" ")}
-      </small>
+      <details className="cost-more">
+        <summary>估算，用你自己的 key 付費・怎麼算的</summary>
+        {known.length > 1 && <p className="cost-parts">{known.map((p) => `${p.label} ${formatUsd(p.usd!)}`).join(" + ")}</p>}
+        <small>
+          價格查於 {PRICES_CHECKED}。{notes.join(" ")}
+        </small>
+      </details>
     </div>
   );
 }
@@ -212,7 +232,6 @@ export default function Transcribe() {
   const [presetId, setPresetId] = useState<PresetId>(initialPreset);
   const [presetVersion, setPresetVersion] = useState(0);
   const preset = useMemo(() => getPreset(presetId), [presetId, presetVersion]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [showRules, setShowRules] = useState(false);
   // 按「恢復預設」時加一，讓語助詞欄位重新讀預設值
   const [rulesReset, setRulesReset] = useState(0);
   // 交片前檢查點一個問題：跳到那一句
@@ -220,14 +239,14 @@ export default function Transcribe() {
   const toTrad = useToTraditional();
   const kind: VideoKind = preset.kind;
   const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v), "elevenlabs"));
-  const provider = getProvider(providerId);
-  const [model, setModel] = useState(provider.models[0].id);
+  // 進階設定裡選的轉錄服務（沒選過就是 ElevenLabs）；實際用哪家見下面的 provider
+  const chosenProvider = getProvider(providerId);
+  const [chosenModel, setModel] = useState(chosenProvider.models[0].id);
   const [language, setLanguage] = useState<string>(() => defaultLanguage(initialPreset));
   // CCY 長影片：不管語言選什麼，都標出每句講的語言（講馬來文、英文的句子在翻譯步驟補中文意思）
   const mixed = language === MIXED || presetId === "ccy-long";
   const [prompt, setPrompt] = useState("繁體！");
   const [glossary, setGlossaryState] = useState<Glossary>(() => loadGlossary(initialPreset));
-  const [showGlossary, setShowGlossary] = useState(false);
   const [names, setNames] = useState("");
   const [topic, setTopic] = useState("");
   // 這集的腳本（可不填）：勾選的名詞併進這集的名詞，摘要給 Claude 校對當背景
@@ -242,6 +261,8 @@ export default function Transcribe() {
   const [showMore, setShowMore] = useState(false);
   // CCY 長影片的「其他做法」（分步、依停頓）要不要展開
   const [showOther, setShowOther] = useState(false);
+  // 交片步驟正在寫馬來文：下載、換步驟先等它寫完
+  const [translating, setTranslating] = useState(false);
   const [dual, setDual] = useState(true);
   const [secondId, setSecondId] = useState<ProviderId>("gemini");
   // 重聽：各家不一致的句子，請能直接聽聲音的模型比對各家寫法再聽一次（預設開，最貴也最有用的一步）
@@ -284,6 +305,8 @@ export default function Transcribe() {
     setExtrasState(file ? loadExtras(file) : []);
   }, [file]);
 
+  // 剛從「影片」欄選的檔案：讀到長寬後自動選片種（直式是短影片、橫式是長影片）；接著上次的工作時不改
+  const autoKind = useRef(false);
   // 選好檔案就讀出長度，開始前可以估算費用
   useEffect(() => {
     setMinutes(null);
@@ -299,6 +322,12 @@ export default function Transcribe() {
     el.preload = "metadata";
     el.onloadedmetadata = () => {
       if (Number.isFinite(el.duration) && el.duration > 0) setMinutes(el.duration / 60);
+      const v = el as HTMLVideoElement;
+      if (autoKind.current && v.videoWidth > 0 && v.videoHeight > 0) {
+        const want: VideoKind = v.videoHeight > v.videoWidth ? "short" : "long";
+        if (want !== kind) pickPreset(lastPresetOf(want));
+      }
+      autoKind.current = false;
       URL.revokeObjectURL(url);
     };
     el.onerror = () => URL.revokeObjectURL(url);
@@ -312,6 +341,11 @@ export default function Transcribe() {
 
   const endpoint = keys.azureEndpoint;
   const hasKeyFor = (p: ProviderDef) => !!keys[p.keyId] && (!p.needsEndpoint || !!endpoint);
+  // 主稿：選的那家沒有 key 就自動換有 key 的（ElevenLabs 最準，再來 Gemini Transcribe），剪輯不用自己選
+  const mainId = hasKeyFor(chosenProvider) ? providerId : (MAIN_ORDER.find((id) => hasKeyFor(getProvider(id))) ?? providerId);
+  const provider = getProvider(mainId);
+  const model = mainId === providerId ? chosenModel : provider.models[0].id;
+  const canTranscribe = hasKeyFor(provider);
   // 方案照有哪些 key 退回；分步的流程沒填 Claude key 時，這次先用依停頓斷句，不卡住
   const ccyLong = presetId === "ccy-long";
   const picked = pickPlan({ openai: keys.openai, google: keys.google }, { ccyLong, want: ccyLong ? wantPlan : "steps" });
@@ -322,7 +356,9 @@ export default function Transcribe() {
   // 平衡的方案只用主稿
   const compare = effectiveMode === "opus" && !(composing && plan === "saver");
   // 第二家：先用選的那家；那家沒 key 就換一家有 key 的（優先和主服務互補、便宜的）
-  const secondCandidates = [secondId, ...SECOND_ORDER[providerId]].filter((id, i, a) => id !== providerId && a.indexOf(id) === i);
+  // OpenAI 的 key 已經用來請 GPT Transcribe 整段聽一次時，不再拿舊的 whisper-1 當第二家
+  const thirdOn = third && !!keys.openai;
+  const secondCandidates = [secondId, ...SECOND_ORDER[provider.id]].filter((id, i, a) => id !== provider.id && a.indexOf(id) === i && !(id === "openai" && thirdOn));
   const autoSecondId = secondCandidates.find((id) => hasKeyFor(getProvider(id)));
   const secondProvider = getProvider(autoSecondId ?? secondId);
   const useDual = compare && dual && !!autoSecondId;
@@ -338,9 +374,13 @@ export default function Transcribe() {
   // 費用和進度照實際送出的長度算：有選時間範圍就只算那幾段
   const runMinutes = minutes == null ? null : ranges ? Math.min(minutes, rangesSeconds(ranges) / 60) : minutes;
   const fallbackNotes = [
+    !canTranscribe ? "還沒有可以轉錄的 key：填 ElevenLabs 的最準，只有 Gemini 的也可以。" : null,
+    canTranscribe && mainId !== providerId
+      ? `${chosenProvider.short} 還沒填 key，這次改用 ${provider.short} 轉錄${composing && compare && dual && !autoSecondId ? "、少一家給 AI 參考" : ""}${providerId === "elevenlabs" ? "，錯字會多一些；填了 ElevenLabs 的 key 最準" : ""}。`
+      : null,
     mode === "opus" ? (picked.note ?? null) : null,
     mode === "opus" && effectiveMode === "rule" ? "還沒填 Claude 的 key，這次先用依停頓斷句；填了就會交給 Claude Opus 校對。" : null,
-    composing && compare && ((dual && !autoSecondId) || (third && !keys.openai)) ? "有一家轉錄還沒填 key，這次少一家給 AI 參考，其他照常。" : null,
+    composing && compare && ((dual && !autoSecondId && mainId === providerId) || (third && !keys.openai)) ? "有一家轉錄還沒填 key，這次少一家給 AI 參考，其他照常。" : null,
     effectiveMode === "opus" && !composing && dual && !autoSecondId
       ? "還沒有第二家轉錄服務的 key，這次只用一家；只有一家時 Claude 只能從這一家的寫法裡選，主要是標出人名、數字這些要看的句子。填 Gemini 或 Groq 的 key 就會自動加上比對。"
       : null,
@@ -362,15 +402,17 @@ export default function Transcribe() {
     setShowState(v);
     store(showKey(presetId), v);
   }
-  // 短影片：1 上傳、2 風格、3 轉錄、4 校對、5 字卡、6 下載；長影片沒有字卡，5 是下載
+  // 短影片：1 準備、2 校對、3 字卡、4 交片；長影片沒有字卡，3 是交片
   const steps = stepsFor(kind);
   const lastStep = steps[steps.length - 1].n;
-  const cardsStep = kind === "short" ? 5 : -1;
+  const cardsStep = kind === "short" ? 3 : -1;
   const downloadStep = lastStep;
-  const reachable = result ? lastStep : file ? 3 : 1;
+  const reachable = result ? lastStep : 1;
+  const rank = (id: PresetId) => (PICK_ORDER.includes(id) ? PICK_ORDER.indexOf(id) : PICK_ORDER.length);
+  const pickable = useMemo(() => [...presetsFor("long"), ...presetsFor("short")].sort((a, b) => rank(a.id) - rank(b.id)), [presetVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   reachableRef.current = Math.max(reachableRef.current, reachable);
 
-  // 從短影片換成長影片時，沒有第 6 步了，回到最後一步
+  // 從短影片換成長影片時，沒有第 4 步了，回到最後一步
   useEffect(() => {
     if (step > lastStep) go(lastStep);
   }, [step, lastStep]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -396,7 +438,7 @@ export default function Transcribe() {
   }, []);
 
   /** 接著上次的工作：影片要重新選同一個檔案（同一個分頁裡切換頁面回來就不用） */
-  function restore(w: SavedWork, f: File, at = 4) {
+  function restore(w: SavedWork, f: File, at = PROOF) {
     setFile(f);
     keepFile(f);
     const pid = normalizePresetId(w.presetId);
@@ -414,8 +456,8 @@ export default function Transcribe() {
     setEdits(w.cues);
     setDownloaded(w.downloaded);
     setResume(null);
-    reachableRef.current = getPreset(pid ?? presetId).kind === "short" ? 6 : 5;
-    go(at >= 4 ? at : 4);
+    reachableRef.current = getPreset(pid ?? presetId).kind === "short" ? 4 : 3;
+    go(Math.min(Math.max(at, PROOF), reachableRef.current));
   }
 
   function setExtras(next: Card[]) {
@@ -442,6 +484,7 @@ export default function Transcribe() {
     const p = getPreset(id);
     setPresetId(id);
     store(PRESET_KEY, id);
+    store(kindKey(p.kind), id);
     setGlossaryState(loadGlossary(id));
     setLanguage(defaultLanguage(id));
     setShowState(stored<string>(showKey(id), () => true, ""));
@@ -469,10 +512,6 @@ export default function Transcribe() {
     if (!p) return;
     setWantPlanState(p);
     store(PLAN_KEY, p);
-  }
-  function pickKind(k: VideoKind) {
-    if (k === kind) return;
-    pickPreset(presetsFor(k)[0].id);
   }
   function pickProvider(id: ProviderId) {
     setProviderId(id);
@@ -709,14 +748,14 @@ export default function Transcribe() {
       setProgress(0);
       if (effectiveMode === "opus") {
         // 主稿、對照、第三家、Opus 一次跑完；只跑幾段（測試模式）也是按一次就跑到校對
-        if (await runNew(pcm, ctrl, null)) go(4);
+        if (await runNew(pcm, ctrl, null)) go(PROOF);
         return;
       }
       setStage(`${provider.short} 轉錄中…`);
       const r = await transcribeWith(provider, model, pcm, ctrl.signal, (f) => setProgress(f));
       setSegOpt(optionsFromPreset(preset, r.text || r.words.map((w) => w.text).join("")));
       setResult(r);
-      go(4);
+      go(PROOF);
     } catch (e) {
       if ((e as Error)?.name === "AbortError") setError("已停止。");
       else setError((e as Error)?.message ?? String(e));
@@ -765,7 +804,7 @@ export default function Transcribe() {
   );
   const srt = useMemo(() => linesToSrt(exportLines, row), [exportLines, row]);
   // 交片前檢查：照這個風格的規則（CCY 長影片就是長影片字幕標準）
-  const issues = useMemo(() => (step >= 4 ? runChecks(row === "zh" ? cues.map((c) => ({ ...c, lang: "zh" as const })) : cues, preset, { toTraditional: toTrad }) : []), [cues, row, preset, toTrad, step >= 4]); // eslint-disable-line react-hooks/exhaustive-deps
+  const issues = useMemo(() => (step >= PROOF ? runChecks(row === "zh" ? cues.map((c) => ({ ...c, lang: "zh" as const })) : cues, preset, { toTraditional: toTrad }) : []), [cues, row, preset, toTrad, step >= PROOF]); // eslint-disable-line react-hooks/exhaustive-deps
   const checkTimes = useMemo(() => cues.map((c) => c.start), [cues]);
 
   // 自動存檔：字幕、每句的修改、在哪一步、設定、新流程的每句一筆資料。停下來半秒就存一次
@@ -816,9 +855,9 @@ export default function Transcribe() {
       .filter(Boolean)
       .join(" ＋ ");
   /** 三種輸出都從同一份每句一筆產生：原話版（照實際講的話）、全中文版、雙語（中文在上、馬來文在下） */
-  function downloadSrt(srtMode: "source" | "zh" | "bilingual") {
+  function downloadSrt(srtMode: "source" | "zh" | "bilingual", color?: string) {
     const lines = lockAll();
-    const text = linesToSrt(lines, srtMode);
+    const text = linesToSrt(lines, srtMode, { ...(srtMode === "bilingual" && bilingualFlow ? { zhRow: ccyLong ? ("zh" as const) : ("source" as const) } : {}), ...(color ? { color } : {}) });
     const suffix = srtMode === "zh" ? "_中文" : srtMode === "bilingual" ? "_雙語" : "";
     downloadText(text, `${name}${suffix}.srt`);
     setDownloaded(true);
@@ -838,6 +877,10 @@ export default function Transcribe() {
     downloadText(JSON.stringify(r, null, 2), `${name}_${tag}.json`, "application/json");
   }
   const zhIssues = useMemo(() => exportIssues(exportLines, "zh"), [exportLines]);
+  // 華馬混講的新流程：交片步驟直接寫馬來文行，下載雙語 SRT（CCY 長影片的定稿就是雙語）
+  const bilingualFlow = newFlow && mixed;
+  const malay = useMemo(() => (bilingualFlow ? malayStatus(episode!.lines) : { missing: 0, stale: 0 }), [bilingualFlow, episode]);
+  const episodePeople = useMemo(() => [...new Set([...episodeNames(names), ...(script ? confirmedPeople(script) : [])])], [names, script]);
   const biIssues = useMemo(() => exportIssues(exportLines, "bilingual"), [exportLines]);
   // 短影片：字幕加上字卡，預覽和匯出 Premiere 用
   const shortCards = useMemo(() => (preset.look ? resolveCards(cues as ShortCue[], extras) : []), [preset.look, cues, extras]);
@@ -894,8 +937,8 @@ export default function Transcribe() {
   const modeCards: { m: SegMode; plan?: FlowPlan; icon: JSX.Element; label: string; tip: string; price: string; best?: boolean }[] = [
     ...(ccyLong
       ? ([
-          { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: "錯字最少・三家轉錄，AI 聽著聲音寫・要 OpenAI key", price: `連轉錄${planPrice("best")}`, best: true },
-          { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: "價錢約三分之一，錯字多一些・要 Gemini key", price: `連轉錄${planPrice("saver")}` },
+          { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: `錯字最少・三家轉錄，AI 聽著聲音寫${keys.openai ? "" : "・要 OpenAI key，還沒填"}`, price: `連轉錄${planPrice("best")}`, best: true },
+          { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: `價錢約三分之一，錯字多一些${keys.google ? "" : "・要 Gemini key，還沒填"}`, price: `連轉錄${planPrice("saver")}` },
         ] as const)
       : []),
     { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyLong ? "分步：先定原話版，全中文版另外翻・要 Claude key" : "只判斷有疑問的句子・要 Claude key", price: per((m) => judgeCost(m, judgeWith)), best: !ccyLong },
@@ -907,10 +950,9 @@ export default function Transcribe() {
   const otherOpen = showOther || otherPicked;
   const shownCards = ccyLong && !otherOpen ? modeCards.filter((o) => !otherCards.includes(o)) : modeCards;
 
-  const advancedSummary = [
-    provider.models.find((m) => m.id === model)?.id,
-    toTraditional ? "轉繁體" : null,
-    provider.speakers ? (diarize ? "分說話者" : "不分說話者") : null,
+  // 進階設定收起來時的摘要：平常不用改；有改了會影響這次結果的設定才列出來
+  const advSummary = [
+    "名詞表、字幕規則、轉錄服務，平常不用改",
     ranges ? `只跑 ${ranges.length} 段` : null,
     effectiveMode === "opus" && budget != null ? `最多 US$${budget}` : null,
     mode === "opus" && extraPrompt.trim() ? "有額外指令" : null,
@@ -923,11 +965,11 @@ export default function Transcribe() {
 
   return (
     <div ref={top}>
-      <PageHeader icon="🎙️" title="影音轉字幕" desc="一步一步來：上傳、選風格、轉錄，再在影片上校對。" />
-      <Stepper steps={steps} step={step} reachable={running ? 0 : reachable} doneUpTo={result ? 3 : 0} onGo={go} />
+      <PageHeader icon="🎙️" title="影音轉字幕" desc="放影片和腳本，AI 寫好字幕；你只要聽 AI 沒把握的句子，再下載進 Premiere。" />
+      <Stepper steps={steps} step={step} reachable={running || translating ? 0 : reachable} doneUpTo={result ? 1 : 0} onGo={go} />
 
       {step === 1 && (
-        <section className="card wizard-card">
+        <section className="card wizard-card" aria-label="準備">
           {resume && (
             <div className="resume-card" role="status">
               <p>
@@ -966,64 +1008,117 @@ export default function Transcribe() {
               </div>
             </div>
           )}
-          <h2 className="wizard-title">上傳影片</h2>
-          <FileDrop
-            accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac"
-            label="選擇影片或音檔"
-            hint="拖進來或點一下；影片可以在校對時直接看字幕效果"
-            file={file}
-            onFile={(f) => {
-              setFile(f);
-              // 換了影片：後面的步驟要重新做
-              reachableRef.current = f ? 3 : 1;
-              setResult(null);
-              setEdits(null);
-              setEpisode(null);
-              setRunMeta(null);
-              if (f) go(2);
-            }}
-          />
-          <div className="wizard-nav">
-            <span />
-            <button className="btn primary" disabled={!file} onClick={() => go(2)}>
-              下一步
-            </button>
-          </div>
-        </section>
-      )}
-
-      {step === 2 && (
-        <section className="card wizard-card">
-          <h2 className="wizard-title">這是什麼影片？</h2>
-          <div className="kind-cards" role="radiogroup" aria-label="影片類型">
-            {(
-              [
-                { k: "long", icon: <IconLandscape size={30} />, title: "長影片", sub: "橫式・訪談、節目" },
-                { k: "short", icon: <IconPortrait size={30} />, title: "短影片", sub: "直式・Reels、Shorts" },
-              ] as const
-            ).map((o) => (
-              <button key={o.k} type="button" role="radio" aria-checked={kind === o.k} className={`kind-card ${kind === o.k ? "selected" : ""}`} onClick={() => pickKind(o.k)}>
-                <span className="kind-icon">{o.icon}</span>
-                <strong>{o.title}</strong>
-                <small>{o.sub}</small>
-                {kind === o.k && (
-                  <span className="kind-check">
-                    <IconCheck size={14} />
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-          {presetsFor(kind).length > 1 && (
-            <div className="preset-pick">
-              <Segmented label="斷句風格" value={presetId} onChange={pickPreset} options={presetsFor(kind).map((p) => ({ value: p.id, label: p.pickLabel ?? (p.id === "ccy-long" ? "CCY 風格" : "一般") }))} />
-              <span className="preset-sub">{preset.desc}</span>
+          <div className="option-rows prep-rows">
+            <div className="option-row">
+              <span className="option-label">影片</span>
+              <FileDrop
+                accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac"
+                label="選擇剪好的影片或音檔"
+                hint="拖進來或點一下；有影片的話，校對時可以直接看字幕效果"
+                file={file}
+                compact={!!file}
+                onFile={(f) => {
+                  if (running) return;
+                  autoKind.current = !!f;
+                  setFile(f);
+                  // 換了影片：後面的步驟要重新做
+                  reachableRef.current = 1;
+                  setResult(null);
+                  setEdits(null);
+                  setEpisode(null);
+                  setRunMeta(null);
+                }}
+              />
             </div>
-          )}
-          <button type="button" className="link-btn" onClick={() => setShowRules(!showRules)} aria-expanded={showRules}>
-            斷句規則（每句最多 {preset.maxChars} 字、{preset.maxDuration} 秒）{showRules ? "▴" : "▾"}
-          </button>
-          {showRules && (
+            <div className="option-row">
+              <span className="option-label">片種</span>
+              <div className="preset-pick">
+                <Segmented label="片種" value={presetId} onChange={pickPreset} disabled={running} options={pickable.map((p) => ({ value: p.id, label: p.label }))} />
+                <small className="hint">{preset.desc}</small>
+              </div>
+            </div>
+            <div className="option-row">
+              <span className="option-label">這集人名</span>
+              <div className="names-field">
+                <input value={names} onChange={(e) => setNames(e.target.value)} disabled={running} placeholder="來賓的名字最常被聽錯，用逗號分開" aria-label="這一集的人名" />
+                <ScriptPanel script={script} onScript={setScript} glossary={glossary} keys={keys} names={names} onNames={setNames} disabled={running} />
+              </div>
+            </div>
+            <div className="option-row">
+              <span className="option-label">做法</span>
+              <div>
+                <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
+                  {shownCards.map((o) => {
+                    const on = mode === o.m && (!o.plan || plan === o.plan);
+                    return (
+                      <button key={o.plan ?? o.m} type="button" role="radio" aria-checked={on} className={`mode-card ${on ? "selected" : ""}`} onClick={() => pickMode(o.m, ccyLong ? o.plan : undefined)} disabled={running}>
+                        {o.icon}
+                        <span>
+                          <span className="mode-label">
+                            {o.label}
+                            {o.best && <span className="pill accent">推薦</span>}
+                          </span>
+                          <small>{o.tip}</small>
+                          <small className="price">{o.price}</small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {ccyLong && !otherPicked && (
+                  <button type="button" className="link-btn" aria-expanded={otherOpen} onClick={() => setShowOther(!otherOpen)} disabled={running}>
+                    {otherOpen ? "收起其他做法" : "其他做法（Claude Opus 分步、依停頓）"}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <Advanced title="進階設定" summary={advSummary}>
+            <h3 className="adv-title">專有名詞表（{countTerms(glossary)} 個）</h3>
+            <div className="glossary-panel">
+              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，Claude 校對時也會照這些寫法改。完整寫法是「聽錯1／聽錯2=正確寫法 | 馬來文」，聽錯和馬來文都可以不寫。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
+              <div className="glossary-grid">
+                {GROUPS.map((g) => (
+                  <label key={g} className="glossary-group">
+                    <span>
+                      <strong>{GROUP_LABELS[g].title}</strong> <small>{GROUP_LABELS[g].hint}</small>
+                    </span>
+                    <textarea
+                      rows={5}
+                      value={glossary[g]}
+                      aria-label={GROUP_LABELS[g].title}
+                      onChange={(e) => {
+                        const next = { ...glossary, [g]: e.target.value };
+                        setGlossaryState(next);
+                        saveGlossary(presetId, next);
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+              <GlossaryIO
+                glossary={glossary}
+                presetId={presetId}
+                onChange={(next) => {
+                  setGlossaryState(next);
+                  saveGlossary(presetId, next);
+                }}
+              />
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => {
+                  saveGlossary(presetId, null);
+                  setGlossaryState(defaultGlossary(presetId));
+                }}
+              >
+                恢復預設名單
+              </button>
+            </div>
+            <h3 className="adv-title">
+              字幕規則（每句最多 {preset.maxChars} 字、{preset.maxDuration} 秒）
+            </h3>
             <div className="glossary-panel rules-panel">
               <p className="hint">改了會存在這台電腦的瀏覽器，下次打開還在。{preset.source ? ` ${preset.source}` : ""}</p>
               <div className="seg-controls">
@@ -1158,224 +1253,126 @@ export default function Transcribe() {
                 恢復 {basePreset(presetId).label} 的預設規則
               </button>
             </div>
-          )}
-          <button type="button" className="link-btn" onClick={() => setShowGlossary(!showGlossary)} aria-expanded={showGlossary}>
-            專有名詞表（{countTerms(glossary)} 個）{showGlossary ? "▴" : "▾"}
-          </button>
-          {showGlossary && (
-            <div className="glossary-panel">
-              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，Claude 校對時也會照這些寫法改。完整寫法是「聽錯1／聽錯2=正確寫法 | 馬來文」，聽錯和馬來文都可以不寫。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
-              <div className="glossary-grid">
-                {GROUPS.map((g) => (
-                  <label key={g} className="glossary-group">
-                    <span>
-                      <strong>{GROUP_LABELS[g].title}</strong> <small>{GROUP_LABELS[g].hint}</small>
-                    </span>
-                    <textarea
-                      rows={5}
-                      value={glossary[g]}
-                      aria-label={GROUP_LABELS[g].title}
-                      onChange={(e) => {
-                        const next = { ...glossary, [g]: e.target.value };
-                        setGlossaryState(next);
-                        saveGlossary(presetId, next);
-                      }}
-                    />
-                  </label>
-                ))}
-              </div>
-              <GlossaryIO
-                glossary={glossary}
-                presetId={presetId}
-                onChange={(next) => {
-                  setGlossaryState(next);
-                  saveGlossary(presetId, next);
-                }}
-              />
-              <button
-                type="button"
-                className="btn small"
-                onClick={() => {
-                  saveGlossary(presetId, null);
-                  setGlossaryState(defaultGlossary(presetId));
-                }}
-              >
-                恢復預設名單
+            <h3 className="adv-title">轉錄和 AI</h3>
+            <div className="provider-list" role="radiogroup" aria-label="轉錄服務">
+              {[...recommended, ...(showMore ? others : others.filter((p) => p.id === providerId))].map((p) => (
+                <ProviderCard key={p.id} p={p} selected={p.id === providerId} hasKey={hasKeyFor(p)} onPick={() => pickProvider(p.id)} disabled={running} price={sttPriceText(p.id, p.id === providerId ? chosenModel : p.models[0].id, runMinutes)} />
+              ))}
+            </div>
+            {!showMore && (
+              <button type="button" className="link-btn" onClick={() => setShowMore(true)}>
+                更多服務（Grok、Microsoft、OpenAI）
               </button>
-            </div>
-          )}
-          <div className="wizard-nav">
-            <button className="btn" onClick={() => go(1)}>
-              上一步
-            </button>
-            <button className="btn primary" onClick={() => go(3)}>
-              下一步
-            </button>
-          </div>
-        </section>
-      )}
-
-      {step === 3 && (
-        <section className="card wizard-card">
-          <h2 className="wizard-title">用哪一家轉錄？</h2>
-          <div className="provider-list" role="radiogroup" aria-label="轉錄服務">
-            {[...recommended, ...(showMore ? others : others.filter((p) => p.id === providerId))].map((p) => (
-              <ProviderCard key={p.id} p={p} selected={p.id === providerId} hasKey={hasKeyFor(p)} onPick={() => pickProvider(p.id)} disabled={running} price={sttPriceText(p.id, p.id === providerId ? model : p.models[0].id, runMinutes)} />
-            ))}
-          </div>
-          {!showMore && (
-            <button type="button" className="link-btn" onClick={() => setShowMore(true)}>
-              更多服務（Grok、Microsoft、OpenAI）
-            </button>
-          )}
-
-          <div className="option-rows">
-            <div className="option-row">
-              <span className="option-label">語言</span>
-              <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={running} aria-label="語言">
-                {LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="option-row">
-              <span className="option-label">這集人名</span>
-              <input value={names} onChange={(e) => setNames(e.target.value)} disabled={running} placeholder="來賓、受訪者的名字，用逗號分開（可以不填）" aria-label="這一集的人名" />
-            </div>
-            <div className="option-row">
-              <span className="option-label">這集的腳本</span>
-              <ScriptPanel script={script} onScript={setScript} glossary={glossary} keys={keys} names={names} onNames={setNames} disabled={running} />
-            </div>
-            <div className="option-row">
-              <span className="option-label">節目</span>
-              <input value={show} onChange={(e) => setShow(e.target.value)} disabled={running} list="show-names" placeholder="節目名（可以不填），例如專有名詞表裡的節目" aria-label="節目名" />
-              <datalist id="show-names">
-                {brandNames.map((b) => (
-                  <option key={b} value={b} />
-                ))}
-              </datalist>
-            </div>
-            <div className="option-row">
-              <span className="option-label">在講什麼</span>
-              <input value={topic} onChange={(e) => setTopic(e.target.value)} disabled={running} placeholder="一句話說這支影片的內容（可以不填），例如：各族怎麼約會、守不守時" aria-label="這支影片在講什麼" />
-            </div>
-            <div className="option-row">
-              <span className="option-label">斷句校對</span>
-              <div>
-                <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
-                  {shownCards.map((o) => {
-                    const on = mode === o.m && (!o.plan || plan === o.plan);
-                    return (
-                      <button key={o.plan ?? o.m} type="button" role="radio" aria-checked={on} className={`mode-card ${on ? "selected" : ""}`} onClick={() => pickMode(o.m, ccyLong ? o.plan : undefined)} disabled={running}>
-                        {o.icon}
-                        <span>
-                          <span className="mode-label">
-                            {o.label}
-                            {o.best && <span className="pill accent">推薦</span>}
-                          </span>
-                          <small>{o.tip}</small>
-                          <small className="price">{o.price}</small>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {ccyLong && !otherPicked && (
-                  <button type="button" className="link-btn" aria-expanded={otherOpen} onClick={() => setShowOther(!otherOpen)} disabled={running}>
-                    {otherOpen ? "收起其他做法" : "其他做法（Claude Opus 分步、依停頓）"}
-                  </button>
-                )}
-              </div>
-            </div>
-            {compare && (
-              <div className="option-row">
-                <span className="option-label">參考</span>
-                <label className="switch-row">
-                  <input type="checkbox" role="switch" checked={dual} onChange={(e) => setDual(e.target.checked)} disabled={running} aria-label="再請一家轉錄當參考" />
-                  <span>
-                    再請一家轉錄，給 {composing ? "AI" : "Claude"} 比對
-                    <small>兩家說法不同的地方更容易抓到</small>
-                  </span>
-                </label>
-              </div>
             )}
-            {useDual && (
+            <div className="option-rows">
               <div className="option-row">
-                <span className="option-label">第二家</span>
-                <div className="provider-list compact" role="radiogroup" aria-label="第二家轉錄服務">
-                  {[...recommended, ...others].filter((p) => p.id !== providerId && (p.recommended || p.id === secondProvider.id)).map((p) => (
-                    <ProviderCard key={p.id} p={p} compact selected={p.id === secondProvider.id} hasKey={hasKeyFor(p)} onPick={() => setSecondId(p.id)} disabled={running} price={sttPriceText(p.id, p.models[0].id, runMinutes)} />
+                <span className="option-label">語言</span>
+                <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={running} aria-label="語言">
+                  {LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.label}
+                    </option>
                   ))}
+                </select>
+              </div>
+              <div className="option-row">
+                <span className="option-label">節目</span>
+                <input value={show} onChange={(e) => setShow(e.target.value)} disabled={running} list="show-names" placeholder="節目名（可以不填），例如專有名詞表裡的節目" aria-label="節目名" />
+                <datalist id="show-names">
+                  {brandNames.map((b) => (
+                    <option key={b} value={b} />
+                  ))}
+                </datalist>
+              </div>
+              <div className="option-row">
+                <span className="option-label">在講什麼</span>
+                <input value={topic} onChange={(e) => setTopic(e.target.value)} disabled={running} placeholder="一句話說這支影片的內容（可以不填），例如：各族怎麼約會、守不守時" aria-label="這支影片在講什麼" />
+              </div>
+              {compare && (
+                <div className="option-row">
+                  <span className="option-label">參考</span>
+                  <label className="switch-row">
+                    <input type="checkbox" role="switch" checked={dual} onChange={(e) => setDual(e.target.checked)} disabled={running} aria-label="再請一家轉錄當參考" />
+                    <span>
+                      再請一家轉錄，給 {composing ? "AI" : "Claude"} 比對
+                      <small>兩家說法不同的地方更容易抓到</small>
+                    </span>
+                  </label>
                 </div>
-              </div>
-            )}
-            {compare && (
-              <div className="option-row">
-                <span className="option-label">第三家</span>
-                <label className="switch-row">
-                  <input type="checkbox" role="switch" checked={third} onChange={(e) => setThird(e.target.checked)} disabled={running} aria-label="再請 GPT Transcribe 聽一次" />
-                  <span>
-                    再請 GPT Transcribe 聽一次，多一家交叉比對
-                    <small>{runMinutes == null ? `每小時 ${formatUsd(sttCost("openai", GPT_TRANSCRIBE_MODEL, 60)!)}` : `預估${aboutUsd(sttCost("openai", GPT_TRANSCRIBE_MODEL, runMinutes)!)}`}</small>
-                  </span>
-                </label>
-              </div>
-            )}
-            {effectiveMode === "opus" && !composing && (
-              <div className="option-row">
-                <span className="option-label">重聽</span>
-                <label className="switch-row">
-                  <input type="checkbox" role="switch" checked={listen} onChange={(e) => setListen(e.target.checked)} disabled={running} aria-label="有疑問的句子重聽一次" />
-                  <span>
-                    有疑問的句子，請 {listenName(listenerFor(keys) ?? "openai")} 對照各家寫法再聽一次
-                    <small>
-                      最花錢，想省錢可以關・
-                      {runMinutes == null ? `每小時影片${aboutUsd(listenCost(60, LISTEN_MODELS[listenerFor(keys) ?? "openai"]) ?? 0)}` : `預估${aboutUsd(listenCost(runMinutes, LISTEN_MODELS[listenerFor(keys) ?? "openai"]) ?? 0)}`}
-                    </small>
-                  </span>
-                </label>
-              </div>
-            )}
-          </div>
-          {effectiveMode === "opus" && (
-            <ul className="role-list" aria-label="這次的分工">
-              <li>
-                <strong>主稿</strong>：{provider.short}（文字、逐字時間{provider.speakers && diarize ? "、說話者" : ""}）
-              </li>
+              )}
               {useDual && (
-                <li>
-                  <strong>對照</strong>：{secondProvider.short}（另一家獨立聽一次，比對哪裡不同）
-                </li>
+                <div className="option-row">
+                  <span className="option-label">第二家</span>
+                  <div className="provider-list compact" role="radiogroup" aria-label="第二家轉錄服務">
+                    {[...recommended, ...others].filter((p) => p.id !== providerId && (p.recommended || p.id === secondProvider.id)).map((p) => (
+                      <ProviderCard key={p.id} p={p} compact selected={p.id === secondProvider.id} hasKey={hasKeyFor(p)} onPick={() => setSecondId(p.id)} disabled={running} price={sttPriceText(p.id, p.models[0].id, runMinutes)} />
+                    ))}
+                  </div>
+                </div>
               )}
-              {useThird && (
-                <li>
-                  <strong>第三家</strong>：GPT Transcribe（也獨立聽一次，交叉比對）
-                </li>
+              {compare && (
+                <div className="option-row">
+                  <span className="option-label">第三家</span>
+                  <label className="switch-row">
+                    <input type="checkbox" role="switch" checked={third} onChange={(e) => setThird(e.target.checked)} disabled={running} aria-label="再請 GPT Transcribe 聽一次" />
+                    <span>
+                      再請 GPT Transcribe 聽一次，多一家交叉比對
+                      <small>{runMinutes == null ? `每小時 ${formatUsd(sttCost("openai", GPT_TRANSCRIBE_MODEL, 60)!)}` : `預估${aboutUsd(sttCost("openai", GPT_TRANSCRIBE_MODEL, runMinutes)!)}`}</small>
+                    </span>
+                  </label>
+                </div>
               )}
-              {listenBy && (
-                <li>
-                  <strong>重聽</strong>：{listenName(listenBy)}（只聽有疑問的句子，看過各家寫法再聽一次）
-                </li>
+              {effectiveMode === "opus" && !composing && (
+                <div className="option-row">
+                  <span className="option-label">重聽</span>
+                  <label className="switch-row">
+                    <input type="checkbox" role="switch" checked={listen} onChange={(e) => setListen(e.target.checked)} disabled={running} aria-label="有疑問的句子重聽一次" />
+                    <span>
+                      有疑問的句子，請 {listenName(listenerFor(keys) ?? "openai")} 對照各家寫法再聽一次
+                      <small>
+                        最花錢，想省錢可以關・
+                        {runMinutes == null ? `每小時影片${aboutUsd(listenCost(60, LISTEN_MODELS[listenerFor(keys) ?? "openai"]) ?? 0)}` : `預估${aboutUsd(listenCost(runMinutes, LISTEN_MODELS[listenerFor(keys) ?? "openai"]) ?? 0)}`}
+                      </small>
+                    </span>
+                  </label>
+                </div>
               )}
-              <li>
-                <strong>定案</strong>：
-                {composing && composeWith
-                  ? `${composeWith.label}（聽著聲音、看${compare ? "各家" : "主稿"}的寫法，直接寫出全中文版；沒把握的才請你聽）`
-                  : "Claude Opus（只看有疑問的句子，決定每句怎麼寫並直接套用；沒把握的才請你聽）"}
-              </li>
-            </ul>
-          )}
-
-          <Advanced summary={advancedSummary}>
+            </div>
+            {effectiveMode === "opus" && (
+              <ul className="role-list" aria-label="這次的分工">
+                <li>
+                  <strong>主稿</strong>：{provider.short}（文字、逐字時間{provider.speakers && diarize ? "、說話者" : ""}）
+                </li>
+                {useDual && (
+                  <li>
+                    <strong>對照</strong>：{secondProvider.short}（另一家獨立聽一次，比對哪裡不同）
+                  </li>
+                )}
+                {useThird && (
+                  <li>
+                    <strong>第三家</strong>：GPT Transcribe（也獨立聽一次，交叉比對）
+                  </li>
+                )}
+                {listenBy && (
+                  <li>
+                    <strong>重聽</strong>：{listenName(listenBy)}（只聽有疑問的句子，看過各家寫法再聽一次）
+                  </li>
+                )}
+                <li>
+                  <strong>定案</strong>：
+                  {composing && composeWith
+                    ? `${composeWith.label}（聽著聲音、看${compare ? "各家" : "主稿"}的寫法，直接寫出全中文版；沒把握的才請你聽）`
+                    : "Claude Opus（只看有疑問的句子，決定每句怎麼寫並直接套用；沒把握的才請你聽）"}
+                </li>
+              </ul>
+            )}
             <p className="provider-note">{provider.note}</p>
             <div className="row">
               <Field label="轉錄模型">
-                <select value={model} onChange={(e) => setModel(e.target.value)} disabled={running}>
-                  {provider.models.map((m) => (
+                <select value={chosenModel} onChange={(e) => setModel(e.target.value)} disabled={running}>
+                  {chosenProvider.models.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.label}・{sttPriceText(provider.id, m.id, minutes)}
+                      {m.label}・{sttPriceText(chosenProvider.id, m.id, minutes)}
                     </option>
                   ))}
                 </select>
@@ -1451,38 +1448,35 @@ export default function Transcribe() {
               {n}
             </p>
           ))}
-          <CostLine cost={cost} providers={[...new Set<ProviderId>([provider.id, ...(useDual ? [secondProvider.id] : []), ...(useThird ? (["openai"] as ProviderId[]) : [])])]} />
-          {!names.trim() && !running && (
-            <Alert kind="warn">這集人名還沒填。來賓的名字最常被聽錯，填了之後轉錄服務和 {aiName} 都會照著寫；不填也可以開始。</Alert>
-          )}
+          <CostLine minutes={runMinutes} cost={cost} providers={[...new Set<ProviderId>([provider.id, ...(useDual ? [secondProvider.id] : []), ...(useThird ? (["openai"] as ProviderId[]) : [])])]} />
           {running && <Progress value={progress} label={stage ?? ""} />}
+          {running && <p className="hint">做好會自動跳到校對。這段時間不要關掉這個分頁。</p>}
           {error && <Alert kind="error">{error}</Alert>}
           <div className="wizard-nav">
-            <button className="btn" onClick={() => go(2)} disabled={running}>
-              上一步
-            </button>
+            {result && !running ? (
+              <button className="btn" onClick={() => go(PROOF)}>
+                回到校對
+              </button>
+            ) : (
+              <span />
+            )}
             {running ? (
               <button className="btn" onClick={() => abort.current?.abort()}>
                 停止
               </button>
             ) : (
               <button className="btn primary big" disabled={!ready} onClick={run}>
-                {ranges && effectiveMode === "opus" ? "開始測試這幾段" : result ? "重新轉錄" : "開始轉字幕"}
-              </button>
-            )}
-            {result && !running && (
-              <button className="btn" onClick={() => go(4)}>
-                回到校對
+                {ranges && effectiveMode === "opus" ? "開始測試這幾段" : result ? "重新做一次" : "開始做字幕"}
               </button>
             )}
           </div>
         </section>
       )}
 
-      {step === 4 && result && file && (
+      {step === PROOF && result && file && (
         <section className="card wizard-card wide" aria-label="校對">
           <div className="wizard-head">
-            <h2 className="wizard-title">在影片上校對</h2>
+            <h2 className="wizard-title">校對</h2>
             <span className="result-note">
               {newFlow && judged
                 ? `AI 已經處理好 ${cues.length} 句，${pending ? `剩 ${pending} 句沒把握，請你聽一下` : "沒有要你確認的句子"}`
@@ -1577,11 +1571,11 @@ export default function Transcribe() {
             </div>
           </Advanced>
           <div className="wizard-nav">
-            <button className="btn" onClick={() => go(3)}>
-              上一步
+            <button className="btn" onClick={() => go(1)} disabled={running}>
+              回到準備
             </button>
-            <button className="btn primary" onClick={() => go(kind === "short" ? cardsStep : downloadStep)}>
-              {kind === "short" ? "下一步：字卡" : "下一步：下載"}
+            <button className="btn primary" onClick={() => go(kind === "short" ? cardsStep : downloadStep)} disabled={running}>
+              {kind === "short" ? "下一步：字卡" : "校對好了，下一步：交片"}
             </button>
           </div>
         </section>
@@ -1597,22 +1591,120 @@ export default function Transcribe() {
           </div>
           <CardsStep file={file} preset={preset} cues={cues as ShortCue[]} onCues={(c) => onCues(c as ProofCue[])} extras={extras} onExtras={setExtras} apiKey={keys.anthropic} terms={rules.terms} />
           <div className="wizard-nav">
-            <button className="btn" onClick={() => go(4)}>
+            <button className="btn" onClick={() => go(PROOF)}>
               上一步
             </button>
             <button className="btn primary" onClick={() => go(downloadStep)}>
-              下一步：下載
+              下一步：交片
             </button>
           </div>
         </section>
       )}
 
       {step === downloadStep && result && (
-        <section className="card wizard-card">
-          <h2 className="wizard-title">下載字幕</h2>
+        <section className="card wizard-card" aria-label="交片">
+          <h2 className="wizard-title">交片</h2>
           <p className="result-note">
             {cues.length} 句 · {preset.label}
           </p>
+          {bilingualFlow ? (
+            <>
+              <MalayPanel
+                lines={episode!.lines}
+                onLines={(ls) => setEpisode((ep) => (ep ? { ...ep, lines: ls } : ep))}
+                presetId={presetId}
+                glossary={glossary}
+                people={episodePeople}
+                onBusy={setTranslating}
+                onJump={(i) => {
+                  setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }));
+                  go(PROOF);
+                }}
+              />
+              <div className="srt-outputs" aria-label="交片的字幕">
+                <div className="srt-output main">
+                  <div>
+                    <strong>雙語 SRT</strong>
+                    <small>
+                      {malay.missing > 0
+                        ? "先寫好馬來文行才能下載。"
+                        : malay.stale > 0
+                          ? `中文在上、馬來文在下。有 ${malay.stale} 句改過中文，馬來文還沒更新。`
+                          : ccyLong
+                            ? "中文在上、馬來文在下，深藍字，和 CCY 定稿的格式一樣。"
+                            : "中文在上、馬來文在下。"}
+                    </small>
+                  </div>
+                  <div className="actions">
+                    <button className="btn primary big" onClick={() => downloadSrt("bilingual", ccyLong ? CCY_COLOR : undefined)} disabled={malay.missing > 0 || translating}>
+                      下載雙語 SRT
+                    </button>
+                  </div>
+                </div>
+                <div className="srt-output">
+                  <div>
+                    <strong>全中文 SRT</strong>
+                    <small>
+                      {zhIssues.missing ? `有 ${zhIssues.missing} 句講馬來文或英文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : "只有中文一行。"}
+                    </small>
+                  </div>
+                  <div className="actions">
+                    <button className="btn" onClick={() => downloadSrt("zh")} disabled={translating}>
+                      下載全中文 SRT
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <p className="hint">放進 Premiere：檔案 &gt; 讀入，選下載的 SRT，再拖到時間軸、套上字幕樣式。</p>
+              <Advanced title="其他格式" summary="原話版、不加顏色的雙語、純文字、結果檔">
+                <div className="srt-outputs">
+                  <div className="srt-output">
+                    <div>
+                      <strong>原話 SRT</strong>
+                      <small>{composedBy ? "照實際講的話；外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，華文、馬來文、英文混著照寫。"}</small>
+                    </div>
+                    <div className="actions">
+                      <button className="btn" onClick={() => downloadSrt("source")} disabled={translating}>
+                        下載原話 SRT
+                      </button>
+                    </div>
+                  </div>
+                  <div className="srt-output">
+                    <div>
+                      <strong>雙語 SRT（不加顏色）</strong>
+                      <small>給 Premiere 以外的軟體用。</small>
+                    </div>
+                    <div className="actions">
+                      <button className="btn" onClick={() => downloadSrt("bilingual")} disabled={malay.missing > 0 || translating}>
+                        下載不加顏色的雙語 SRT
+                      </button>
+                    </div>
+                  </div>
+                  <div className="srt-output">
+                    <div>
+                      <strong>純文字</strong>
+                      <small>全中文版，一句一行，沒有時間。</small>
+                    </div>
+                    <div className="actions">
+                      <button className="btn" onClick={() => downloadText(exportLines.filter((l) => l.source.trim()).map((l) => lineText(l, "zh")[0]).join("\n"), `${name}.txt`)}>
+                        下載純文字
+                      </button>
+                      <CopyButton text={srt} label="複製全中文 SRT" />
+                    </div>
+                  </div>
+                </div>
+                {runMeta && (
+                  <p className="hint">
+                    <button type="button" className="link-btn" onClick={downloadRunResult}>
+                      {testRanges ? "下載測試結果檔" : "下載結果檔（給 Claude 看各家寫法和判斷理由）"}
+                    </button>
+                  </p>
+                )}
+                <textarea readOnly rows={8} className="preview" value={srt} aria-label="SRT 原始文字" />
+              </Advanced>
+            </>
+          ) : (
+            <>
           <div className="srt-outputs" aria-label="三種字幕">
             {(composedBy ? (["zh", "source"] as const) : (["source", "zh"] as const)).map((m, i) => (
               <div className="srt-output" key={m}>
@@ -1633,7 +1725,7 @@ export default function Transcribe() {
                   </small>
                 </div>
                 <div className="actions">
-                  <button className={i === 0 ? "btn primary big" : "btn"} onClick={() => downloadSrt(m)}>
+                  <button className={i === 0 ? "btn primary big" : "btn"} onClick={() => downloadSrt(m)} disabled={translating}>
                     {m === "zh" ? "下載全中文 SRT" : i === 0 ? "下載 SRT" : "下載原話 SRT"}
                   </button>
                   {i === 0 && (
@@ -1677,15 +1769,15 @@ export default function Transcribe() {
               </p>
             )}
           </div>
-          <CheckPanel
-            issues={issues}
-            times={checkTimes}
-            manual={!!preset.malay}
-            onJump={(i) => {
-              setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }));
-              go(4);
-            }}
-          />
+              <CheckPanel
+                issues={issues}
+                times={checkTimes}
+                manual={!!preset.malay}
+                onJump={(i) => {
+                  setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }));
+                  go(PROOF);
+                }}
+              />
           <div className="next-steps">
             <p className="next-title">{mixed ? "接下來：每句補另一種語言，合併成雙語" : "接下來"}</p>
             <div className="next-links">
@@ -1732,11 +1824,13 @@ export default function Transcribe() {
               </ol>
             </div>
           )}
-          <Advanced title="SRT 原始文字">
-            <textarea readOnly rows={8} className="preview" value={srt} />
-          </Advanced>
+              <Advanced title="SRT 原始文字">
+                <textarea readOnly rows={8} className="preview" value={srt} />
+              </Advanced>
+            </>
+          )}
           <div className="wizard-nav">
-            <button className="btn" onClick={() => go(4)}>
+            <button className="btn" onClick={() => go(PROOF)} disabled={translating}>
               回到校對
             </button>
             <span />
