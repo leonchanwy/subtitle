@@ -8,14 +8,16 @@ import { friendlyError } from "../lib/llm";
 import { type Highlight, findHighlights, highlighterFor, highlightsText } from "../lib/pipeline/highlights";
 import { formatClock } from "../lib/ranges";
 import { downloadText } from "../lib/srt";
+import { saveHighlights } from "../lib/work";
 import { type ZipEntry, makeZip } from "../lib/zip";
 
 type Cue = { start: number; end: number; text: string };
 
-/** 正在挑的工作放在元件外面：挑到一半換頁，回來還在；已經付過錢的結果不會不見 */
+/** 正在挑的工作放在元件外面：挑到一半換頁、換步驟，回來還在 */
 type Job = { busy: boolean; error: string | null; found: Highlight[] | null };
 const IDLE: Job = { busy: false, error: null, found: null };
 const jobs = new Map<string, Job>();
+export const fileKey = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
 const watchers = new Set<() => void>();
 const setJob = (id: string, job: Job) => {
   jobs.set(id, job);
@@ -26,47 +28,58 @@ const watch = (f: () => void) => {
   return () => watchers.delete(f);
 };
 
+/** 同一支影片重新做：上一份字幕挑的不算，還在路上的也不要 */
+export const dropHighlightJob = (f: File) => {
+  jobs.delete(fileKey(f));
+  watchers.forEach((x) => x());
+};
+/** 放在整頁：不管人在哪一步，挑好就收下來 */
+export function useHighlightJob(f: File | null, onFound: (h: Highlight[]) => void) {
+  const id = f ? fileKey(f) : "";
+  const found = useSyncExternalStore(watch, () => jobs.get(id)?.found ?? null);
+  useEffect(() => {
+    if (!found) return;
+    onFound(found);
+    setJob(id, IDLE);
+  }, [found]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
 const safeName = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40);
 
 export default function HighlightsPanel({
-  id,
   name,
   file,
   cues,
   ccy,
   keys,
   found,
-  onFound,
+  wait,
   srtOf,
 }: {
-  /** 這支影片的代號：同一支只跑一次 */
-  id: string;
   name: string;
-  file: File | null;
+  file: File;
   cues: Cue[];
   ccy: boolean;
   keys: { openai?: string; google?: string };
   found: Highlight[] | null;
-  onFound: (h: Highlight[]) => void;
+  /** 字幕還不能下載的原因（例如馬來文還在寫） */
+  wait: string | null;
   /** 這一段的 SRT，時間從 0 開始 */
   srtOf: (h: Highlight) => string;
 }) {
+  const id = fileKey(file);
   const job = useSyncExternalStore(watch, () => jobs.get(id) ?? IDLE);
   const finder = highlighterFor(keys);
   const [playing, setPlaying] = useState<Highlight | null>(null);
   const video = useRef<HTMLVideoElement>(null);
-
-  useEffect(() => {
-    if (!job.found) return;
-    onFound(job.found);
-    setJob(id, IDLE);
-  }, [job.found]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** 播到這裡自動停一次；停過、或人自己拉到後面，就不再管 */
+  const stopAt = useRef(Infinity);
 
   // 影片只在按了播放才打開
   const [url, setUrl] = useState<string | null>(null);
   const open = !!playing;
   useEffect(() => {
-    if (!open || !file) return;
+    if (!open) return;
     const u = URL.createObjectURL(file);
     setUrl(u);
     return () => {
@@ -78,17 +91,22 @@ export default function HighlightsPanel({
     const v = video.current;
     if (!v || !playing || !url) return;
     v.currentTime = playing.start;
+    stopAt.current = playing.end;
     void Promise.resolve(v.play?.()).catch(() => {});
   }, [playing, url]);
 
   async function run() {
     if (!finder || jobs.get(id)?.busy) return;
-    setJob(id, { ...IDLE, busy: true });
+    const mine: Job = { ...IDLE, busy: true };
+    setJob(id, mine);
+    const done = (job: Job) => jobs.get(id) === mine && (setJob(id, job), true);
     try {
-      setJob(id, { ...IDLE, found: await findHighlights(cues, { ask: finder.ask(), ccy }) });
+      const list = await findHighlights(cues, { ask: finder.ask(), ccy });
+      if (!done({ ...IDLE, found: list })) return;
+      saveHighlights(file, list);
       setPlaying(null);
     } catch (e) {
-      setJob(id, { ...IDLE, error: friendlyError(e) });
+      done({ ...IDLE, error: friendlyError(e) });
     }
   }
 
@@ -127,7 +145,9 @@ export default function HighlightsPanel({
         </>
       ) : (
         <>
-          <p className="hint">AI 挑了 {found.length} 段，越前面越有把握。</p>
+          <p className="hint">
+            AI 挑了 {found.length} 段，越前面越有把握。{wait}
+          </p>
           {playing && url && (
             <video
               ref={video}
@@ -136,27 +156,26 @@ export default function HighlightsPanel({
               playsInline
               onLoadedMetadata={(e) => (e.currentTarget.currentTime = playing.start)}
               onTimeUpdate={(e) => {
-                if (e.currentTarget.currentTime >= playing.end && !e.currentTarget.paused) e.currentTarget.pause();
+                const t = e.currentTarget.currentTime;
+                if (t < stopAt.current || e.currentTarget.paused) return;
+                if (t < stopAt.current + 1.5) e.currentTarget.pause();
+                stopAt.current = Infinity;
               }}
             />
           )}
           <ol>
             {found.map((h) => (
               <li key={`${h.start}-${h.end}`} className={playing?.start === h.start ? "on" : undefined}>
-                {file ? (
-                  <button className="play" onClick={() => setPlaying({ ...h })} aria-label={`播放「${h.title}」`}>
-                    <IconPlay size={18} />
-                  </button>
-                ) : (
-                  <span />
-                )}
+                <button className="play" onClick={() => setPlaying({ ...h })} aria-label={`播放「${h.title}」`}>
+                  <IconPlay size={18} />
+                </button>
                 <div>
                   <strong>{h.title}</strong>
                   <small>
                     {formatClock(h.start)}–{formatClock(h.end)}（{Math.round(h.end - h.start)} 秒）{h.why && ` · ${h.why}`}
                   </small>
                 </div>
-                <button className="btn small" onClick={() => downloadText(srtOf(h), `${name}_${safeName(h.title)}.srt`)} aria-label={`下載「${h.title}」的字幕`}>
+                <button className="btn small" disabled={!!wait} onClick={() => downloadText(srtOf(h), `${name}_${safeName(h.title)}.srt`)} aria-label={`下載「${h.title}」的字幕`}>
                   <IconDownload size={16} />
                   字幕
                 </button>
@@ -164,7 +183,7 @@ export default function HighlightsPanel({
             ))}
           </ol>
           <div className="actions">
-            <button className="btn" onClick={downloadAll}>
+            <button className="btn" onClick={downloadAll} disabled={!!wait}>
               <IconDownload size={18} />
               全部字幕和清單
             </button>

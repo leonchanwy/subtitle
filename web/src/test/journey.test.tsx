@@ -603,14 +603,24 @@ describe("挑短片", () => {
   const spread: Said = LONG.map(([t, , , sp], i) => [t, i * 50, i * 50 + 3, sp]);
   const CLIPS = [{ from: 3, to: 4, title: "夜市買三個帶回家", why: "有共鳴" }, { from: 0, to: 2, title: "一開口就說馬來文", why: "反差" }];
   const list = () => Array.from(S.container.querySelectorAll(".highlights li")).map((l) => l.querySelector("strong")!.textContent);
-  const done = async (clips: Api["clips"] = () => CLIPS) => {
+  const done = async (clips: Api["clips"] = () => CLIPS, lang = "中文") => {
     const c = begin({ said: spread, clips });
     await open();
-    await output("中文");
+    await output(lang);
     await make();
     await act(async () => S.container.querySelector<HTMLButtonElement>(".watch-skip")!.click());
-    await wait(() => !!btn("下載中文 SRT"), "下載頁");
+    await wait(() => !!S.container.querySelector(".highlights"), "下載頁");
     return c;
+  };
+  const goHash = (h: string) =>
+    act(async () => {
+      window.location.hash = h;
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+  /** 第一次按就等著，叫 go 才回來 */
+  const held = () => {
+    const h = { go: (_: unknown[]) => {}, clips: () => new Promise<unknown[]>((r) => (h.go = r)) };
+    return h;
   };
 
   it("長片做好後按一下，列出片段；下載的字幕只有那一段、時間從 0 開始；重開網頁還在，不用再付", async () => {
@@ -634,6 +644,10 @@ describe("挑短片", () => {
     await playTo(230);
     expect(player.paused).toBe(true);
     expect(player.t).toBeLessThan(204);
+    // 停過之後再按播放，可以往後看
+    await act(async () => void S.container.querySelector<HTMLVideoElement>(".highlights video")!.play());
+    await playTo(210);
+    expect(player).toMatchObject({ t: 210, paused: false });
     await reopen();
     await pickFile(".drop input[type=file]", vid("a.mp4"));
     await click("接著上次的字幕");
@@ -643,26 +657,62 @@ describe("挑短片", () => {
   }, 40000);
 
   it("挑到一半換頁：回來結果在，只付一次；連按兩下也只問一次；出錯可以再按", async () => {
-    let go: (v: unknown[]) => void = () => {};
+    const h = held();
     let n = 0;
-    const c = await done(() => (n++ ? new Promise<unknown[]>((r) => (go = r)) : []));
+    const c = await done(() => (n++ ? h.clips() : []));
     await click("找出適合剪短片的片段");
     await wait(() => !!S.container.querySelector(".highlights [role=alert], .highlights .alert"), "空的");
     expect(text()).toContain("請再按一次");
     await click("找出適合剪短片的片段");
     await act(async () => S.container.querySelector<HTMLButtonElement>(".highlights .btn.big")!.click());
-    await act(async () => {
-      window.location.hash = "#/history";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    });
+    await goHash("#/history");
     await wait(() => !S.container.querySelector(".highlights"), "離開");
-    await act(async () => go(CLIPS));
-    await act(async () => {
-      window.location.hash = "#/transcribe/3";
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    });
+    await act(async () => h.go(CLIPS));
+    // 人不在這一頁也已經存好：這時關掉網頁，錢不會白付
+    await wait(() => loadWork()?.highlights?.length === 2, "存好");
+    await goHash("#/transcribe/3");
     await wait(() => list().length === 2, "回來");
     expect(c.clips).toBe(2);
+  }, 40000);
+
+  it("下載過、之後才挑：從紀錄再打開也還在", async () => {
+    const c = await done();
+    await click("下載中文 SRT");
+    await wait(() => !!btn("下載中文 SRT"), "下載");
+    await nap(900);
+    await click("找出適合剪短片的片段");
+    await wait(() => list().length === 2, "挑好");
+    await nap(700);
+    const e = (await listHistory()).find((x) => x.tool === "transcribe")!;
+    expect(e.data?.kind === "transcribe" && e.data.highlights?.map((x) => x.title)).toEqual(CLIPS.map((x) => x.title));
+    expect(c.clips).toBe(1);
+  }, 40000);
+
+  it("馬來文還在寫：片段先列出來，字幕要等寫好才能下載，不會悄悄給只有中文的", async () => {
+    await done(() => CLIPS, "翻譯");
+    await click("找出適合剪短片的片段");
+    await wait(() => list().length === 2, "挑好");
+    const dl = () => S.container.querySelector<HTMLButtonElement>('[aria-label="下載「夜市買三個帶回家」的字幕"]')!;
+    await wait(() => !btn("下載雙語 SRT")!.disabled === !dl().disabled, "和主要的下載一起開放");
+    await wait(() => !btn("下載雙語 SRT")!.disabled, "寫好");
+    await act(async () => dl().click());
+    expect(await lastText()).toContain("Terjemahan");
+    expect(await lastText()).not.toContain("<font");
+  }, 40000);
+
+  it("挑到一半又重新做同一支：舊字幕挑的不會貼到新的上面", async () => {
+    const h = held();
+    await done(h.clips);
+    await click("找出適合剪短片的片段");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await step("準備");
+    await click(/開始做字幕|重新做/);
+    await wait(() => !!S.container.querySelector(".watch-skip"), "重新做好", 15000);
+    await act(async () => h.go(CLIPS));
+    await act(async () => S.container.querySelector<HTMLButtonElement>(".watch-skip")!.click());
+    await wait(() => !!btn("找出適合剪短片的片段"), "還沒挑");
+    await nap(100);
+    expect(list()).toEqual([]);
   }, 40000);
 
   it("短片、四分鐘以內的長片不出現；做新的一支不會留著上一支的", async () => {

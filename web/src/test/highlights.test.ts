@@ -67,9 +67,14 @@ describe("從長片挑短片", () => {
     expect(await findHighlights([], { ask: async () => ({ text: "" }) })).toEqual([]);
   });
 
-  it("拿這一段的字幕：時間從 0 開始，跨在邊上的句子不要", () => {
-    const lines = [{ start: 28, end: 31, t: "跨在前面" }, { start: 31, end: 33, t: "甲" }, { start: 33, end: 40, t: "乙" }, { start: 39, end: 44, t: "跨在後面" }];
+  it("拿這一段的字幕：時間從 0 開始；大半在外面的不要", () => {
+    const lines = [{ start: 28, end: 31.5, t: "大半在前面" }, { start: 31, end: 33, t: "甲" }, { start: 33, end: 40, t: "乙" }, { start: 39, end: 44, t: "大半在後面" }];
     expect(linesIn(lines, { start: 31, end: 40 })).toEqual([{ start: 0, end: 2, t: "甲" }, { start: 2, end: 9, t: "乙" }]);
+  });
+
+  it("挑完之後字幕貼齊鏡頭、頭尾差零點幾秒：頭一句和最後一句還在", () => {
+    const moved = [{ start: 30.6, end: 33, t: "頭" }, { start: 33, end: 37, t: "中" }, { start: 37, end: 40.4, t: "尾" }];
+    expect(linesIn(moved, { start: 31, end: 40 })).toEqual([{ start: 0, end: 2, t: "頭" }, { start: 2, end: 6, t: "中" }, { start: 6, end: 9, t: "尾" }]);
   });
 
   it("清單照時間排；沒有 key 就不能挑", () => {

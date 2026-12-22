@@ -112,9 +112,14 @@ export function highlighterFor(keys: { openai?: string; google?: string }): { mo
   };
 }
 
-/** 只拿這一段的句子，時間從 0 開始；跨在邊界上的句子不要 */
+/**
+ * 只拿這一段的句子，時間從 0 開始。一句有一半以上在裡面就算，超出去的剪齊：
+ * 挑完之後字幕還會動（自動貼齊鏡頭、合併、重寫），差零點幾秒不能就少了頭一句。
+ */
 export const linesIn = <T extends { start: number; end: number }>(lines: T[], h: Pick<Highlight, "start" | "end">): T[] =>
-  lines.filter((l) => l.start >= h.start - 0.05 && l.end <= h.end + 0.05).map((l) => ({ ...l, start: Math.max(0, l.start - h.start), end: l.end - h.start }));
+  lines
+    .filter((l) => (Math.min(l.end, h.end) - Math.max(l.start, h.start)) * 2 >= l.end - l.start && l.end > l.start)
+    .map((l) => ({ ...l, start: Math.max(0, l.start - h.start), end: Math.min(l.end, h.end) - h.start }));
 
 /** 貼給剪輯看的清單：照時間排 */
 export const highlightsText = (hs: Highlight[]): string =>

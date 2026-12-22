@@ -2,6 +2,7 @@
 // 之後可以在「紀錄」頁重新下載、打開回原本的工具接著改。影片檔不存，只存字幕和設定。
 // 同一份工作反覆完成時更新同一筆（用工作的編號，或來源字幕加設定算出來的編號），不會每下載一次就多一筆。
 import { useEffect, useState } from "react";
+import type { Highlight } from "./pipeline/highlights";
 import type { CorrectedCue } from "./corrector";
 import type { ReviewedCue } from "./review";
 import type { Subtitle, Translation } from "./srt";
@@ -36,6 +37,8 @@ export type TranscribeData = {
   mode: string;
   /** 這集的腳本（舊紀錄沒有） */
   script?: ScriptState;
+  /** 「挑短片」挑到的片段 */
+  highlights?: Highlight[];
 };
 export type TranslateData = {
   kind: "translate";
@@ -160,6 +163,15 @@ export function learnTexts(ep: Episode): { aiSrt: string; editedSrt?: string } {
   return { aiSrt, ...(editedSrt !== aiSrt ? { editedSrt } : {}) };
 }
 
+/** 挑短片的結果補進已經有的紀錄；還沒有這一筆就不用管，之後記的時候會一起記 */
+export async function setEntryHighlights(workId: string, highlights: Highlight[]): Promise<void> {
+  const id = `transcribe-${workId}`;
+  const e = await get<HistoryEntry>("history", id);
+  if (e?.data?.kind !== "transcribe") return;
+  await put("history", id, { ...e, data: { ...e.data, highlights } });
+  changed();
+}
+
 /** 放進（或拿掉）這一集剪完的定稿 */
 export async function setFinalSrt(id: string, srt: string | null): Promise<void> {
   const e = await get<HistoryEntry>("history", id);
@@ -181,7 +193,7 @@ export function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: 
     lines: w.cues.length,
     ...(w.episode ? learnTexts(w.episode) : {}),
     files: [{ label: "SRT 字幕", name: `${stripExt(w.fileName)}.srt`, content: srt }],
-    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.script ? { script: w.script } : {}) },
+    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.highlights?.length ? { highlights: w.highlights } : {}), ...(w.script ? { script: w.script } : {}) },
   });
 }
 

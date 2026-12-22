@@ -64,7 +64,7 @@ import { buildPremiereZip } from "../lib/premiere";
 import { downloadZip } from "../lib/zip";
 import { FPS_LIST, type Fps } from "../lib/timecode";
 import CardsStep from "./CardsStep";
-import HighlightsPanel from "./HighlightsPanel";
+import HighlightsPanel, { dropHighlightJob, fileKey, useHighlightJob } from "./HighlightsPanel";
 import { runChecks } from "../lib/checks";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type ReviewedCue, fixShortCues } from "../lib/review";
@@ -343,6 +343,7 @@ export default function Transcribe() {
   const [cutAligned, setCutAligned] = useState<number | null>(null);
   /** 「挑短片」挑到的片段 */
   const [highlights, setHighlights] = useState<Highlight[] | null>(null);
+  useHighlightJob(file, setHighlights);
   /** 看一遍拿掉的句子（刪掉、合併），復原時用 */
   const removed = useRef(new Map<string, LineRecord>());
   /** 下載之後鏡頭才貼齊：手上那份還沒對到，要再下載一次 */
@@ -1161,6 +1162,7 @@ export default function Transcribe() {
     setSeen(0);
     setOkCues(new Set());
     setHighlights(null);
+    dropHighlightJob(f);
     setCutAligned(null);
     // 上一份點過的「跳到第幾句」不要帶到這一份
     setJump(undefined);
@@ -1512,11 +1514,10 @@ export default function Transcribe() {
     // 存進「紀錄」：實際下載的內容和用的服務
     markDownloaded({ srt: text, service: serviceText(), fileName: file?.name });
   }
-  /** 挑短片：只拿那一段，時間從 0 開始。外語寫好了就給雙語，不帶顏色（短片的字是白的） */
+  /** 挑短片：只拿那一段，時間從 0 開始。寫什麼語言和主要的下載按鈕一樣，不帶顏色（短片的字是白的） */
   function highlightSrt(h: Highlight) {
-    const both = bilingualFlow && malay.missing === 0;
-    const lines = linesIn(both ? linesFor({ ...episode!, lines: exportLines }, to) : exportLines, h);
-    return linesToSrt(lines, both ? "bilingual" : zhMain ? "zh" : "source", both ? otherRows() : {});
+    const lines = linesIn(bilingualFlow ? linesFor({ ...episode!, lines: exportLines }, to) : exportLines, h);
+    return linesToSrt(lines, bilingualFlow ? "bilingual" : zhMain && out.kind === "zh" ? "zh" : "source", bilingualFlow ? otherRows() : {});
   }
   /** 交給翻譯頁：帶 SRT（原話版）、每句的語言和每句一筆資料 */
   function handToTranslate() {
@@ -2743,16 +2744,16 @@ export default function Transcribe() {
               </Advanced>
             </>
           )}
-          {newFlow && file && kind === "long" && (cues[cues.length - 1]?.end ?? 0) >= HIGHLIGHTS_FROM && (
+          {file && kind === "long" && !testRanges && (cues[cues.length - 1]?.end ?? 0) >= HIGHLIGHTS_FROM && (
             <HighlightsPanel
-              id={`${file.name}|${file.size}|${file.lastModified}`}
+              key={fileKey(file)}
               name={name}
               file={file}
               cues={cues}
               ccy={ccyStyle}
               keys={{ openai: keys.openai, google: keys.google }}
               found={highlights}
-              onFound={setHighlights}
+              wait={bilingualFlow && (malay.missing > 0 || translating) ? `${toName}寫好就能下載字幕。` : null}
               srtOf={highlightSrt}
             />
           )}
