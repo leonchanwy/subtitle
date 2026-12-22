@@ -59,10 +59,10 @@ export function install() {
     keepFile(null);
   });
 }
-export type Calls = { breaks: number; eleven: number; gemini: number; openai: number; compose: string[]; listen: number; judge: number; translate: { id: string; need?: string[]; text?: string; zh?: string }[][]; other: string[] };
-export type Api = { said: () => Said; zh?: Record<number, string>; src?: Record<number, string> };
+export type Calls = { breaks: number; clips: number; eleven: number; gemini: number; openai: number; compose: string[]; listen: number; judge: number; translate: { id: string; need?: string[]; text?: string; zh?: string }[][]; other: string[] };
+export type Api = { said: () => Said; zh?: Record<number, string>; src?: Record<number, string>; clips?: () => unknown[] | Promise<unknown[]> };
 export function api(o: Api): Calls {
-  const c: Calls = { breaks: 0, eleven: 0, gemini: 0, openai: 0, compose: [], listen: 0, judge: 0, translate: [], other: [] };
+  const c: Calls = { breaks: 0, clips: 0, eleven: 0, gemini: 0, openai: 0, compose: [], listen: 0, judge: 0, translate: [], other: [] };
   const toks = (t: string) => t.match(/[A-Za-z']+|\S/g)!;
   const write = (sys: string) => (n: number, heard: string) => {
     const general = sys.includes("不要翻譯");
@@ -126,6 +126,12 @@ export function api(o: Api): Calls {
         c.breaks++;
         const user = String(body.messages[1].content?.[0]?.text ?? body.messages[1].content);
         const text = JSON.stringify({ lines: user.split(/[|‖⇄]/) });
+        return json({ id: "c", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20 } });
+      }
+      // 挑短片：o.clips 給模型回的片段；丟錯就當服務出錯
+      if (gpt && JSON.stringify(body.messages ?? "").includes("短片企劃")) {
+        c.clips++;
+        const text = JSON.stringify({ clips: (await o.clips?.()) ?? [] });
         return json({ id: "c", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20 } });
       }
       if (/api\.openai\.com|googleapis/.test(url) && !gpt) return globalThis.fetch(input, init);

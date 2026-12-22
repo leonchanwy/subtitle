@@ -64,6 +64,7 @@ import { buildPremiereZip } from "../lib/premiere";
 import { downloadZip } from "../lib/zip";
 import { FPS_LIST, type Fps } from "../lib/timecode";
 import CardsStep from "./CardsStep";
+import HighlightsPanel, { dropHighlightJob, fileKey, useHighlightJob } from "./HighlightsPanel";
 import { runChecks } from "../lib/checks";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type ReviewedCue, fixShortCues } from "../lib/review";
@@ -84,6 +85,7 @@ import {
   transcribeChunks,
 } from "../lib/transcribe";
 import { breakerFor, thirdAgain } from "../lib/pipeline/breaks";
+import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highlights";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
@@ -339,6 +341,9 @@ export default function Transcribe() {
   const [pendingNames, setPendingNames] = useState<PendingNames>({ n: 0, apply: () => {} });
   /** 自動貼齊鏡頭：null 是還沒做，數字是貼齊了幾句 */
   const [cutAligned, setCutAligned] = useState<number | null>(null);
+  /** 「挑短片」挑到的片段 */
+  const [highlights, setHighlights] = useState<Highlight[] | null>(null);
+  useHighlightJob(file, setHighlights);
   /** 看一遍拿掉的句子（刪掉、合併），復原時用 */
   const removed = useRef(new Map<string, LineRecord>());
   /** 下載之後鏡頭才貼齊：手上那份還沒對到，要再下載一次 */
@@ -624,6 +629,7 @@ export default function Transcribe() {
     setEdits(w.cues);
     setSeen(w.seen ?? 0);
     setOkCues(new Set(w.okCues ?? []));
+    setHighlights(w.highlights ?? null);
     removed.current.clear();
     // 已經下載過的（這一版之前存的也算）時間就是定稿，不再自動移
     setCutAligned(w.cutAligned || w.downloaded ? 0 : null);
@@ -1155,6 +1161,8 @@ export default function Transcribe() {
     setEdits(null);
     setSeen(0);
     setOkCues(new Set());
+    setHighlights(null);
+    dropHighlightJob(f);
     setCutAligned(null);
     // 上一份點過的「跳到第幾句」不要帶到這一份
     setJump(undefined);
@@ -1418,6 +1426,7 @@ export default function Transcribe() {
         ...(seen > 0 ? { seen } : {}),
         ...(okCues.size ? { okCues: [...okCues] } : {}),
         ...(cutAligned !== null ? { cutAligned: true } : {}),
+        ...(highlights?.length ? { highlights } : {}),
         output: out,
       });
       keepFile(file);
@@ -1435,7 +1444,7 @@ export default function Transcribe() {
     saveNow.current = save;
     const t = setTimeout(save, 500);
     return () => clearTimeout(t);
-  }, [file, result, second, cues, step, presetId, language, mode, downloaded, script, episode, runMeta, rangesText, seen, okCues, cutAligned, out]);
+  }, [file, result, second, cues, step, presetId, language, mode, downloaded, script, episode, runMeta, rangesText, seen, okCues, cutAligned, highlights, out]);
   // 改完馬上點別頁：還沒到半秒的那次也要存
   useEffect(() => () => saveNow.current?.(), []);
 
@@ -1490,18 +1499,25 @@ export default function Transcribe() {
       .filter(Boolean)
       .join(" ＋ ");
   /** 三種輸出都從同一份每句一筆產生：原話版（照實際講的話）、全中文版、雙語（中文在上、馬來文在下） */
+  /** 中文加另一種語言時，兩行各寫什麼 */
+  const otherRows = () => ({ to, zhRow: zhMain || ccyStyle ? ("zh" as const) : ("source" as const), ...(out.kind === "to" && !out.withZh ? { rows: ["ms" as const] } : {}) });
   function downloadSrt(srtMode: "source" | "zh" | "bilingual", color?: string) {
     const locked = lockAll();
     // 雙語：第二行換成選的語言（其他格式裡的雙語版固定是馬來文）
     const lang = bilingualFlow ? to : "ms";
     const lines = srtMode === "bilingual" && newFlow ? linesFor({ ...episode!, lines: locked }, lang) : locked;
-    const text = linesToSrt(lines, srtMode, { ...(srtMode === "bilingual" && bilingualFlow ? { to: lang, zhRow: zhMain || ccyStyle ? ("zh" as const) : ("source" as const), ...(out.kind === "to" && !out.withZh ? { rows: ["ms" as const] } : {}) } : {}), ...(color ? { color } : {}) });
+    const text = linesToSrt(lines, srtMode, { ...(srtMode === "bilingual" && bilingualFlow ? otherRows() : {}), ...(color ? { color } : {}) });
     const suffix = srtMode === "zh" ? "_中文" : srtMode === "bilingual" ? (out.kind === "to" && !out.withZh ? `_${toName}` : "_雙語") : "";
     downloadText(text, `${name}${suffix}.srt`);
     setDownloaded(true);
     setRedo(false);
     // 存進「紀錄」：實際下載的內容和用的服務
     markDownloaded({ srt: text, service: serviceText(), fileName: file?.name });
+  }
+  /** 挑短片：只拿那一段，時間從 0 開始。寫什麼語言和主要的下載按鈕一樣，不帶顏色（短片的字是白的） */
+  function highlightSrt(h: Highlight) {
+    const lines = linesIn(bilingualFlow ? linesFor({ ...episode!, lines: exportLines }, to) : exportLines, h);
+    return linesToSrt(lines, bilingualFlow ? "bilingual" : zhMain && out.kind === "zh" ? "zh" : "source", bilingualFlow ? otherRows() : {});
   }
   /** 交給翻譯頁：帶 SRT（原話版）、每句的語言和每句一筆資料 */
   function handToTranslate() {
@@ -2727,6 +2743,19 @@ export default function Transcribe() {
                 <textarea readOnly rows={8} className="preview" value={srt} />
               </Advanced>
             </>
+          )}
+          {file && kind === "long" && !testRanges && (cues[cues.length - 1]?.end ?? 0) >= HIGHLIGHTS_FROM && (
+            <HighlightsPanel
+              key={fileKey(file)}
+              name={name}
+              file={file}
+              cues={cues}
+              ccy={ccyStyle}
+              keys={{ openai: keys.openai, google: keys.google }}
+              found={highlights}
+              wait={bilingualFlow && (malay.missing > 0 || translating) ? `${toName}寫好就能下載字幕。` : null}
+              srtOf={highlightSrt}
+            />
           )}
           {preset.look && (
             <Advanced title="字卡（Beta）" summary={extras.length ? `已加 ${extras.length} 張` : "黃色大字、人名標籤，匯出給 Premiere"}>

@@ -4,8 +4,9 @@
 //
 // 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
-import { recordTranscribe } from "./history";
+import { recordTranscribe, setEntryHighlights } from "./history";
 import type { Output } from "./output";
+import type { Highlight } from "./pipeline/highlights";
 import type { Episode, RunResult } from "./pipeline/types";
 import type { ProofCue } from "./proofread";
 import type { ScriptState } from "./script";
@@ -40,6 +41,8 @@ export type SavedWork = {
   output?: Output;
   /** 已經自動貼齊過鏡頭：接著做的時候不再做一次 */
   cutAligned?: boolean;
+  /** 「挑短片」AI 挑的片段；挑過就不用再付一次錢 */
+  highlights?: Highlight[];
   /** 這份字幕下載過了沒有 */
   downloaded: boolean;
   /** 這集的腳本（可不填；舊存檔沒有）。全文超過 script.ts 的 SCRIPT_SAVE_MAX_CHARS 只存摘要和名詞 */
@@ -70,6 +73,14 @@ export const getKeptFile = () => keptFile;
 
 export function sameFile(f: File, w: Pick<SavedWork, "fileName" | "fileSize" | "fileModified">): boolean {
   return f.name === w.fileName && f.size === w.fileSize && (!w.fileModified || f.lastModified === w.fileModified);
+}
+
+/** 「挑短片」挑好的時候人可能在別頁：直接放進自動存檔和紀錄，付過的錢不會不見 */
+export function saveHighlights(f: File, highlights: Highlight[]): void {
+  const w = loadWork();
+  if (!w || !sameFile(f, w)) return;
+  saveWork({ ...w, highlights });
+  if (w.id) void setEntryHighlights(w.id, highlights).catch(() => {});
 }
 
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
