@@ -50,10 +50,10 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
   --glossary 名詞檔.json 或 .csv        Audit 網頁版匯出的專有名詞檔
   --script 腳本.txt／.md／.docx        這集的腳本（只抽名詞和摘要，不會照腳本改字幕）
   --plan best                           怎麼定案（CCY 長影片預設 best；缺 key 時自動換）：
-                                        best  最準確：三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
+                                        best  最準確：兩家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
                                         saver 平衡：價錢約三分之一，只用主稿，Gemini 聽著聲音直接寫出全中文版
                                         steps 分步的流程：重聽、Claude 判斷、通讀，先出原話版；全中文版另外用 --translate 翻
-  --wait                                可以等一下：最準確寫字幕那步打 7 折（同一個模型，通常多等 10 分鐘，最久 2 小時）
+  --wait 2h                             可以等：最準確寫字幕那步打折，同一個模型。2h 打 7 折（通常 15–25 分鐘）、8h 打 6 折（放過夜）
   --flex                                不趕時間：平衡的 Gemini 走半價慢速通道（要付費額度；滿了自動改走原價）
   --organize-script                     腳本再用便宜模型整理名詞和摘要（和網站的「AI 整理」一樣；要和 --script 一起用）
   --names "阿明,Aisyah"                  這集人名（也可以給一個檔案，一行或逗號分開）
@@ -116,8 +116,8 @@ export type CliArgs = {
   plan: FlowPlan | null;
   /** 平衡的方案走 Gemini 半價慢速通道 */
   flex: boolean;
-  /** 最準確走 OpenAI 的背景折扣（打 7 折，通常多等 10 分鐘） */
-  wait: boolean;
+  /** 最準確走 OpenAI 的背景折扣 */
+  wait: "2h" | "8h" | null;
 };
 
 type Effort = "low" | "medium" | "high";
@@ -126,7 +126,7 @@ export const DEFAULT_BUDGET = 3;
 const LANGS = ["zh+ms", "zh", "ms", "en", ""];
 
 export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: false; error: string; help?: boolean } {
-  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false, wait: false };
+  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false, wait: null };
   const files: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
@@ -246,9 +246,12 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
           a.plan = v;
           break;
         }
-        case "--wait":
-          a.wait = true;
+        case "--wait": {
+          const v = val("等多久");
+          if (v !== "2h" && v !== "8h") return { ok: false, error: `--wait 只能是 2h（打 7 折）或 8h（打 6 折），收到「${v}」` };
+          a.wait = v;
           break;
+        }
         case "--flex":
           a.flex = true;
           break;
@@ -730,7 +733,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     if (picked.note) say(picked.note);
     // CCY 的寫法寫好就是全中文版；一般寫法寫的是原文，要全中文版還是得翻
     const composing = picked.plan !== "steps" && writingOf(basePreset(a.preset)) === "ccy";
-    const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.flex ? { flex: true } : {}), ...(a.wait ? { wait: true } : {}), ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
+    const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.flex ? { flex: true } : {}), ...(a.wait ? { wait: a.wait } : {}), ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
     let deps: RunDeps;
     try {
       deps = createDeps(keys, { ...choice, fetch: io.fetch, sleep: io.sleep });

@@ -356,8 +356,12 @@ describe("費用", () => {
     expect(composeModelCost("gpt-6.3-astra", { inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 0 })).toBeCloseTo(8);
     expect(composeModelCost("gpt-6.3-astra", { inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 1_000_000 })).toBeCloseTo(0.4);
   });
-  it("估算和整集實測差不到一成：27.4 分鐘、1,226 句花 US$1.10", () => {
-    expect(Math.abs(composeCostFor(1226, 27.4, "gpt-6.3-astra")! / 1.098 - 1)).toBeLessThan(0.1);
+  it("估算和兩集整集實測差不到兩成（2026-12-22，只寫要改的行）：US$0.745、0.936；等一下打 7 折、放過夜 6 折", () => {
+    expect(Math.abs(composeCostFor(1261, 27.4, "gpt-6.3-astra")! / 0.745 - 1)).toBeLessThan(0.2);
+    expect(Math.abs(composeCostFor(1453, 32.9, "gpt-6.3-astra")! / 0.936 - 1)).toBeLessThan(0.2);
+    const full = composeCostFor(1000, 30, "gpt-6.3-astra")!;
+    expect(composeCostFor(1000, 30, "gpt-6.3-astra", { window: "2h" })! / full).toBeCloseTo(0.7);
+    expect(composeCostFor(1000, 30, "gpt-6.3-astra", { window: "8h" })! / full).toBeCloseTo(0.6);
   });
 });
 
@@ -414,16 +418,16 @@ const input = (): PipelineInput => ({ sourceName: "測試.wav", pcm: new Float32
 const hosts = (calls: { url: string }[]) => [...new Set(calls.map((c) => new URL(c.url).host))].sort();
 
 describe("接進整條流程", () => {
-  it("最準確：三家轉錄，一次寫完；不重聽、不叫 Claude；結果檔記下用量、不含 key", async () => {
-    const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "", compose: (n, heard, audio) => (audio && n === 3 ? (heard.includes("kau nak makan apa") ? "你要吃什麼？" : "沒看到對照") : heard.replace(/^.*?ABC?/, "").split(" ┃ ")[0]) });
+  it("最準確：兩家轉錄（不請 Gemini），一次寫完；不重聽、不叫 Claude；結果檔記下用量、不含 key", async () => {
+    const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "", compose: (n, heard, audio) => (audio && n === 3 ? "你要吃什麼？" : heard.replace(/^.*?AC?(?=[^A-Z])/, "").split(" ┃ ")[0]) });
     const deps = createDeps(KEYS, { plan: "best", fetch: ff.fetch, sleep: noSleep });
     expect([deps.listener, deps.judge]).toEqual([null, null]);
     const run = await runPipeline(input(), deps);
     const ep = run.result.episode;
     expect(ep.lines.map((l) => l.zh?.text)).toEqual(["大家好我是阿明", "今天我們去夜市", "你要吃什麼？"]);
-    expect(hosts(ff.calls)).toEqual(["api.elevenlabs.io", "api.openai.com", "generativelanguage.googleapis.com"]);
-    expect(run.result.usage.map((u) => u.stage)).toEqual(["transcribe-main", "transcribe-second", "relisten", "judge"]);
-    expect(run.result.usage[3]).toMatchObject({ model: "gpt-6.3-astra", inputTokens: 4000, outputTokens: 100 });
+    expect(hosts(ff.calls)).toEqual(["api.elevenlabs.io", "api.openai.com"]);
+    expect(run.result.usage.map((u) => u.stage)).toEqual(["transcribe-main", "relisten", "judge"]);
+    expect(run.result.usage[2]).toMatchObject({ model: "gpt-6.3-astra", inputTokens: 4000, outputTokens: 100 });
     expect(run.result.settings.services).toMatchObject({ judge: null, composer: { provider: "openai", model: "gpt-6.3-astra" } });
     expect(validateRunResult(run.result).ok).toBe(true);
     for (const k of Object.values(KEYS)) expect(JSON.stringify(run.result)).not.toContain(k);
@@ -458,7 +462,7 @@ describe("接進整條流程", () => {
     const deps = createDeps(KEYS, { plan: "best", fetch: ff.fetch, sleep: noSleep });
     const stop = runPipeline(input(), { ...deps, composer: { ...deps.composer!, run: async () => (ctrl.abort(), Promise.reject(new DOMException("已停止", "AbortError"))) } }, { signal: ctrl.signal, onCheckpoint: (c) => Object.assign(got, c) });
     await expect(stop).rejects.toThrow("已停止");
-    expect([!!got.main, !!got.second, !!got.heard]).toEqual([true, true, true]);
+    expect([!!got.main, !!got.second, !!got.heard]).toEqual([true, false, true]);
     const again = fakeFetch({ main: MAIN });
     const run = await runPipeline(input(), createDeps(KEYS, { plan: "best", fetch: again.fetch, sleep: noSleep }), { reuse: got });
     expect(again.calls.map((c) => c.url)).toEqual(["https://api.openai.com/v1/responses"]);
@@ -468,7 +472,7 @@ describe("接進整條流程", () => {
   it("缺對應的 key 不能硬跑；跑之前的估算只有轉錄和寫字幕", () => {
     expect(() => createDeps({ elevenlabs: "e" }, { plan: "best" })).toThrow(/OpenAI/);
     const est = estimateRun({ duration: 1800, ranges: null }, createDeps(KEYS, { plan: "best" }));
-    expect(est.parts.map((p) => p.stage)).toEqual(["transcribe-main", "transcribe-second", "relisten", "judge"]);
+    expect(est.parts.map((p) => p.stage)).toEqual(["transcribe-main", "relisten", "judge"]);
     expect(est.total).toBeLessThan(estimateRun({ duration: 1800, ranges: null }, createDeps(KEYS, { plan: "steps" })).total / 2);
   });
 });

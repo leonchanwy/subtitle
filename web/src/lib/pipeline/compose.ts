@@ -106,9 +106,7 @@ export function composeSystemPrompt(ctx: ComposeContext): string {
 const LEAN_END = "完";
 const LEAN_RULES = [
   "只寫要改的行：",
-  "9. A 已經由程式照上面的格式整理過。每一行都要聽：",
-  "   有「┃」的行（幾家聽到的不一樣）一定要寫，聽清楚實際講什麼再寫，不要直接照抄 A。",
-  "   沒有「┃」的行，A 可以直接當字幕就不要寫；有任何地方要改（聽錯、漏字、多字、還有外文、價錢的寫法、口吃重複、用詞不對），就寫出改好的整行。",
+  "9. A 已經由程式照上面的格式整理過。每一行都要聽，A 可以直接當這一行的字幕時，這一行不要寫；A 有任何地方要改（聽錯、漏字、多字、還有外文、價錢的寫法、口吃重複、用詞不對），就寫出改好的整行。",
   "   不能把兩行合併。上一行結尾或下一行開頭的字放錯行時，可以移到對的那一行，兩行都要寫出來。",
   "10. 只有雜音、沒有意思的單獨語助詞（嗯、呃），那一行寫「-」。",
   "11. 沒把握的行（幾家都講不通、人名對不上、意思是猜的），就算不改也要寫出來，編號後面加「?」。只標真的需要人聽一次的。",
@@ -176,7 +174,7 @@ export type ComposeUsage = { inputTokens: number; outputTokens: number; cachedTo
  * window：OpenAI 的背景折扣（同一個模型，願意等就便宜），job 是上次送出去、還沒拿回來的編號，onJob 回報這次的編號。
  */
 export type ComposeWindow = "2h" | "8h";
-/** 背景折扣：付原價的幾成（OpenAI 價格頁，2026-12-22 查；2h 實測約 8 分鐘就回來） */
+/** 背景折扣：付原價的幾成（OpenAI 價格頁，2026-12-22 查；2h 那檔整集實測 16–23 分鐘回來，8h 那檔等了 50 分鐘以上還在排） */
 export const WINDOW_RATE: Record<ComposeWindow, number> = { "2h": 0.7, "8h": 0.6 };
 export type ComposeAsk = (req: { system: string; user: string; wav?: string; cache?: boolean; flex?: boolean; window?: ComposeWindow; job?: string; onJob?: (id: string) => void }) => Promise<{ text: string; cacheWriteTokens?: number; flex?: boolean } & Omit<ComposeUsage, "costUsd" | "cacheWriteTokens">>;
 
@@ -363,6 +361,8 @@ export type ComposeOptions = ComposeContext & {
   flex?: boolean;
   /** OpenAI 走背景折扣：各批同時送，等對方做完（見 WINDOW_RATE） */
   window?: ComposeWindow;
+  /** 一批寫完再送下一批，讓後面看得到前面寫好的（實驗用） */
+  inOrder?: boolean;
   /** 上次送出去、還沒拿回來的工作（批次的指紋 → 編號）；有的話直接去拿，不重送、不重付 */
   jobs?: Record<string, string>;
   onJob?: (batch: string, id: string) => void;
@@ -595,7 +595,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     else failures.push({ ids: idx.map((i) => live[i].id), message: dead });
     o.onProgress?.(++finished, batches.length);
   };
-  if ((lean || o.window) && batches.length) {
+  if ((lean || o.window) && !o.inOrder && batches.length) {
     // 第一批先跑，把固定的提示寫進快取，後面幾批同時送就能讀到；折扣通道用不到快取，全部一起送
     const rest = [...batches];
     if (!o.window) await runBatch(rest.shift()!);
@@ -674,13 +674,16 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
 
 // ---------- 兩種方案 ----------
 
-/** 最準確：三家轉錄加 GPT-6.3 Astra 邊聽邊寫；平衡：只用主稿，加 Gemini 邊聽邊寫 */
+/**
+ * 最準確：主稿和 GPT Transcribe 兩家轉錄，加 GPT-6.3 Astra 邊聽邊寫（只寫要改的行）；平衡：只用主稿，加 Gemini 邊聽邊寫。
+ * 2026-12-22 用兩集整集比過：拿掉 Gemini 對照、只寫要改的行，差異率都在重跑的誤差內；連 GPT Transcribe 也拿掉會差約 0.3 個百分點。
+ */
 export type ComposePlan = "best" | "saver";
 
-export type ComposePlanDef = { plan: ComposePlan; provider: "openai" | "gemini"; model: string; label: string; sources: CandidateSource[] };
+export type ComposePlanDef = { plan: ComposePlan; provider: "openai" | "gemini"; model: string; label: string; sources: CandidateSource[]; lean?: boolean };
 
 export const COMPOSE_PLANS: Record<ComposePlan, ComposePlanDef> = {
-  best: { plan: "best", provider: "openai", model: "gpt-6.3-astra", label: "GPT-6.3 Astra", sources: ["main", "second", "third"] },
+  best: { plan: "best", provider: "openai", model: "gpt-6.3-astra", label: "GPT-6.3 Astra", sources: ["main", "third"], lean: true },
   saver: { plan: "saver", provider: "gemini", model: "gemini-helium", label: "Gemini Helium", sources: ["main"] },
 };
 
@@ -697,13 +700,13 @@ export type PipelineComposer = {
 };
 
 export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; flex?: boolean; window?: ComposeWindow; jobs?: Record<string, string>; onJob?: (batch: string, id: string) => void; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
-  const { provider, model, label, sources } = COMPOSE_PLANS[plan];
+  const { provider, model, label, sources, lean } = COMPOSE_PLANS[plan];
   return {
     provider,
     model,
     label,
     sources,
     estimate: (lines, minutes) => composeCostFor(lines, minutes, model, { flex: x.flex, window: x.window }),
-    run: (lines, o) => composeLines(lines, { ...o, apiKey, model, sources, ...x }),
+    run: (lines, o) => composeLines(lines, { ...o, apiKey, model, sources, lean, ...x }),
   };
 }

@@ -119,7 +119,8 @@ export function composeReply(body: unknown, write: FakeOptions["compose"] = (_n,
   const parts = (b!.input as { role?: string; content: Part[] }[] | undefined)?.find((m) => m.role === "user")?.content ?? b!.contents![0].parts;
   const user = parts.find((p) => p.text)!.text!;
   const audio = parts.some((p) => p.type === "input_audio" || p.inlineData);
-  const asked = user.slice(Math.max(user.indexOf("要寫的 "), 0)).split("\n").slice(1);
+  // 「要寫的 N 行」是每行都寫，「要看的 N 行」是只寫要改的（compose.ts 的 lean）
+  const asked = user.slice(Math.max(user.search(/要[寫看]的 \d+ 行/), 0)).split("\n").slice(1);
   const text = asked
     .flatMap((r) => {
       const m = r.match(/^(\d+) (.*)$/);

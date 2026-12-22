@@ -375,7 +375,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
     expect(calls.compose).toEqual(["https://api.openai.com/v1/responses"]);
-    expect([calls.eleven.length, calls.gemini, calls.openai.length, calls.listen.length, calls.judge.length]).toEqual([1, 1, 1, 0, 0]);
+    expect([calls.eleven.length, calls.gemini, calls.openai.length, calls.listen.length, calls.judge.length]).toEqual([1, 0, 1, 0, 0]);
     // 一打開只列沒把握的那一句，顯示的是中文意思；這句講馬來文，但檢查時當中文看
     expect(container.textContent).toContain("AI 已經處理好 3 句，剩 1 句沒把握");
     expect(container.textContent).not.toContain("馬來文標點");
@@ -435,7 +435,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     const calls = mockApis();
     await toStep3();
     await act(async () => setKey("elevenlabs", ""));
-    expect(container.textContent).toContain("ElevenLabs 還沒填 key，這次改用 Gemini 轉錄、少一家給 AI 參考，錯字會多一些；填了 ElevenLabs 的 key 最準。");
+    expect(container.textContent).toContain("ElevenLabs 還沒填 key，這次改用 Gemini 轉錄，錯字會多一些；填了 ElevenLabs 的 key 最準。");
     // 同一個原因只說一次
     expect(container.textContent).not.toContain("有一家轉錄還沒填 key");
     expect(roles()).toContain("主稿：Gemini");
@@ -482,7 +482,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     mode = "quota";
     await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
-    expect([calls.eleven.length, calls.gemini, calls.openai.length]).toEqual([1, 1, 1]);
+    expect([calls.eleven.length, calls.gemini, calls.openai.length]).toEqual([1, 0, 1]);
     mode = "ok";
     await clickText("補寫這 3 句");
     await wait(() => cueTexts().includes("你要吃什麼？"));
@@ -494,7 +494,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(container.textContent).toContain("補了人名「阿德」？");
     await clickText("只重寫字幕");
     await wait(() => calls.compose.length === 2 && !!container.querySelector(".cue-list"), 15000);
-    expect([calls.eleven.length, calls.gemini, calls.openai.length]).toEqual([1, 1, 1]);
+    expect([calls.eleven.length, calls.gemini, calls.openai.length]).toEqual([1, 0, 1]);
   }, 40000);
 
   it("打 7 折要等的時候關掉分頁：回來選同一支影片就接著拿，不重新轉錄、不重送；設定一起放回來", async () => {
@@ -539,6 +539,20 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!.value).toBe("Amira, Kenji");
     expect(container.textContent).not.toContain("上次做到一半");
   }, 40000);
+
+  it("最準確：越能等越便宜，預設等一下（7 折），記在瀏覽器", async () => {
+    mockApis();
+    localStorage.removeItem("atsub.wait");
+    await toStep3();
+    const picked = () => container.querySelector('[aria-label="什麼時候要"] [aria-checked="true"]')!.textContent;
+    expect(picked()).toContain("等一下");
+    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="什麼時候要"] button')).find((b) => b.textContent!.includes("現在就要"))!.click());
+    expect(localStorage.getItem("atsub.wait")).toBe("now");
+    expect(picked()).toContain("現在就要");
+    await act(async () => card("平衡").click());
+    expect(container.querySelector('[aria-label="什麼時候要"]')).toBeNull();
+    localStorage.removeItem("atsub.wait");
+  }, 30000);
 
   it("平衡可以選半價慢速，記在瀏覽器；最準確沒有這個選項", async () => {
     mockApis();

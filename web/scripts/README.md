@@ -211,6 +211,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `--budget` | 花費上限（美元），預設 3。預估就超過時不跑（結束碼 2）。跑的時候每一步花錢的步驟之前，再用「已經花的＋這一步的估計」檢查一次，會超過就停在那一步之前，後面花錢的步驟都不跑，輸出已完成的部分（結束碼 2），結果檔的 `settings.stopped` 寫停在哪一步、為什麼。對照會超過時只用主稿繼續，寫成一行警告 |
 | `--dry-run` | 只算預估費用 |
 | `--out` | 結果檔放哪裡，預設是「影片檔名.run.json」放在目前資料夾 |
+| `--wait` | （最準確）可以等就打折，同一個模型：`2h` 打 7 折（通常 15–25 分鐘）、`8h` 打 6 折（放過夜）。不能用時自動走原價 |
 | `--srt` | 另外存一份 SRT：`ccy-long` 是全中文，加 `--translate bilingual` 是雙語深藍字；其他風格是原話。給 Premiere 面板或其他程式直接接 |
 | `--score` | 跑完和定稿比，報告寫在「結果檔名.report.md」 |
 | `--preset` | 斷句風格，預設 `ccy-long` |
@@ -230,7 +231,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 
 | 方案 | 怎麼做 | 要哪些 key | 27 分鐘一集大約 |
 | --- | --- | --- | --- |
-| `best` 最準確 | 三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版 | ElevenLabs、OpenAI、Gemini（對照，可以沒有） | US$1.4 |
+| `best` 最準確 | 兩家轉錄，GPT-6.3 Astra 聽著聲音直接寫，只寫要改的行 | ElevenLabs、OpenAI | US$0.96，加 `--wait 2h` 約 US$0.79、`--wait 8h` 約 US$0.71 |
 | `saver` 平衡 | 只用主稿，Gemini Helium 聽著聲音直接寫出全中文版 | ElevenLabs、Gemini | US$0.4 |
 | `steps` 分步 | 重聽、Claude 判斷、整集通讀，先出原話版；全中文版另外用 `--translate` 翻 | 四把都要 | US$3.8，加全中文版 US$0.5 |
 

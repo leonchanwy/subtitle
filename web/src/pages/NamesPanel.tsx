@@ -11,9 +11,9 @@ export default function NamesPanel({ groups, onRename, disabled }: { groups: Nam
   return (
     <details className="names-check" open={mixed > 0}>
       <summary>
-        <strong>這集的名字寫對了嗎？</strong> <small>{mixed ? `有 ${mixed} 個名字寫法不一致` : groups.length ? `${groups.length} 個名字不在名單裡` : "都改好了"}</small>
+        <strong>這集的名字寫對了嗎？</strong> <small>{mixed ? `有 ${mixed} 個名字寫法不一致` : groups.length ? `${groups.length} 個名字不在名單裡` : done}</small>
       </summary>
-      {done && (
+      {done && groups.length > 0 && (
         <p className="hint" role="status">
           {done}
         </p>
@@ -35,7 +35,8 @@ export default function NamesPanel({ groups, onRename, disabled }: { groups: Nam
                   className="btn small"
                   disabled={disabled || !to || !from.length}
                   onClick={() => {
-                    const n = onRename(from, to, remember);
+                    // 只是照「出現最多次」建議、人沒確認過的，不記進名詞表，免得把錯的帶到下一集
+                    const n = onRename(from, to, remember && (g.known || typed[id] !== undefined));
                     setDone(`${from.join("、")} 改成「${to}」，改了 ${n} 句。`);
                   }}
                 >
@@ -49,7 +50,7 @@ export default function NamesPanel({ groups, onRename, disabled }: { groups: Nam
       {!!groups.length && (
         <label className="check">
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-          記到名詞表，下一集也這樣寫
+          記到名詞表，下一集也這樣寫（只記你打過的，或名單裡本來就有的）
         </label>
       )}
     </details>

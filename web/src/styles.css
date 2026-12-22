@@ -3052,3 +3052,12 @@ button.check-item:hover {
   flex: 1;
   min-width: 0;
 }
+
+/* 準備頁：什麼時候要（越能等越便宜） */
+.wait-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 12px 0 4px;
+}

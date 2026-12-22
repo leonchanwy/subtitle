@@ -387,12 +387,25 @@ export function enforceGlossary(zh: string, ms: string, pairs: [string, string][
   return { ms: out, missing };
 }
 
+/**
+ * 語助詞照定稿的習慣（兩集定稿、三種做法都變準或一樣，2026-12-22）：
+ * 單獨的「哎」寫「欸」；拿掉「吼」；一句話結尾、不是問句的「呢」「嘛」拿掉（「幹嘛」、很短的「那 Ruben 呢」留著）。
+ */
+export function trimParticles(text: string): string {
+  return text
+    .replace(/哎(?![呀喲哟])/g, "欸")
+    .replace(/吼(?!叫)/g, "")
+    .replace(/(\S{4,})呢(?=\s|$)/g, (m, before: string) => (/[誰哪怎嗎]|什麼|幾|多少/.test(before) ? m : before))
+    .replace(/(\S{2,})(?<!幹)嘛(?=\s|$)/g, "$1")
+    .replace(/ {2,}/g, " ")
+    .trim();
+}
+
 /** 中文意思行：套中文字幕的標點規則和用字表，英文照原話的大小寫 */
 export function finishZhMeaning(zh: string, original: string, variants: [string, string][] = []): string {
   let t = cleanText(zh, "ccy");
   t = applyVariants(t, variants);
-  // 單獨的「哎」定稿寫「欸」（兩集定稿 48 次對 0 次）；哎呀、哎喲不動
-  t = t.replace(/哎(?![呀喲哟])/g, "欸");
+  t = trimParticles(t);
   // 原話裡的英文字照原本的大小寫，例如原話寫 bubble tea，不改成 Bubble Tea
   const words = new Map<string, string>();
   for (const w of original.match(/[A-Za-z][A-Za-z'-]*/g) ?? []) if (!words.has(w.toLowerCase())) words.set(w.toLowerCase(), w);
