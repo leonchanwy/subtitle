@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { biggest, findLaughs } from "../lib/laugh/find";
 import { BINS, frameCount, levelGain, logMel } from "../lib/laugh/mel";
-import { type Session, backupJson, editPrompt, editorNotes, needsBackup, newSession, sheetWithMarks } from "../lib/live/notes";
+import { type Session, backupJson, editPrompt, editorNotes, needsBackup, newSession, readSheet, sheetWithMarks } from "../lib/live/notes";
 
 const RATE = 16000;
 /** Google 原版模型檔裡那一段算出來的 */
@@ -59,6 +59,10 @@ describe("笑聲放進筆記", () => {
   it("文字稿：插在笑的那一刻正在講的那句後面", () => {
     const out = sheetWithMarks([{ at: 60, text: "他遲到兩小時" }, { at: 70, text: "所以呢" }, { at: 300, text: "結束" }] as Parameters<typeof sheetWithMarks>[0], [], s.sync!.laughs);
     expect(out.split("\n").map((l) => l.trim()).filter((l) => !/^〔\d/.test(l))).toEqual(["他遲到兩小時", "〔笑 4 秒〕", "所以呢", "〔笑〕", "結束"]);
+  });
+  it("手打的文字稿時間寫得少，位置只是大約，要寫出幾分幾秒", () => {
+    const { lines } = readSheet("0100\n他遲到兩小時\n真的嗎\n0500\n結束", 600);
+    expect(sheetWithMarks(lines, [], s.sync!.laughs)).toContain("〔笑 4 秒，大約在 0:01:05〕");
   });
   it("給剪輯師的：說清楚是電腦聽的、不代表要留", () => {
     const t = editorNotes(s);

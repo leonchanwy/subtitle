@@ -303,16 +303,16 @@ export function markLine(p: Placed): string {
   return `${SIGN[mark.kind]} 企劃現場 ${KIND_LABEL[mark.kind]}〔${when}〕${mark.text.trim() ? `：${mark.text.trim().replace(/\s*\n\s*/g, " ")}` : ""}`;
 }
 
-/** 「〔笑 4 秒〕」；一秒左右的只寫「〔笑〕」 */
-export const laughLine = (l: Laugh) => (l.sec >= 1.5 ? `〔笑 ${Math.round(l.sec)} 秒〕` : "〔笑〕");
+/** 「〔笑 4 秒〕」；一秒左右的只寫「〔笑〕」。手打的文字稿兩三分鐘才寫一次時間，位置會差幾句，要寫大約幾分 */
+export const laughLine = (l: Laugh, about = false) => `〔笑${l.sec >= 1.5 ? ` ${Math.round(l.sec)} 秒` : ""}${about ? `，大約在 ${hms(l.at)}` : ""}〕`;
 
 /** 文字稿裡插進現場的星星和笑聲：放在那一刻正在講的那句後面 */
 export function sheetWithMarks(lines: SheetLine[], marks: Placed[], laughs: Laugh[] = []): string {
-  const here = [...marks.filter((p) => p.full !== null).map((p) => ({ at: p.full!, line: markLine(p) })), ...laughs.map((l) => ({ at: l.at, line: laughLine(l) }))].sort((a, b) => a.at - b.at);
+  const written = lines.some((l) => l.exact);
+  const here = [...marks.filter((p) => p.full !== null).map((p) => ({ at: p.full!, line: markLine(p) })), ...laughs.map((l) => ({ at: l.at, line: laughLine(l, written) }))].sort((a, b) => a.at - b.at);
   const out: string[] = [];
   let k = 0;
   let shown: number | null = null;
-  const written = lines.some((l) => l.exact);
   lines.forEach((l, i) => {
     // 原稿寫的時間照寫；字幕檔每一句都有時間，一分鐘左右寫一次就好
     if (l.at !== null && (l.exact || (!written && (shown === null || l.at - shown >= 60)))) {
@@ -412,7 +412,7 @@ ${s.marks.length ? "企劃拍攝時就在現場，當場按了記號：" : "這�
 ✗ 可以不要：現場覺得冷、拖或離題。
 ✎ 評論：當場寫的話。
 ${timed ? "記號插在按下去那一刻的附近。人通常晚幾秒才按，所以記號講的多半是它前面那幾句；文字稿的時間是大約的，位置也會差一點，請看內容判斷是哪一段。" : "這份文字稿沒有寫時間，所以記號集中放在最後，不代表講的是最後幾句。請看記號的時間佔整集的哪裡、寫了什麼，再判斷是哪一段。"}${guessed ? "\n寫「大約」的記號是推算的，前後幾分鐘都要看。" : ""}
-${heard ? "\n這份文字稿是電腦聽的：有錯字、同音字，也不知道是誰講的；中文、英文會混在一起，馬來話多半聽錯。照前後文讀懂意思就好；真的看不懂就寫「聽不清楚，請看畫面」，不要猜。人名、數字、金額不確定的要標「請確認」。" : ""}${laughs ? "\n〔笑〕是電腦從聲音聽出來的，表示那一刻現場有人笑，有些會聽錯。笑點多半是它前面那一兩句。它不是企劃按的：有笑不代表一定要留，也不代表和主題有關；但挑好笑的段落時，有笑聲的比你自己覺得好笑的可靠。" : ""}
+${heard ? "\n這份文字稿是電腦聽的：有錯字、同音字，也不知道是誰講的；中文、英文會混在一起，馬來話多半聽錯。照前後文讀懂意思就好；真的看不懂就寫「聽不清楚，請看畫面」，不要猜。人名、數字、金額不確定的要標「請確認」。" : ""}${laughs ? "\n〔笑〕是電腦從聲音聽出來的，表示那一刻現場有人笑，有些會聽錯。笑點多半是它前面那一兩句（寫「大約」的，位置可能差幾句，請照內容判斷）。它不是企劃按的：有笑不代表一定要留，也不代表和主題有關；但挑好笑的段落時，有笑聲的比你自己覺得好笑的可靠。" : ""}
 
 怎麼做：
 1. 分段：一個題目一段，多人節目 6 到 9 段，專訪可以到 11 段。每段寫段名、1A 的開始和結束時間、建議幾分鐘。整集大約 25 到 30 分鐘。
