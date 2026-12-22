@@ -3346,7 +3346,7 @@ button.check-item:hover {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  min-height: 46px;
+  min-height: 78px;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   font-size: 14px;
@@ -3399,10 +3399,10 @@ button.check-item:hover {
   opacity: 0;
 }
 .watch-line.far {
-  opacity: 0.55;
+  font-size: 13.5px;
 }
 .watch-line.now {
-  min-height: 60px;
+  min-height: 82px;
   border-color: var(--border-strong);
   background: var(--panel);
   color: var(--text);
@@ -3528,7 +3528,9 @@ button.watch-line:hover {
   font-size: 19px;
   font-weight: 700;
 }
-.malay-ask input {
+.malay-ask textarea {
+  field-sizing: content;
+  resize: none;
   width: 100%;
   font-size: 17px;
 }
@@ -3579,7 +3581,7 @@ button.watch-line:hover {
   padding: 4px 8px;
   border: 0;
   background: transparent;
-  color: var(--faint);
+  color: var(--muted);
   font-size: 12.5px;
 }
 .watch-skip:hover:not(:disabled) {
@@ -3587,4 +3589,52 @@ button.watch-line:hover {
 }
 .stage:has(.stage-play:not([hidden])) .audio-note {
   display: none;
+}
+
+.name-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+.name-chips span {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 13px;
+}
+.setup-notes {
+  display: grid;
+  gap: 8px;
+}
+.setup-notes .alert {
+  margin: 0;
+}
+/* 手機、窄螢幕：影片縮小，按鈕釘在畫面下面，自動停的時候一眼看得到為什麼 */
+@media (max-width: 999px) {
+  .preview-wrap.watching,
+  .preview-wrap.watching.vertical {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preview-wrap.watching .stage,
+  .preview-wrap.watching.vertical .stage {
+    max-height: 34vh;
+  }
+  .preview-wrap.watching .watch-ask {
+    order: -1;
+  }
+  .preview-wrap.watching .watch-bar,
+  .preview-wrap.watching .watch > .watch-main {
+    position: sticky;
+    bottom: 8px;
+    z-index: 5;
+  }
+  .preview-wrap.watching .watch-bar {
+    padding: 6px;
+    margin: 0 -6px;
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+    box-shadow: var(--shadow-lg);
+  }
 }

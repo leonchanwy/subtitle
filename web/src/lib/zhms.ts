@@ -45,6 +45,8 @@ export type ZhMsCue = {
   need?: ("zh" | "ms")[];
   /** 從中文行翻的時候：這句實際講的話（夾了馬來文或英文才給） */
   heard?: string;
+  /** 這句本來就整句講馬來文（heard 是原話）：馬來文行忠實照寫，不換說法、不為了長度縮短 */
+  verbatim?: boolean;
 };
 
 /** 模型回傳的一句；cont 是 null 時用程式的分組 */
@@ -202,7 +204,8 @@ export function lockedSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" |
 
 怎麼寫：
 - 意思、人名、數字以 text 為準。
-- heard 整句是馬來文時，馬來文行用他原本講的話，只改掉聽錯的字；heard 和 text 意思不一樣，就照 text 寫。
+- verbatim 是 true 的句子，他本來就是講馬來文：ms 把 heard 照抄，只改聽錯、拼錯的字（拿 text 對照）。不換說法、不縮短、不管 max，也不套用下面的人稱和語體規則：他說 aku、korang、takpelah、je、weh，就寫 aku、korang、takpelah、je、weh。
+- 人名、店名照 text 的寫法，不翻譯。
 - ${CONT_RULE}
 - 中文已經有人對著影片看過，不用懷疑；只有半句、語氣詞、網路用語也照上下文寫出意思。
 - unclear：完全不知道在講什麼、寫不出馬來文時，ms 留空字串，用一句中文寫原因；寫得出來就留空字串。
@@ -245,7 +248,7 @@ export function buildZhMsUser(batch: ZhMsCue[], context: ZhMsCue[] | null, pairs
   if (people.length) parts.push(`這集出現的人（中文 → 馬來文）：${people.join("、")}`);
   if (pairs.length) parts.push(`對照表（中文行有左邊的詞，馬來文一律寫右邊）：\n${pairs.map(([a, b]) => `${a} → ${b}`).join("\n")}`);
   if (context?.length) parts.push(`【前情提要，只供參考，不用翻】\n${context.map((c) => `[${c.id}] ${c.text}`).join("\n")}`);
-  const data = batch.map((c) => ({ id: c.id, text: c.text, lang: c.lang, ...(c.need ? { need: c.need } : {}), ...(c.heard ? { heard: c.heard } : {}), sec: c.sec, max: c.max, ...(c.group !== undefined ? { g: c.group } : {}) }));
+  const data = batch.map((c) => ({ id: c.id, text: c.text, lang: c.lang, ...(c.need ? { need: c.need } : {}), ...(c.heard ? { heard: c.heard } : {}), ...(c.verbatim ? { verbatim: true } : {}), sec: c.sec, max: c.max, ...(c.group !== undefined ? { g: c.group } : {}) }));
   parts.push(`翻譯以下字幕 (JSON):\n${JSON.stringify(data)}`);
   return parts.join("\n\n");
 }
@@ -460,6 +463,7 @@ export function finishLines(cues: ZhMsCue[], raw: (ZhMsRaw | null)[], setup: ZhM
       else flags.push({ i, kind: "zhMissing", msg: "外語句沒有中文意思，中文行先放原話" });
     }
     let ms = c.lang === "ms" ? c.text : (r?.ms ?? "");
+    if (c.verbatim && c.heard && r) ms = faithful(c.heard, ms, c.text);
     // 模型說接著上一句，而且時間連著、上一句不是問句，才算同一句話；模型沒回就用程式的分組
     const prev = cues[i - 1];
     const modelCont = r?.cont;
@@ -506,6 +510,33 @@ export function finishLines(cues: ZhMsCue[], raw: (ZhMsRaw | null)[], setup: ZhM
 /** 馬來文行裡的中文字（定稿一句都沒有；便宜的模型大約 1% 的句子會留著） */
 const hanIn = (ms: string): string => (ms.match(/\p{Script=Han}+/gu) ?? []).join("、");
 
+const words = (t: string) => t.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+function editCount(a: ArrayLike<string>, b: ArrayLike<string>): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+
+/**
+ * 他本來就講馬來文的句子：模型寫的和原話差超過三成，就是換了說法，改用原話。
+ * 用原話時，中文行裡的英文人名（Hafiz）拿來改掉原話裡聽錯的那個字（hafis）。
+ */
+export function faithful(heard: string, ms: string, zh: string): string {
+  const said = words(heard);
+  if (!said.length || (ms.trim() && editCount(said, words(ms)) / said.length <= 0.3)) return ms;
+  let out = heard;
+  for (const name of new Set(zh.match(/[A-Z][A-Za-z]{2,}/g) ?? [])) {
+    if (hasTerm(out, name)) out = out.replace(new RegExp(`(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "gi"), name);
+    // 三個字母的名字太容易撞到一般的字（Ian／ikan），不猜
+    else if (name.length > 3) out = out.replace(/[A-Za-z]{3,}/g, (w) => (Math.abs(w.length - name.length) <= 2 && editCount(w.toLowerCase(), name.toLowerCase()) <= (name.length > 5 ? 2 : 1) ? name : w));
+  }
+  return out;
+}
+
 /** 要送修正的句子：超過上限、沒照對照表寫、還有中文字 */
 export function fixItems(cues: ZhMsCue[], lines: ZhMsLine[]): FixItem[] {
   const out: FixItem[] = [];
@@ -514,7 +545,7 @@ export function fixItems(cues: ZhMsCue[], lines: ZhMsLine[]): FixItem[] {
     if (c.lang === "ms" || !l.ms || l.ms === UNCLEAR_MARKER) return;
     const fix: string[] = [];
     const n = [...l.ms].length;
-    if (n > c.max) fix.push(`太長：現在 ${n} 個字元，要在 ${c.max} 個以內`);
+    if (n > c.max && !c.verbatim) fix.push(`太長：現在 ${n} 個字元，要在 ${c.max} 個以內`);
     for (const f of l.flags) if (f.kind === "glossary") fix.push(f.msg);
     const han = hanIn(l.ms);
     if (han) fix.push(`馬來文行不能有中文字：把「${han}」換成馬來文的意思`);
@@ -539,7 +570,7 @@ export function applyFixes(cues: ZhMsCue[], lines: ZhMsLine[], fixed: Map<string
     const glossary = l.flags.filter((f) => f.kind === "glossary");
     const n = [...l.ms].length;
     const long: TranslateFlag[] =
-      cues[i].lang !== "ms" && l.ms && l.ms !== UNCLEAR_MARKER && n > cues[i].max * LONG_OK
+      cues[i].lang !== "ms" && !cues[i].verbatim && l.ms && l.ms !== UNCLEAR_MARKER && n > cues[i].max * LONG_OK
         ? [{ i, kind: "long", msg: `縮短後還是 ${n} 個字元，這句 ${cues[i].sec} 秒最多 ${cues[i].max} 個` }]
         : [];
     const han = cues[i].lang !== "ms" && l.ms !== UNCLEAR_MARKER ? hanIn(l.ms) : "";

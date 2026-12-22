@@ -69,10 +69,10 @@ describe("馬來文面板", () => {
     expect(text()).toContain("剩 1 句 AI 寫不出來，請你填");
     expect(text()).not.toContain("補寫");
     expect(left).toBe(1);
-    const box = container.querySelector<HTMLInputElement>(".malay-ask input")!;
+    const box = container.querySelector<HTMLTextAreaElement>(".malay-ask textarea")!;
     expect(container.querySelector<HTMLButtonElement>(".malay-ask .btn.primary")!.disabled).toBe(true);
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "Entahlah");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Entahlah");
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
@@ -113,9 +113,9 @@ describe("馬來文面板", () => {
   });
 
   const typeIn = async (v: string) => {
-    const box = container.querySelector<HTMLInputElement>(".malay-ask input")!;
+    const box = container.querySelector<HTMLTextAreaElement>(".malay-ask textarea")!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, v);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, v);
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));

@@ -67,8 +67,9 @@ const cues: ProofCue[] = [
 const ISSUES: Issue[] = [{ i: 3, kind: "zhLong", msg: "16 字，最多 14 字" }];
 const video = new File([new Uint8Array(4)], "海邊.mp4", { type: "video/mp4" });
 
-function Host({ start = cues, issues = ISSUES, at = 0, intro }: { start?: ProofCue[]; issues?: Issue[]; at?: number; intro?: string }) {
+function Host({ start = cues, issues = ISSUES, at = 0, intro, names }: { start?: ProofCue[]; issues?: Issue[]; at?: number; intro?: string; names?: { n: number; apply: () => void } }) {
   const [list, setList] = useState(start);
+  const [ok, setOk] = useState<ReadonlySet<string>>(new Set());
   last = list;
   return (
     <SubtitlePreview
@@ -79,7 +80,7 @@ function Host({ start = cues, issues = ISSUES, at = 0, intro }: { start?: ProofC
       onLook={() => {}}
       kind="long"
       maxChars={14}
-      watch={{ issues, seen: at, onSeen: (t) => seen.push(t), intro, next: { label: "寫馬來文", icon: null, onClick: () => nexts++ } }}
+      watch={{ issues, seen: at, onSeen: (t) => void seen.push(t), intro, names, ok, onOk: (k) => setOk((s) => new Set(s).add(k)), next: { label: "寫馬來文", icon: null, onClick: () => nexts++ } }}
     />
   );
 }
@@ -226,9 +227,16 @@ describe("看一遍", () => {
 
   it("看完還有沒確認的：先帶去看那幾句；看完的下次打開直接是下一步", async () => {
     await show({ at: 10 });
-    expect(container.querySelector(".watch-start, .watch-body")).toBeTruthy();
+    // 一打開就是看完那一頁，不是按了沒反應的「開始看」
+    expect(text()).toContain("看完了，還有 2 句沒確認");
     await click(main());
-    expect(text()).toContain("還有 2 句");
+    expect(now()).toBe("吃飯然後回去");
+    await key(" ");
+    await playTo(20);
+    await key(" ");
+    expect(text()).toContain("看完了，字幕好了");
+    await key("ArrowLeft");
+    expect(player.paused).toBe(false);
   });
 
  it("最後一句講到檔案結尾：影片先播完也會停在該停的句子，按沒問題就看完，不會從頭再播", async () => {
@@ -255,6 +263,29 @@ describe("看一遍", () => {
     await key(" ");
     expect(player.paused).toBe(true);
     expect(text()).toContain("看完了，還有 1 句沒確認");
+  });
+
+  it("名字卡上打好還沒按的：開始看的時候一起改，按鈕寫清楚要改幾個", async () => {
+    const apply = vi.fn();
+    await show({ intro: "這集的名字寫對了嗎", names: { n: 2, apply } });
+    expect(main().textContent).toContain("改好這 2 個名字，開始看");
+    await key(" ");
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(player.paused).toBe(false);
+    await key(" ");
+    await key(" ");
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("改到一半按「不看了」：打好的字先存起來才走", async () => {
+    await show();
+    await click(main());
+    await playTo(2);
+    await key("Enter");
+    await type("今天我們去河邊");
+    await click(container.querySelector(".watch-skip"));
+    expect(last![0].text).toBe("今天我們去河邊");
+    expect(nexts).toBe(1);
   });
 
   it("用 Tab 選到按鈕時，空白鍵是按那顆鈕，不會又被當成播放", async () => {

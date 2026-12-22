@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Segmented } from "../components";
 import ShortOverlay from "../ShortOverlay";
+import type { PendingNames } from "./NamesPanel";
 import WatchPanel, { type WatchNext } from "./WatchPanel";
 import { IconPlay } from "../icons";
 import type { Issue } from "../lib/checks";
@@ -203,6 +204,11 @@ export default function SubtitlePreview({
     onSeen: (t: number) => void;
     /** 開始看之前先確認的東西 */
     intro?: ReactNode;
+    /** 開始看的時候順便做的（套用卡片上還沒按的名字） */
+    names?: PendingNames;
+    /** 說過沒問題的句子（lib/watch.ts 的 stopKey），存在存檔裡，下次不再停 */
+    ok: ReadonlySet<string>;
+    onOk: (key: string) => void;
     next: WatchNext;
   };
 }) {
@@ -263,12 +269,16 @@ export default function SubtitlePreview({
   const [stopAt, setStopAt] = useState<number | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const watchEdit = useRef<number | null>(null);
-  const [begun, setBegun] = useState(false);
-  const [ended, setEnded] = useState(() => !!watch && !!cues.length && watch.seen >= cues[cues.length - 1].end - 0.5);
-  const [okd, setOkd] = useState<ReadonlySet<string>>(() => new Set());
+  // 上次已經看完的：一打開就是「看完了」那一頁，有下一步、也能回去看
+  const sawAll = !!watch && !!cues.length && watch.seen >= cues[cues.length - 1].end - 0.5;
+  const [begun, setBegun] = useState(sawAll);
+  const [ended, setEnded] = useState(sawAll);
   const seenRef = useRef(watch?.seen ?? 0);
   const toldSeen = useRef(watch?.seen ?? 0);
   const stoppedAt = useRef(0);
+  const stopStart = useRef(0);
+  /** 看完之後補看沒確認的：按完一句就到下一句，不從那裡播到底 */
+  const reviewing = useRef(false);
   const lastT = useRef(0);
   const watchTick = useRef<(el: HTMLMediaElement) => void>(() => {});
   const watchEnd = useRef<() => void>(() => {});
@@ -995,7 +1005,7 @@ export default function SubtitlePreview({
 
   // ---------- 看一遍 ----------
 
-  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, okd) : new Map<number, string>()), [watching, cues, watch?.issues, okd]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, watch.ok) : new Map<number, string>()), [watching, cues, watch?.issues, watch?.ok]); // eslint-disable-line react-hooks/exhaustive-deps
   const lastEnd = cues[cues.length - 1]?.end ?? 0;
   /** 影片和聲音都播不了：沒辦法自動停，改成一句一句直接問 */
   const dead = !!mediaError && !fallback;
@@ -1004,11 +1014,22 @@ export default function SubtitlePreview({
     watch?.onSeen(seenRef.current);
   };
   function stopOn(i: number) {
+    const c = cuesRef.current[i];
+    if (!c) return;
     media.current?.pause();
+    leaveOutside();
     stoppedAt.current = Date.now();
+    stopStart.current = c.start;
+    setEnded(false);
     setStopAt(i);
     setSelected(i);
-    saySeen(cuesRef.current[i].end);
+    // 還沒按沒問題：現在離開的話，下次從這句的開頭接著看
+    saySeen(c.start);
+  }
+  /** 從左邊選單點進來的，焦點還在那個連結上：放掉，空白鍵和 Enter 才會給看一遍用 */
+  function leaveOutside() {
+    const el = document.activeElement as HTMLElement | null;
+    if (el && !media.current?.closest(".preview-wrap")?.contains(el)) el.blur?.();
   }
   watchTick.current = (el) => {
     if (!watch) return;
@@ -1018,12 +1039,12 @@ export default function SubtitlePreview({
     // 拉時間軸、暫停、再聽一次的時候都不自動停
     if (el.seeking || el.paused || stopWatch.current) return;
     const hit = stopCrossed(cuesRef.current, stops, prev, now);
-    if (prev <= seenRef.current + 0.5) seenRef.current = Math.max(seenRef.current, now);
+    if (prev <= seenRef.current + 0.5) seenRef.current = Math.max(seenRef.current, hit >= 0 ? cuesRef.current[hit].start : now);
     if (hit >= 0) return stopOn(hit);
     if (lastEnd && now >= lastEnd + 0.3) {
       el.pause();
       watchFinish();
-    } else if (now - toldSeen.current > 5 || now < toldSeen.current) {
+    } else if (now - toldSeen.current > 15 || now < toldSeen.current) {
       toldSeen.current = now;
       saySeen();
     }
@@ -1040,12 +1061,14 @@ export default function SubtitlePreview({
     if (hit >= 0) stopOn(hit);
     else watchFinish();
   };
-  const okCue = (c: ProofCue) => setOkd((s) => new Set(s).add(stopKey(c)));
+  const okCue = (c: ProofCue) => watch?.onOk(stopKey(c));
   function watchPlay(from?: number) {
     const el = media.current;
     setBegun(true);
     setStopAt(null);
     setEnded(false);
+    reviewing.current = false;
+    leaveOutside();
     if (!el) return;
     stopWatch.current?.();
     // 後面沒有字幕了：不要再播，播到底的影片再按播放會從頭開始
@@ -1068,23 +1091,26 @@ export default function SubtitlePreview({
       commit(next);
     }
     okCue(c);
-    if (dead) watchNextStop(i);
+    if (dead || reviewing.current) watchNextStop(i);
     else watchPlay(c.end);
   }
-  function watchNextStop(after: number) {
-    const to = [...stops.keys()].find((k) => k > after);
+  /** 直接到下一句要看的（補看、或檔案播不了）；後面沒有就回頭找，都沒有就是看完了。shift：剛切成兩句，後面的編號多一 */
+  function watchNextStop(after: number, shift = 0) {
+    const rest = [...stops.keys()].filter((k) => k !== after);
+    const at = rest.find((k) => k > after) ?? rest[0];
+    const to = at === undefined ? undefined : at > after ? at + shift : at;
+    const c = to === undefined ? undefined : cuesRef.current[to];
     setBegun(true);
-    if (to === undefined) watchFinish();
-    else {
-      seekTo(cuesRef.current[to].end - 0.01);
-      stopOn(to);
-    }
+    if (to === undefined || !c) return watchFinish();
+    stopOn(to);
+    if (dead) seekTo(c.end - 0.01);
+    else playRange(Math.max(0, c.start - 1), c.end);
   }
   /** 空白鍵和大按鈕：開始、暫停、繼續，停住時是「沒問題」 */
   function watchGo() {
     const el = media.current;
     if (watchEdit.current !== null) return;
-    if (stopAt !== null) {
+    if (stopAt !== null && cues[stopAt]) {
       // 剛好要按暫停時自動停了：這一下不算「沒問題」
       if (Date.now() - stoppedAt.current < 400) return;
       return watchOk(stopAt);
@@ -1097,6 +1123,8 @@ export default function SubtitlePreview({
       return;
     }
     if (ended) return;
+    // 名字卡上打好、還沒按的，開始看的時候一起改
+    if (!begun) watch?.names?.apply();
     watchPlay();
   }
   function watchStartEdit(i: number) {
@@ -1121,6 +1149,8 @@ export default function SubtitlePreview({
     const c = cuesRef.current[i];
     if (!c) return;
     const t = text.trim();
+    // 清空要按 Enter 或「改好了」才算刪掉；只是點到別的地方就留著原本的字
+    if (!t && !go) return;
     if (!t && cuesRef.current.length > 1) {
       remove(i);
       setStopAt(null);
@@ -1130,7 +1160,7 @@ export default function SubtitlePreview({
     if (t && t !== c.text) watchReplace(i, t);
     else if (go) return watchOk(i);
     if (!go) return;
-    if (dead) watchNextStop(i);
+    if (dead || reviewing.current) watchNextStop(i);
     else watchPlay(c.start);
   }
   function watchReplace(i: number, text: string) {
@@ -1139,6 +1169,7 @@ export default function SubtitlePreview({
     const next = cuesRef.current.slice();
     next[i] = now;
     commit(next);
+    cuesRef.current = next;
     okCue(now);
     noteCorrection(i, c.text, text);
   }
@@ -1153,7 +1184,8 @@ export default function SubtitlePreview({
     const next = cuesRef.current.slice();
     next.splice(i, 1, { ...confirmCue({ ...c, ...r[0] }), end: r[0].end }, { ...keep, start: r[1].start, end: r[1].end, text: r[1].text });
     commit(next);
-    if (dead) watchNextStop(i + 1);
+    cuesRef.current = next;
+    if (dead || reviewing.current) watchNextStop(i, 1);
     else watchPlay(c.start);
   }
   function watchLang(i: number, lang: NonNullable<ProofCue["lang"]>) {
@@ -1201,12 +1233,30 @@ export default function SubtitlePreview({
   const sayRef = useRef(saySeen);
   sayRef.current = saySeen;
   useEffect(() => () => sayRef.current(), []);
-  // 看一遍和清單的速度分開記
+  // 停住的時候復原了切句、刪句：句子的編號變了，照開始時間重新找到那句
   useEffect(() => {
+    if (stopAt === null) return;
+    const i = cues.findIndex((c) => Math.abs(c.start - stopStart.current) < 0.0015);
+    if (i !== stopAt) setStopAt(i < 0 ? null : i);
+  }, [cues]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 看一遍和清單的速度分開記；切過去再切回來，從該看的地方接著看
+  const wasWatching = useRef(watching);
+  useEffect(() => {
+    if (watching === wasWatching.current) return;
+    wasWatching.current = watching;
     setSpeedState(watching ? loadWatchSpeed() : loadSpeed());
     if (!watching) {
+      if (stopAt !== null && cues[stopAt]) seekTo(cues[stopAt].start);
       setStopAt(null);
       watchEndEdit();
+    } else if (!begun && watch && watch.seen > seenRef.current) {
+      seenRef.current = watch.seen;
+      toldSeen.current = watch.seen;
+      if (sawAll) {
+        setBegun(true);
+        setEnded(true);
+      }
+      seekTo(watch.seen);
     }
   }, [watching]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1594,20 +1644,28 @@ export default function SubtitlePreview({
           duration={duration}
           speed={speed}
           intro={watch.intro}
+          pendingNames={watch.names?.n}
           next={watch.next}
           onSpeed={() => setSpeed(nextSpeed(speed))}
           onMain={watchGo}
           onEdit={watchStartEdit}
           onSave={watchSave}
           onUse={(t) => {
-            watchReplace(watchAt, t);
-            watchPlay(cues[watchAt].start);
+            // 改字框開著的話先關掉，不然裡面的舊字之後又會蓋回來
+            const i = watchAt;
+            watchEndEdit();
+            watchReplace(i, t);
+            if (dead || reviewing.current) watchNextStop(i);
+            else watchPlay(cues[i].start);
           }}
           onSplit={watchSplit}
           onCancel={watchEndEdit}
           onAgain={watchAgain}
           onBack={watchBack}
-          onLeft={() => watchNextStop(-1)}
+          onLeft={() => {
+            reviewing.current = true;
+            watchNextStop(-1);
+          }}
           onLang={watchLang}
         />
       ) : (

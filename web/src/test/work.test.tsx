@@ -3,7 +3,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { ErrorBoundary, isStaleChunkError } from "../ErrorScreen";
-import { clearWork, loadWork, markDownloaded, sameFile, saveWork, savedSrt } from "../lib/work";
+import { clearHistory, listHistory } from "../lib/history";
+import { kvSet } from "../lib/store";
+import { WORK_KEY, clearWork, loadWork, markDownloaded, sameFile, saveWork, savedSrt, workSaved } from "../lib/work";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,6 +41,18 @@ describe("自動存檔", () => {
     expect(saveWork(big)).toBe(true);
     expect(loadWork()!.result).toBeNull();
     expect(loadWork()!.cues).toHaveLength(1200);
+  });
+  it("別的分頁剛做好另一支、還沒下載：先放進「紀錄」再存自己的，不會悄悄蓋掉", async () => {
+    await clearHistory();
+    saveWork(work);
+    await workSaved();
+    await kvSet(WORK_KEY, { ...work, v: 1, id: "other-tab", fileName: "ep2.mp4", savedAt: Date.now() + 1000 });
+    saveWork({ ...work, step: 2 });
+    await workSaved();
+    expect((await listHistory()).map((h) => h.sourceName)).toEqual(["ep2.mp4"]);
+    saveWork({ ...work, step: 3 });
+    await workSaved();
+    expect(await listHistory()).toHaveLength(1);
   });
   it("比對是不是同一支影片", () => {
     const f = new File(["x"], "ep1.mp4", { lastModified: 1 });

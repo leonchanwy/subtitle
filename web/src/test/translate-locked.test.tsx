@@ -189,6 +189,8 @@ describe("translateLines", () => {
       expect(items.every((i) => i.lang === "zh" && i.need.join() === "ms")).toBe(true);
       expect(items[1].heard).toBe(lines[1].source);
       expect(items[0].heard).toBeUndefined();
+      // 只有本來就整句講馬來文的才要忠實照寫；英文句照意思翻
+      expect(items.map((i) => !!(i as { verbatim?: boolean }).verbatim)).toEqual([false, true, false, false]);
       expect(r.lines[3].zh!.text).toBe("我想去菜市場買菜");
       expect(r.asked).toEqual({ zh: 0, ms: 4 });
       // 講馬來文的那句也有 AI 寫的馬來文行，不是照抄沒校對過的原話

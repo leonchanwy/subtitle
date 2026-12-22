@@ -25,6 +25,7 @@ export default function WatchPanel({
   duration,
   speed,
   intro,
+  pendingNames = 0,
   next,
   onSpeed,
   onMain,
@@ -54,6 +55,8 @@ export default function WatchPanel({
   speed: number;
   /** 開始看之前先確認的東西（這集的名字） */
   intro?: ReactNode;
+  /** 卡片上還有幾個沒套用的名字：大按鈕連這些一起做 */
+  pendingNames?: number;
   next: WatchNext;
   onSpeed: () => void;
   onMain: () => void;
@@ -82,6 +85,11 @@ export default function WatchPanel({
     }
   }, [editing]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** 改別句之前，先把正在改的存起來 */
+  const startEdit = (i: number) => {
+    if (editing !== null && editing !== i) onSave(editing, draft, false);
+    onEdit(i);
+  };
   const minutes = Math.max(1, Math.round((duration - time) / speed / 60));
   const top = (
     <div className="watch-top">
@@ -98,7 +106,17 @@ export default function WatchPanel({
   );
 
   const skip = (
-    <button type="button" className="watch-skip" {...stay} onClick={next.onClick} disabled={next.disabled}>
+    <button
+      type="button"
+      className="watch-skip"
+      {...stay}
+      onClick={() => {
+        // 改到一半就按下一步：打好的字先存起來
+        if (editing !== null) onSave(editing, draft, false);
+        next.onClick();
+      }}
+      disabled={next.disabled}
+    >
       不看了，直接{next.label}
       <IconArrowRight size={15} />
     </button>
@@ -122,7 +140,7 @@ export default function WatchPanel({
           )}
         </div>
         <button type="button" className="btn primary big watch-main" {...stay} onClick={onMain}>
-          <IconPlay size={22} /> {time > 1 ? `從 ${mmss(time)} 接著看` : intro ? "名字好了，開始看" : "開始看"}
+          <IconPlay size={22} /> {pendingNames ? `改好這 ${pendingNames} 個名字，開始看` : time > 1 ? `從 ${mmss(time)} 接著看` : intro ? "名字好了，開始看" : "開始看"}
         </button>
         {skip}
       </section>
@@ -200,7 +218,10 @@ export default function WatchPanel({
                   value={draft}
                   aria-label={`改第 ${i + 1} 句`}
                   onChange={(e) => setDraft(e.target.value.replace(/\n/g, " "))}
-                  onBlur={() => onSave(i, draft, false)}
+                  onBlur={() => {
+                    // 只是切到別的視窗查名字：回來接著改
+                    if (document.hasFocus()) onSave(i, draft, false);
+                  }}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 中文輸入法選字中
                     if (e.key === "Enter") {
@@ -218,7 +239,7 @@ export default function WatchPanel({
               </div>
             );
           return (
-            <button key={d} type="button" className={`watch-line ${d === 0 ? "now" : Math.abs(d) === 2 ? "far" : ""}`} {...stay} onClick={() => onEdit(i)} aria-label={`改第 ${i + 1} 句：${c.text}`}>
+            <button key={d} type="button" className={`watch-line ${d === 0 ? "now" : Math.abs(d) === 2 ? "far" : ""}`} {...stay} onClick={() => startEdit(i)} aria-label={`改第 ${i + 1} 句：${c.text}`}>
               {c.text}
               <IconPencil size={15} />
             </button>
@@ -249,7 +270,7 @@ export default function WatchPanel({
             </>
           )}
         </button>
-        <button type="button" className="watch-side" {...stay} onClick={() => onEdit(at)} disabled={editing !== null}>
+        <button type="button" className="watch-side" {...stay} onClick={() => startEdit(at)} disabled={editing !== null}>
           <IconPencil size={22} />
           改這句
         </button>

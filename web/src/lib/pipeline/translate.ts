@@ -371,15 +371,15 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
   const live = input.map((l, idx) => ({ l, idx })).filter(({ l }) => canTranslate(l));
   live.sort((a, b) => a.l.start - b.l.start || a.idx - b.idx);
   const plans: LinePlan[] = live.map(({ l }) => (only && !only.has(l.id) ? { fill: [], need: [] } : lineNeeds(l, { target: opts.target, zhRow: opts.zhRow, keep, onlyStale: opts.onlyStale, fromZh: opts.fromZh })));
-  const base = live.map(({ l }): { text: string; start: number; end: number; lang: Lang; heard?: string } => {
+  const base = live.map(({ l }): { text: string; start: number; end: number; lang: Lang; heard?: string; verbatim?: boolean } => {
     if (!opts.fromZh) return { text: l.source, start: l.start, end: l.end, lang: langOf(l) };
     const text = zhShown(l);
-    return { text, start: l.start, end: l.end, lang: "zh" as const, ...(l.source !== text && /[A-Za-z]/.test(l.source) ? { heard: l.source } : {}) };
+    return { text, start: l.start, end: l.end, lang: "zh" as const, ...(l.source !== text && /[A-Za-z]/.test(l.source) ? { heard: l.source, ...(langOf(l) === "ms" && !CJK.test(l.source) ? { verbatim: true } : {}) } : {}) };
   });
   const groups = markGroups(base);
   const cues: ZhMsCue[] = live.map(({ l }, i) => {
     const sec = Math.round((l.end - l.start) * 10) / 10;
-    return { id: l.id, text: base[i].text, sec, max: budgetOf(l.end - l.start), lang: base[i].lang, group: groups[i], ...(base[i].heard ? { heard: base[i].heard } : {}), ...(plans[i].need.length ? { need: plans[i].need } : {}) };
+    return { id: l.id, text: base[i].text, sec, max: budgetOf(l.end - l.start), lang: base[i].lang, group: groups[i], ...(base[i].heard ? { heard: base[i].heard } : {}), ...(base[i].verbatim ? { verbatim: true } : {}), ...(plans[i].need.length ? { need: plans[i].need } : {}) };
   });
   const setup: ZhMsSetup = { ...opts.setup, budgets: Object.fromEntries(cues.map((c) => [c.id, c.max])), langs: cues.map((c) => c.lang) };
   const gap = (i: number) => (i > 0 ? live[i].l.start - live[i - 1].l.end : Infinity);

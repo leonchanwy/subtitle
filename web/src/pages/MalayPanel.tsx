@@ -89,6 +89,8 @@ export default function MalayPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
+  /** 寫的時候人可能去了別頁：通知點回這一步 */
+  const backTo = useRef(window.location.hash);
   const toTrad = useToTraditional();
 
   const setup = useMemo(() => translationSetup(glossary, { preset: presetId, extraPeople: people }), [glossary, presetId, people]);
@@ -133,7 +135,7 @@ export default function MalayPanel({
       const failed = r.failures.reduce((n, f) => n + f.ids.length, 0);
       if (r.fatalError) setError(`${r.fatalError} 已經寫好的部分有留著。`);
       else if (failed) setError(`有 ${failed} 句沒有寫成功，再按一次只會重送這些句子。`);
-      else notify("馬來文寫好了", "點一下回去下載雙語字幕");
+      else notify("馬來文寫好了", "點一下回去下載雙語字幕", window.location.hash.startsWith("#/transcribe") ? undefined : backTo.current);
       setNotice(`AI 寫了 ${r.asked.ms} 句馬來文${r.costUsd != null ? `，${aboutUsd(r.costUsd).trim()}` : ""}。`);
     } catch (e) {
       setError(friendlyError(e));
@@ -145,7 +147,9 @@ export default function MalayPanel({
   }
   // 從「看一遍」按下一步過來：不用再按一次
   useEffect(() => {
-    if (!done && takeAuto?.()) void run(missing === 0);
+    // 記號一進來就用掉：已經寫好的話，之後只是點步驟過來也不會自己再跑
+    const auto = takeAuto?.();
+    if (auto && !done) void run(missing === 0);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 寫好之後只問 AI 標出來的，加上標點、對照表。中文行也是 AI 寫的時候（一般長片的馬來文句、英文句），中文行也問
@@ -265,9 +269,10 @@ function Ask({ item, left, onOk, onAll }: { item: AskItem; left: number; onOk: (
         </span>
       </p>
       <p className="malay-zh">{over}</p>
-      <input
+      <textarea
+        rows={1}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => setText(e.target.value.replace(/\n/g, " "))}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.key !== "Enter") return;
           e.preventDefault();

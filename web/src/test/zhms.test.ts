@@ -14,6 +14,7 @@ import {
   enforceGlossary,
   finishLines,
   finishZhMeaning,
+  faithful,
   fixItems,
   markGroups,
   parseZhMs,
@@ -299,5 +300,24 @@ describe("程式改得準的不用問人", () => {
     const flags = (ms: string) => applyFixes([c], finishLines([c], [raw(ms)], setup(), noGap), new Map(), setup(), noGap)[0].flags.map((f) => f.kind);
     expect(flags("Saya nak tanya kamu semua")).toEqual([]);
     expect(flags("Saya nak tanya kamu semua sekarang")).toEqual(["long"]);
+  });
+});
+
+it("本來就講馬來文的句子忠實照寫：太長也不送去縮短、不標太長", () => {
+  const said = "Saya memang suka makan nasi lemak dekat kedai mamak setiap hari dengan kawan";
+  const c = cue("1", "我真的很喜歡每天跟朋友在嘛嘛檔吃椰漿飯", { max: 30, heard: said, verbatim: true });
+  const l = finishLines([c], [raw(said)], setup(), noGap);
+  expect(fixItems([c], l)).toEqual([]);
+  expect(applyFixes([c], l, new Map(), setup(), noGap)[0]).toMatchObject({ ms: said, flags: [] });
+});
+
+describe("本來就講馬來文：模型換了說法就用原話", () => {
+  it("只改聽錯的字就照模型的；換說法、換人稱就用原話，人名照中文行改對", () => {
+    expect(faithful("sebab kena beratur lama nasik lemak dia", "Sebab kena beratur lama nasi lemak dia", "因為他的椰漿飯要排很久")).toBe("Sebab kena beratur lama nasi lemak dia");
+    expect(faithful("korang semua dah makan ke belum", "Kamu semua dah makan belum?", "你們全部吃飽了沒？")).toBe("korang semua dah makan ke belum");
+    expect(faithful("hafis tu selalu lambat", "Dia sentiasa datang lewat", "Hafiz 每次都遲到")).toBe("Hafiz tu selalu lambat");
+  });
+  it("短的常見字不會被當成人名改掉", () => {
+    expect(faithful("aku nak ikan je", "Saya mahu ikan sahaja", "我要 Ian 的魚")).toBe("aku nak ikan je");
   });
 });
