@@ -113,7 +113,7 @@ export default function Clips() {
   const over = source && seconds ? endOf(source.lines) - seconds : 0;
   return (
     <div>
-      <PageHeader icon={<IconScissors size={24} />} title="挑短片" desc="放做好的字幕和影片，Claude 挑出適合剪短片的段落。不用重新轉錄，也不用 key。" />
+      <PageHeader icon={<IconScissors size={24} />} title="挑短片" desc="放做好的字幕和影片，Claude 挑出適合剪短片的段落，也能挑片頭預告。不用重新轉錄，也不用 key。" />
       <Section step={1} title="放檔案">
         <div className="drop-row">
           <FileDrop compact accept=".srt,.prproj" label={subName ?? "字幕"} hint="定稿 SRT，或剪好的 Premiere 專案檔" file={null} onFile={(f) => void take(f)} />

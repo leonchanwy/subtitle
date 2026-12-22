@@ -13,10 +13,14 @@ import { useRecording } from "./lib/live/recorder";
 // 網站更新後舊版的程式檔會不見，載入失敗就重新整理一次拿新版。
 function page<T>(load: () => Promise<T>) {
   return lazy(() =>
-    load().catch((e) => {
-      if (isStaleChunkError(e) && reloadForUpdate()) return new Promise<T>(() => {});
-      throw e;
-    }) as Promise<{ default: React.ComponentType }>,
+    load().then(
+      // 下面的 vite:preloadError 已經在重新整理了，這裡會拿到空的：等著就好，不要先閃一下錯誤畫面
+      (m) => m ?? new Promise<T>(() => {}),
+      (e) => {
+        if (isStaleChunkError(e) && reloadForUpdate()) return new Promise<T>(() => {});
+        throw e;
+      },
+    ) as Promise<{ default: React.ComponentType }>,
   );
 }
 const Translate = page(() => import("./pages/Translate"));

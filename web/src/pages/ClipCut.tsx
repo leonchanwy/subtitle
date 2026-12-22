@@ -9,10 +9,10 @@ const OUT = -2;
 /** 中間一次跳過很多句時，只列頭尾幾句 */
 const EDGE = 3;
 
-export default function ClipCut({ file, cues, h, onChange, children }: { file: File | null; cues: Cue[]; h: Highlight; onChange: (h: Highlight) => void; children?: ReactNode }) {
+export default function ClipCut({ file, cues, h, onChange, plain, children }: { file: File | null; cues: Cue[]; h: Highlight; onChange: (h: Highlight) => void; /** 只播，不列每一句（片頭預告） */ plain?: boolean; children?: ReactNode }) {
   const video = useRef<HTMLVideoElement>(null);
   const cuts = useMemo(() => partsOf(h), [h]);
-  const rows = useMemo(() => cutRows(cues, h), [cues, h]);
+  const rows = useMemo(() => (plain ? [] : cutRows(cues, h)), [cues, h, plain]);
   /** 正在播第幾段。DONE＝播完了，再按播放就從頭；OUT＝人拉到沒留的地方，讓他看，進到留著的那段再接 */
   const at = useRef(0);
   const [part, setPart] = useState(0);
@@ -166,7 +166,7 @@ export default function ClipCut({ file, cues, h, onChange, children }: { file: F
         )}
         {children}
       </div>
-      <div className="clip-lines" ref={list} role="group" aria-label="留哪幾句" onWheel={touch} onTouchMove={touch} onPointerDown={touch} onKeyDown={touch}>
+      {!plain && <div className="clip-lines" ref={list} role="group" aria-label="留哪幾句" onWheel={touch} onTouchMove={touch} onPointerDown={touch} onKeyDown={touch}>
         {shown.map((k, n) => {
           if (typeof k !== "number")
             return (
@@ -187,7 +187,7 @@ export default function ClipCut({ file, cues, h, onChange, children }: { file: F
             </label>
           );
         })}
-      </div>
+      </div>}
     </div>
   );
 }

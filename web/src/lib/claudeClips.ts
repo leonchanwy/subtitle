@@ -3,6 +3,7 @@
 // 用到的工具和參數名稱以 sweetice-premiere 的 mcp-bridge/server.mjs 為準。
 // 2026-12-22 用真的連接器、真的面板程式、假的 Premiere 試過：不知情的 Claude 只拿這段指令，剪出來的段落和字幕一模一樣。真的 Premiere 還沒試。
 import { type Highlight, cutsOf, lengthOf } from "./pipeline/highlights";
+import { type TeaserClip, teaserSeconds } from "./pipeline/teaser";
 
 const nice = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, " ").trim().slice(0, 60);
 
@@ -17,22 +18,50 @@ function middles(h: Highlight): number[] {
   return all.length <= 4 ? all : [0, 1, 2, 3].map((i) => all[Math.round((i * (all.length - 1)) / 3)]);
 }
 
-export function clipsPrompt(clips: { h: Highlight; srt: string }[], video: { name: string; seconds: number | null; sequence?: string }, now = new Date()): string {
-  // 外掛用名字找時間軸：同一支改過再剪一次，名字要不一樣，不然會拿到舊的那條
+type Video = { name: string; seconds: number | null; sequence?: string };
+/** 外掛用名字找時間軸：同一支改過再剪一次，名字要不一樣，不然會拿到舊的那條 */
+function stampOf(now: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+  return `${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+}
+const longText = (video: Video) => (video.seconds ? `，全長 ${video.seconds.toFixed(1)} 秒` : "");
+const findSequence = (video: Video) =>
+  video.sequence
+    ? `2. 長片序列就是「${video.sequence}」，ranges 是照它的字幕挑的。list_sequences 看有沒有這條；沒有、或不只一條同名，先問我，不要猜。`
+    : `2. 找輸出這支影片的長片序列：list_sequences 先挑名字像長片的（例如有 full）${video.seconds ? "，再用 get_sequence_tracks（trackType video、trackIndex 0、startSeconds 0、endSeconds 1）看 durationSeconds，和上面的全長差 1 秒以內才是" : ""}。不只一條對得上就先問我。都對不上也先問我，說每條差幾秒：輸出之後在前面或中間剪過的話，ranges 會整個偏掉，要用輸出當時的那一版；我確認只差在結尾才照剪。`;
+
+/** 片頭預告：用外掛的 build_teaser 把勾好的幾段接成一條新序列（花字、音效、字幕一起帶） */
+export function teaserPromptFor(clips: TeaserClip[], video: Video, now = new Date()): string {
+  const cents = (n: number) => Math.round(n * 100) / 100;
+  const segments = clips.filter((c) => c.on).map((c) => ({ start: cents(c.start), end: cents(c.end), label: nice(c.text).slice(0, 24) }));
+  return [
+    "先用 Sweetice Premiere 連接器的 sweetice_skills 讀「sweetice-premiere」，照著做。",
+    "",
+    `幫我把長片的 ${segments.length} 段接成片頭預告（約 ${Math.round(teaserSeconds(clips))} 秒）。留哪幾段、什麼順序，我在網頁上看過決定了：照下面的 segments 做，不要自己加減、不要換順序。`,
+    `長片：${video.name}${longText(video)}。segments 是這條長片時間軸上的秒數。`,
+    "",
+    "1. premiere_status 確認連線。這件事不用綁定 Notion。",
+    findSequence(video).replaceAll("ranges", "segments"),
+    `3. build_teaser：sequence 填長片序列，segments 照抄，name 填「片頭預告 ${stampOf(now)}」，不要加 includeMain。原本的序列不會動。`,
+    "4. view_frame 看新序列的開頭、中間、最後各一格。圖片出不來不用一直試，告訴我就好。",
+    "5. 告訴我新序列的名稱、長度、工具回的警告。提醒我：接點的背景音樂會不會跳、要不要加轉場、音效，還有預告要自己放到正片最前面，記得存檔。",
+    "不要刪東西，不要動長片序列，不要輸出、不要送審。哪一步失敗就停下來，告訴我做到哪裡、錯誤寫什麼。",
+    "",
+    `segments：${JSON.stringify(segments)}`,
+  ].join("\n");
+}
+
+export function clipsPrompt(clips: { h: Highlight; srt: string }[], video: Video, now = new Date()): string {
+  const stamp = stampOf(now);
   const names = clips.map(({ h }, i) => `短片 ${i + 1} ${nice(h.title)} ${stamp}`);
-  const long = video.seconds ? `，全長 ${video.seconds.toFixed(1)} 秒` : "";
   return [
     "先用 Sweetice Premiere 連接器的 sweetice_skills 讀「sweetice-premiere」，照著做。",
     "",
     `幫我從長片剪出 ${clips.length} 支直式短片。每一支留哪幾段、什麼順序，我在網頁上看過決定了：照下面的 ranges 剪，不要自己加減。`,
-    `長片：${video.name}${long}。ranges 是這條長片時間軸上的秒數。`,
+    `長片：${video.name}${longText(video)}。ranges 是這條長片時間軸上的秒數。`,
     "",
     "1. premiere_status 確認連線。這件事不用綁定 Notion。",
-    video.sequence
-      ? `2. 長片序列就是「${video.sequence}」，ranges 是照它的字幕挑的。list_sequences 看有沒有這條；沒有、或不只一條同名，先問我，不要猜。`
-      : `2. 找輸出這支影片的長片序列：list_sequences 先挑名字像長片的（例如有 full）${video.seconds ? "，再用 get_sequence_tracks（trackType video、trackIndex 0、startSeconds 0、endSeconds 1）看 durationSeconds，和上面的全長差 1 秒以內才是" : ""}。不只一條對得上就先問我。都對不上也先問我，說每條差幾秒：輸出之後在前面或中間剪過的話，ranges 會整個偏掉，要用輸出當時的那一版；我確認只差在結尾才照剪。`,
+    findSequence(video),
     "3. 每一支照這個順序做：",
     "   a. assemble_from_ranges：sequence 填長片序列，name、ranges 照抄，bin 填「AI 短片」，markers 填 false。所有鏡位都會一起帶過去。",
     "   b. auto_reframe：sequence 填剛組好的那條，aspect 填 9:16，newName 填原本的名字加「 直式」。",

@@ -165,6 +165,48 @@ describe("獨立的挑短片頁", () => {
     await wait(() => text().includes("放一次，會列出以前類似的"), "拿掉了");
   });
 
+  it("片頭預告：貼回答、照正片順序列出來、先勾 30 秒；改順序、拿掉一段，交給 Claude 的就是那樣", async () => {
+    clearKeys();
+    let board = "";
+    const clipboard = { writeText: async (t: string) => void (board = t), readText: async () => board };
+    vi.stubGlobal("navigator", Object.create(navigator, { userAgent: { value: "Macintosh" }, clipboard: { value: clipboard } }));
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await put(new File([srt(110)], "預告的一集.srt"));
+    await click("CCY 節目");
+    const teaser = () => box.querySelector<HTMLElement>(".highlights.teaser")!;
+    const tap = (label: string) => act(async () => [...teaser().querySelectorAll("button")].find((b) => b.textContent!.includes(label) || b.getAttribute("aria-label") === label)!.click());
+    await wait(() => teaser(), "片頭預告");
+    await tap("請 Claude 挑預告");
+    await wait(() => board.includes("片頭預告"), "複製指令");
+    expect(board).toContain("109|第109句");
+    const code = board.match(/"for":"(\w+)"/)![1];
+    // 貼成挑短片的回答：說清楚
+    board = JSON.stringify({ for: code, clips: [] });
+    await tap("貼上 Claude 的回答");
+    await wait(() => teaser().textContent!.includes("這是「挑短片」的回答"), "說貼錯了");
+    const seg = (from: number, to: number) => ({ from, to, why: `第${from}` });
+    board = "```json\n" + JSON.stringify({ for: code, teaser: [seg(60, 63), seg(10, 12), seg(30, 32), seg(61, 62), seg(80, 83), seg(90, 93)] }) + "\n```";
+    await tap("貼上 Claude 的回答");
+    const rows = () => [...teaser().querySelectorAll("ol > li")].map((li) => [li.querySelector("strong")!.textContent!.split(" / ")[0], li.querySelector("input")!.checked]);
+    await wait(() => teaser().querySelector("ol > li strong"), "列出來");
+    // 和前面重疊的（61–62）不要；照正片順序排
+    expect(rows().map((r) => r[0])).toEqual(["第10句", "第30句", "第60句", "第80句", "第90句"]);
+    expect(rows().filter((r) => r[1]).length).toBeGreaterThan(1);
+    expect(rows().find((r) => r[0] === "第60句")![1]).toBe(true);
+    // 只留兩段，把後面的搬到最前面
+    for (const li of teaser().querySelectorAll("ol > li")) if (li.querySelector("input")!.checked !== /第10句|第60句/.test(li.textContent!)) await act(async () => li.querySelector("input")!.click());
+    await act(async () => teaser().querySelectorAll<HTMLButtonElement>('[aria-label="往前移"]')[2].click());
+    await act(async () => teaser().querySelectorAll<HTMLButtonElement>('[aria-label="往前移"]')[1].click());
+    await tap("交給 Claude 接好");
+    await wait(() => board.includes("build_teaser"), "交給 Claude");
+    const sent = JSON.parse(board.match(/segments：(\[.*\])/)![1]) as { start: number; end: number; label: string }[];
+    expect(sent.map((x) => x.label.slice(0, 5))).toEqual(["第60句 ".trim().slice(0, 5), "第10句 ".trim().slice(0, 5)].map((x) => expect.stringContaining(x)));
+    expect(sent[0].start).toBeGreaterThan(sent[1].end);
+    // 存好了：同一份再放一次還在
+    await put(new File([srt(110)], "同一集預告.srt"));
+    await wait(() => text().includes("同一集預告・"), "再放一次");
+    expect(rows().filter((r) => r[1]).map((r) => r[0])).toEqual(["第60句", "第10句"]);
+  });
   it("沒有 key 也能挑：複製指令、打開 Claude，把回答貼回來就列出來；貼錯了說清楚", async () => {
     clearKeys();
     let board = "";
@@ -195,7 +237,7 @@ describe("獨立的挑短片頁", () => {
     await click("貼上 Claude 的回答");
     await wait(() => titles().length === 2, "列出來");
     expect(scores()).toEqual(["看好 72", "看好 41"]);
-    expect(box.querySelector(".ask-claude")).toBeNull();
+    expect(box.querySelector(".highlights:not(.teaser) > .ask-claude")).toBeNull();
     expect(asked).toHaveLength(0);
     // 瀏覽器不給讀剪貼簿：自己貼。改過的要先問才換掉
     await act(async () => box.querySelector<HTMLInputElement>('[aria-label="要剪「第一支」"]')!.click());

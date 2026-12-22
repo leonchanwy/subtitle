@@ -4,7 +4,7 @@
 // 只給建議，不會動到字幕。挑選的邏輯在 lib/pipeline/highlights.ts。
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Advanced, Alert, CopyButton, openApp } from "../components";
-import { IconCheck, IconDownload, IconPlay, IconScissors, IconSparkle } from "../icons";
+import { IconDownload, IconPlay, IconScissors, IconSparkle } from "../icons";
 import { claudeLink, clipsPrompt } from "../lib/claudeClips";
 import { aboutUsd } from "../lib/cost";
 import { friendlyError } from "../lib/llm";
@@ -14,7 +14,9 @@ import { type Highlight, claudeAsk, cutsOf, findHighlights, highlighterFor, high
 import { defaultAsk } from "../lib/pipeline/translate";
 import { formatClock } from "../lib/ranges";
 import { type ZipEntry, makeZip } from "../lib/zip";
+import AskClaude from "./AskClaude";
 import ClipCut from "./ClipCut";
+import TeaserPanel from "./TeaserPanel";
 
 type Cue = { start: number; end: number; text: string };
 
@@ -23,8 +25,6 @@ type Job = { run: number; stage: "find" | "guess" | null; error: string | null; 
 const IDLE: Job = { run: 0, stage: null, error: null, found: null };
 let runs = 0;
 const jobs = new Map<string, Job>();
-/** 請訂閱的 Claude 挑的時候，那一份字幕長怎樣：等回答的時候人可能又改了字、換了頁 */
-const asked = new Map<string, Cue[]>();
 /** 畫面上現在的清單：猜的時候人可能又改了，要合進最新的 */
 const latest = new Map<string, Highlight[]>();
 export const fileKey = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
@@ -110,11 +110,6 @@ export default function HighlightsPanel({
 
   /** 已經挑過，要請 Claude 再挑一次 */
   const [again, setAgain] = useState(false);
-  /** 貼上的回答有問題；null 是還沒貼 */
-  const [answerError, setAnswerError] = useState<string | null>(null);
-  /** 瀏覽器不讓網頁讀剪貼簿：給一格讓人自己貼 */
-  const [typing, setTyping] = useState(false);
-  const [askedNow, setAskedNow] = useState(asked.has(id));
 
   if (found) latest.set(id, found);
   const busy = job.stage !== null;
@@ -124,40 +119,16 @@ export default function HighlightsPanel({
 
   const mayReplace = () => !found?.some((h) => h.ai || h.picked) || window.confirm("重新挑會換掉現在這幾支，勾過、改過的都會不見。要重新挑嗎？");
 
-  /** 先複製再打開：指令很長，多半要人自己貼 */
-  async function askSubscription() {
-    const prompt = claudeAsk(cues, ccy);
-    setAnswerError(null);
-    const copied = await Promise.resolve(navigator.clipboard?.writeText(prompt)).then(() => !!navigator.clipboard, () => false);
-    if (!copied) return setAnswerError("這個瀏覽器不讓網頁複製，請換 Chrome 或 Edge。");
-    asked.set(id, cues);
-    setAskedNow(true);
-    openApp(claudeLink(prompt, /Windows/.test(navigator.userAgent)).href);
-  }
-
-  function takeAnswer(text: string) {
-    let list: Highlight[];
-    try {
-      list = readClaude(text, cues, asked.get(id));
-    } catch (e) {
-      return setAnswerError((e as Error).message);
-    }
-    if (!mayReplace()) return;
+  function takeAnswer(text: string, before?: Cue[]): boolean {
+    const list = readClaude(text, cues, before);
+    if (!mayReplace()) return false;
     // 用 key 挑到一半的不要了
     setJob(id, { ...IDLE, run: ++runs });
-    asked.delete(id);
-    setAskedNow(false);
-    setAnswerError(null);
-    setTyping(false);
     setAgain(false);
     latest.set(id, list);
     onChange(list);
     save(list);
-  }
-  async function pasteAnswer() {
-    const text = await Promise.resolve(navigator.clipboard?.readText?.()).catch(() => undefined);
-    if (text === undefined) return setTyping(true);
-    takeAnswer(text);
+    return true;
   }
 
   async function run() {
@@ -248,42 +219,13 @@ export default function HighlightsPanel({
       </div>
       {job.error && <Alert kind="error">{job.error}</Alert>}
       {(!found?.length || again) && (
-        <div className="ask-claude">
-          <ol>
-            <li className={askedNow ? "done" : "now"}>
-              <button className={askedNow ? "btn" : "btn primary"} onClick={() => void askSubscription()} disabled={busy}>
-                {askedNow ? <IconCheck size={18} /> : <IconSparkle size={18} />}
-                {askedNow ? "再複製一次，打開 Claude" : "請 Claude 挑短片"}
-              </button>
-              <small>
-                {askedNow ? "指令已經複製好：在 Claude 貼上、送出，等它答完。" : "會複製整段指令、打開 Claude 桌面版，貼上送出就好。用訂閱的 Claude，不用 key。"}
-                {askedNow && (
-                  <>
-                    {" "}
-                    沒有打開？
-                    <a href="https://claude.ai/new" target="_blank" rel="noreferrer">
-                      用網頁版
-                    </a>
-                  </>
-                )}
-              </small>
-            </li>
-            <li className={askedNow ? "now" : undefined}>
-              <button className={askedNow ? "btn primary" : "btn"} onClick={() => void pasteAnswer()} disabled={busy}>
-                <IconDownload size={18} />
-                貼上 Claude 的回答
-              </button>
-              <small>在 Claude 的回答按複製，再回來按這裡。</small>
-              {typing && <textarea autoFocus rows={2} value="" placeholder="在這裡按 Ctrl+V（Mac 按 ⌘V）" aria-label="Claude 的回答" onChange={(e) => takeAnswer(e.target.value)} />}
-            </li>
-          </ol>
-          {answerError && <Alert kind="error">{answerError}</Alert>}
+        <AskClaude id={id} cues={cues} label="請 Claude 挑短片" prompt={() => claudeAsk(cues, ccy)} take={takeAnswer} busy={busy}>
           {finder && (
             <button className="link-btn" onClick={() => void run()} disabled={busy}>
               {busy ? `正在看整集，約 ${finder.wait}…` : `不想貼來貼去：用 key 直接挑（${aboutUsd(finder.estimate(cues))}）`}
             </button>
           )}
-        </div>
+        </AskClaude>
       )}
       {!!found?.length && (
         <>
@@ -388,6 +330,9 @@ export default function HighlightsPanel({
           </Advanced>
         </>
       )}
+      <Advanced title="片頭預告" summary="從整集挑幾段爆點，接成開頭的 30 秒">
+        <TeaserPanel key={id} id={id} file={file} cues={cues} ccy={ccy} video={video} wait={wait} />
+      </Advanced>
     </section>
   );
 }

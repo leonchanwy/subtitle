@@ -1,5 +1,5 @@
 // 全站錯誤攔截：出錯時不會整頁變黑，改顯示說明，並可以下載自動存下來的字幕。
-import { Component, type ReactNode } from "react";
+import { Component, type ReactNode, useEffect } from "react";
 import { downloadText } from "./lib/srt";
 import { isBusy, isListening, isRecording } from "./lib/busy";
 import { loadWork, savedSrt, savedTime, workName } from "./lib/work";
@@ -28,6 +28,22 @@ export function reloadForUpdate(): boolean {
   return true;
 }
 
+const AGAIN_KEY = "atsub.reloadedAgain";
+/** 換版的那一兩分鐘，新的首頁可能配到還沒到的檔案：重新整理一次還不行，就每 8 秒再試，最多 10 次 */
+export function reloadAgain(): boolean {
+  if (isRecording() || isListening() || isBusy() || navigator.onLine === false) return false;
+  try {
+    const { at = 0, n = 0 } = JSON.parse(sessionStorage.getItem(AGAIN_KEY) ?? "{}") as { at?: number; n?: number };
+    const count = Date.now() - at < 60_000 ? n + 1 : 1;
+    if (count > 10) return false;
+    sessionStorage.setItem(AGAIN_KEY, JSON.stringify({ at: Date.now(), n: count }));
+  } catch {
+    return false;
+  }
+  window.location.reload();
+  return true;
+}
+
 type State = { error: unknown };
 
 export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
@@ -48,6 +64,11 @@ export function ErrorScreen({ error, onRetry }: { error: unknown; onRetry: () =>
   const stale = isStaleChunkError(error);
   const offline = navigator.onLine === false;
   const work = loadWork();
+  useEffect(() => {
+    if (!stale) return;
+    const t = setInterval(() => reloadAgain(), 8000);
+    return () => clearInterval(t);
+  }, [stale]);
   if (isRecording())
     return (
       <section className="card error-screen" role="alert">
@@ -67,7 +88,7 @@ export function ErrorScreen({ error, onRetry }: { error: unknown; onRetry: () =>
         {stale && offline
           ? "先不要重新整理，等網路回來再按「重新整理」。你的字幕有自動存在這台電腦。"
           : stale
-            ? "如果幾秒後沒有自動重新整理，請按下面的「重新整理」。你的字幕有自動存在這台電腦。"
+            ? "新版還在送過來，每幾秒會自動再試一次，通常一兩分鐘內就好。你的字幕有自動存在這台電腦。"
             : "畫面沒辦法正常顯示。你的字幕有自動存在這台電腦，可以先下載下來，或回到上一步。"}
       </p>
       <div className="actions">
