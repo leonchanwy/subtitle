@@ -1,4 +1,4 @@
-// 「頻道成績」：以前短片的標題和成績，拿來猜新短片。只存在這個瀏覽器，不進 repo、不上傳到我們的伺服器。
+// 「頻道成績」：以前短片的標題和成績，列出類似的給人參考。只存在這個瀏覽器，不進 repo、不上傳到我們的伺服器。
 import { useEffect, useSyncExternalStore } from "react";
 import { FORECAST_MODEL, type Embed, type PastShorts } from "./pipeline/forecast";
 import { llmCost } from "./cost";
@@ -63,4 +63,4 @@ export const embedWith =
     (await openaiClient(apiKey).embeddings.create({ model: p.model, dimensions: p.dims, input, encoding_format: "float" }, { signal, maxRetries: 2 })).data.map((d) => d.embedding);
 
 /** 猜一次大約多少（美元） */
-export const forecastUsd = (clips: number): number => llmCost(FORECAST_MODEL, 300 + clips * 700, 200 + clips * 25) ?? 0;
+export const forecastUsd = (clips: number): number => llmCost(FORECAST_MODEL, 200 + clips * 30, 100 + clips * 25) ?? 0;
