@@ -13,7 +13,7 @@ import { judgeUsageRow } from "../lib/pipeline/judge";
 import type { ChunkResult } from "../lib/transcribe";
 import { loadTranscriptTraditional } from "../lib/zhConvert";
 import { CCY_COLOR } from "../lib/translator";
-import { linesToSrt, lockNew } from "../lib/pipeline/lock";
+import { MISSING, exportIssues, linesToSrt, lockNew } from "../lib/pipeline/lock";
 import { type TranslateTarget, keepWords, planTranslation, translateLines } from "../lib/pipeline/translate";
 import { translationSetup } from "../lib/pipeline/translateSetup";
 import { malayBudget } from "../lib/checks";
@@ -770,11 +770,14 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     /** --srt：有馬來文行就雙語（CCY 包深藍字），有寫中文行就全中文，不然就是原話 */
     const writeSrt = (r: RunResult) => {
       if (!a.srt || !r.episode.lines.length) return;
+      const lines = lockNew(r.episode.lines);
       const ccy = writingOf(basePreset(a.preset)) === "ccy";
       const both = a.translate === "bilingual";
-      const mode = both ? "bilingual" : ccy || a.translate === "zh" ? "zh" : "source";
-      io.write(a.srt, linesToSrt(lockNew(r.episode.lines), mode, both && ccy ? { color: CCY_COLOR } : {}));
-      say(`字幕存到 ${a.srt}`);
+      const wrote = !!(r.settings.services as { composer?: unknown } | undefined)?.composer;
+      const mode = both ? "bilingual" : a.translate === "zh" || (ccy && wrote) ? "zh" : "source";
+      io.write(a.srt, linesToSrt(lines, mode, both && ccy ? { color: CCY_COLOR } : {}));
+      const missing = mode === "source" ? 0 : exportIssues(lines, mode).missing;
+      say(`字幕存到 ${a.srt}（${{ bilingual: "雙語", zh: "全中文", source: "原話" }[mode]}）。${missing ? `注意：有 ${missing} 句還沒翻，檔案裡寫「${MISSING}」。` : ""}`);
     };
 
     // --reread：句子照結果檔，整集通讀一遍；沒改到的句子留著原本的翻譯

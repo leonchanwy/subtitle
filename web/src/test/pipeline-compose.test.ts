@@ -236,6 +236,8 @@ describe("沒有一家聽到的數字要請人聽", () => {
     expect(odd(["百分之十五"], "15%")).toBeNull();
     for (const t of ["一共30萬人", "一共30万人", "3.5億", "5萬塊", "3千人", "200萬訂閱", "12,000元", "3万円です", "三点五"]) expect(odd([t], t)).toBeNull();
     expect(odd(["兩百萬訂閱"], "200萬訂閱")).toBeNull();
+    expect(odd(["六点三十"], "6:30")).toBeNull();
+    expect(odd(["三點二十分"], "3點20分")).toBeNull();
     expect(odd(["四百", "十百"], "RM400")).toBeNull();
     expect(odd(["我們去夜市"], "我們一起去夜市")).toBeNull();
   });

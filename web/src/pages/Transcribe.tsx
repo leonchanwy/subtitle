@@ -780,7 +780,7 @@ export default function Transcribe() {
       const left = unwrittenLines(out.lines).length;
       const why = out.failures.find((f) => f.ids.length)?.message;
       // 補寫時人可能還在校對別的句子：只換還沒寫成的那幾句，時間照現在的
-      const wrote = new Map((writing === "ccy" ? fixTerms(out.lines, rules.replacements) : finishLines(fixTerms(out.lines, rules.replacements), { punct: runSeg?.punct ?? ran.punct, mixed, collapse: ran.collapseRepeats, variants: pairs })).map((l) => [l.id, l]));
+      const wrote = new Map((writing === "ccy" ? fixTerms(out.lines, rules.replacements, runSeg?.punct ?? ran.punct) : finishLines(fixTerms(out.lines, rules.replacements, runSeg?.punct ?? ran.punct), { punct: runSeg?.punct ?? ran.punct, mixed, collapse: ran.collapseRepeats, variants: pairs })).map((l) => [l.id, l]));
       setEpisode((ep) => {
         if (!ep) return ep;
         const still = new Set(unwrittenLines(ep.lines));

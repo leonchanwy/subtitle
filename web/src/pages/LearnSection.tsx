@@ -9,10 +9,15 @@ import { type PresetId, getPreset, normalizePresetId, variantPairs } from "../li
 import { formatClock } from "../lib/ranges";
 import { parseCues } from "../lib/score";
 
-const readText = async (f: File) => {
+/** 讀 SRT 的文字；不是 UTF-8、UTF-16 的（舊的 Windows 工具存的 Big5、GBK）不硬讀，免得整份亂碼還當成定稿 */
+const readText = async (f: File): Promise<string | null> => {
   const b = new Uint8Array(await f.arrayBuffer());
-  // Premiere 在 Windows 匯出的 SRT 可能是 UTF-16
-  return new TextDecoder(b[0] === 0xff && b[1] === 0xfe ? "utf-16le" : b[0] === 0xfe && b[1] === 0xff ? "utf-16be" : "utf-8").decode(b);
+  const code = b[0] === 0xff && b[1] === 0xfe ? "utf-16le" : b[0] === 0xfe && b[1] === 0xff ? "utf-16be" : "utf-8";
+  try {
+    return new TextDecoder(code, { fatal: true }).decode(b);
+  } catch {
+    return null;
+  }
 };
 
 export function FinalButton({ entry: e }: { entry: HistoryEntry }) {
@@ -31,25 +36,29 @@ export function FinalButton({ entry: e }: { entry: HistoryEntry }) {
             ev.target.value = "";
             if (!f) return;
             const text = await readText(f);
+            if (text === null) return setError("這個檔案的文字編碼讀不出來，請另存成 UTF-8 的 SRT 再放。");
             if (!parseCues(text).length) return setError("這個檔案讀不到字幕，請放 SRT 檔。");
             setError(null);
             await setFinalSrt(e.id, text);
           }}
         />
       </label>
+      {e.finalSrt && (
+        <button className="btn small" onClick={() => void setFinalSrt(e.id, null)}>
+          拿掉定稿
+        </button>
+      )}
       {e.finalSrt && <span className="pill accent">有定稿</span>}
       {error && <span role="alert">{error}</span>}
     </>
   );
 }
 
-/** 這一集拿什麼比：有放定稿就用定稿，沒有就用在網站上校對過的；AI 原稿舊紀錄沒有，用當時下載的 */
+/** 這一集拿什麼比：有放定稿就用定稿，沒有就用在網站上校對過的。沒有 AI 原稿（舊紀錄、依停頓斷句）的不比 */
 export function learnPairOf(e: HistoryEntry): LearnPair | null {
-  const downloaded = e.files[0]?.content;
-  const ai = e.aiSrt ?? (e.finalSrt ? downloaded : undefined);
-  const final = e.finalSrt ?? downloaded;
-  if (e.tool !== "transcribe" || !ai || !final || ai === final) return null;
-  return { name: e.title, ai: parseCues(ai), final: parseCues(final) };
+  const final = e.finalSrt ?? e.editedSrt;
+  if (e.tool !== "transcribe" || !e.aiSrt || !final || e.aiSrt === final) return null;
+  return { name: e.title, ai: parseCues(e.aiSrt), final: parseCues(final) };
 }
 
 export function LearnSection({ entries }: { entries: HistoryEntry[] }) {
@@ -80,8 +89,8 @@ function StyleLearn({ id, pairs }: { id: PresetId; pairs: LearnPair[] }) {
   // 預設只勾有把握的（見 isSafe），其他讓人自己決定
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const report = useMemo(() => {
-    const known = [...glossaryRules(loadGlossary(id)).replacements, ...variantPairs(getPreset(id).variants)];
-    return learnFrom(pairs, { known });
+    const g = glossaryRules(loadGlossary(id));
+    return learnFrom(pairs, { known: [...g.replacements, ...variantPairs(getPreset(id).variants)], terms: g.terms });
   }, [id, pairs, saved]); // eslint-disable-line react-hooks/exhaustive-deps
   const on = (x: Learned) => picked[keyOf(x)] ?? isSafe(x);
   const chosen = report.learned.filter(on);
@@ -91,7 +100,7 @@ function StyleLearn({ id, pairs }: { id: PresetId; pairs: LearnPair[] }) {
     const groups = new Map(glossaryEntries(g).map((e) => [e.zh.toLowerCase(), e.group]));
     const r = mergeEntries(g, chosen.map((x) => ({ group: groups.get(x.to.toLowerCase()) ?? learnedGroup(x), zh: x.to, ms: "", misheard: [x.from] })), "merge");
     saveGlossary(id, r.glossary);
-    setNote(`已加進「${getPreset(id).label}」的名詞表 ${chosen.length} 個，下一集開始就會照著寫。要改或刪，在影音轉字幕的「進階設定」。`);
+    setNote(`已加進「${getPreset(id).label}」的名詞表 ${r.added + r.updated} 個，下一集開始就會照著寫。要改或刪，在影音轉字幕的「進階設定」。`);
     setSaved((n) => n + 1);
   }
 

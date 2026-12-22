@@ -4,7 +4,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "../App";
 import { glossaryRules, loadGlossary } from "../lib/glossary";
-import { aiDraft, clearHistory, getEntry, recordHistory } from "../lib/history";
+import { clearHistory, exportAll, getEntry, importAll, learnTexts, recordHistory, recordTranscribe, setFinalSrt } from "../lib/history";
+import { learnPairOf } from "../pages/LearnSection";
+import { mergeEntries } from "../lib/glossary";
+import { replaceTerms } from "../lib/pipeline/glossaryLayer";
+import type { SavedWork } from "../lib/work";
 import { isSafe, learnFrom } from "../lib/learn";
 import { fixTerms } from "../lib/pipeline/run";
 import type { LineRecord } from "../lib/pipeline/types";
@@ -40,14 +44,67 @@ describe("從定稿學", () => {
     expect(learnFrom([typo]).learned).toHaveLength(1);
     expect(learnFrom([typo], { known: [["禮劵", "禮券"]] }).learned).toEqual([]);
   });
+  it("價錢、集數、中文數字不學；看上下文的字（他／她、的／得）不學", () => {
+    const no = (a: string[], b: string[]) => expect(learnFrom([pair("一", a, b), pair("二", a, b)]).learned).toEqual([]);
+    no(["這個 RM8 很便宜", "只要 RM8 就有了"], ["這個 RM18 很便宜", "只要 RM18 就有了"]);
+    no(["EP1 開始", "看 EP1 吧"], ["EP2 開始", "看 EP2 吧"]);
+    no(["有三個人來", "三個人走了"], ["有四個人來", "四個人走了"]);
+    no(["他說要去", "他說不要"], ["她說要去", "她說不要"]);
+  });
+  it("名詞表裡本來就對的名字，不會學成別人的名字", () => {
+    expect(learnFrom([pair("一", ai, fin)], { terms: ["Diana"] }).learned.map((x) => x.to)).toEqual(["咖啡廳"]);
+  });
+  it("OK啦→OK的 這種不是人名，不預設勾；兩個字的中文也不預設勾", () => {
+    const a = ["我 OK 啦", "他 OK 啦", "我參與了", "你參與了"];
+    const b = ["我 OK 的", "他 OK 的", "我參加了", "你參加了"];
+    const r = learnFrom([pair("一", a, b), pair("二", a, b)]).learned;
+    expect(r.length).toBeGreaterThan(0);
+    expect(r.filter((x) => isSafe(x) && [...x.from].length < 3)).toEqual([]);
+    expect(learnFrom([pair("一", a, b)]).learned.filter(isSafe)).toEqual([]);
+  });
+  it("沒放定稿、沒改過字、最後下載原話版：沒有東西可以學，不會把 Dayana 學回 Diana", async () => {
+    setBackend(memoryBackend());
+    const l = (id: string, start: number, source: string, zh: string) => ({ id, start, end: start + 1.5, candidates: [], source, zh: { text: zh }, flags: [], status: "auto", decision: { by: "opus", confidence: "high" } }) as LineRecord;
+    const episode = { v: 1 as const, ranges: null, terms: [], lines: [l("l1", 0, "Diana weekend 開店", "Dayana 週末開店"), l("l2", 2, "Diana 的 weekend", "Dayana 的週末")] };
+    const w = { id: "z", fileName: "a.mp4", fileSize: 1, fileModified: 1, presetId: "ccy-long", language: "zh", mode: "opus", cues: [], episode } as unknown as SavedWork;
+    const e = await recordTranscribe(w, { srt: srt(["Diana weekend 開店", "Diana 的 weekend"]) });
+    expect(e.aiSrt).toContain("Dayana");
+    expect(learnPairOf(e)).toBeNull();
+    // 在網站上改過字，就拿同一行的前後來比
+    episode.lines[0] = { ...episode.lines[0], before: "Dayana 週末開店", zh: { text: "Dayana 周日開店" }, decision: { by: "human", confidence: "high" } };
+    const p = learnPairOf(await recordTranscribe(w))!;
+    expect([p.ai[0].text, p.final[0].text]).toEqual(["Dayana 週末開店", "Dayana 周日開店"]);
+    // 匯入比較新、但沒有定稿的備份：定稿留著
+    await setFinalSrt(e.id, srt(fin));
+    const backup = await exportAll();
+    const { finalSrt: _, ...rest } = backup.entries[0];
+    await importAll(JSON.stringify({ ...backup, entries: [{ ...rest, updatedAt: rest.updatedAt + 1000 }] }));
+    expect((await getEntry(e.id))!.finalSrt).toBe(srt(fin));
+    await clearHistory();
+    setBackend(null);
+  });
+  it("套名詞表：正確寫法包含錯的寫法時，套兩次也一樣；RM8 不會換到 RM80", () => {
+    const t = (s: string, r: [string, string][]) => replaceTerms(s, r).text;
+    expect(t("今天是種族奇事和種族奇", [["種族奇", "種族奇事"]])).toBe("今天是種族奇事和種族奇事");
+    expect(t("Siti Nurhaliza 和 Siti", [["Siti", "Siti Nurhaliza"]])).toBe("Siti Nurhaliza 和 Siti Nurhaliza");
+    expect(t("RM80 RM8.50 RM8", [["RM8", "RM18"]])).toBe("RM80 RM8.50 RM18");
+  });
+  it("只差大小寫的寫法也改得到；換過的中文行，中英文之間照樣有空格", () => {
+    const g = { people: "", brands: "Youtube", malaysia: "", other: "" };
+    const m = mergeEntries(g, [{ group: "brands", zh: "YouTube", ms: "", misheard: ["Youtube"] }], "merge").glossary;
+    expect(glossaryRules(m).replacements).toContainEqual(["Youtube", "YouTube"]);
+    const l = { id: "l1", start: 0, end: 1, candidates: [], source: "我叫戴安娜啦", zh: { text: "我叫戴安娜啦" }, flags: [], status: "auto", decision: { by: "opus", confidence: "high" } } as LineRecord;
+    expect(fixTerms([l], [["戴安娜", "Dayana"]], "ccy")[0].zh!.text).toBe("我叫 Dayana 啦");
+  });
   it("AI 原稿：人改過的句子用改之前的字", () => {
     const l = (o: Partial<LineRecord>) => ({ id: "l1", start: 0, end: 1, candidates: [], source: "", flags: [], status: "auto", ...o }) as LineRecord;
-    const out = aiDraft({ v: 1, ranges: null, terms: [], lines: [l({ source: "Dayana 好", before: "Diana 好", decision: { by: "human", confidence: "high" } }), l({ id: "l2", start: 1, end: 2, source: "weekend", zh: { text: "週末" } })] });
-    expect(parseCues(out).map((c) => c.text)).toEqual(["Diana 好", "週末"]);
+    const out = learnTexts({ v: 1, ranges: null, terms: [], lines: [l({ source: "Dayana 好", before: "Diana 好", decision: { by: "human", confidence: "high" } }), l({ id: "l2", start: 1, end: 2, source: "weekend", zh: { text: "週末" } })] });
+    expect(parseCues(out.aiSrt).map((c) => c.text)).toEqual(["Diana 好", "週末"]);
+    expect(parseCues(out.editedSrt!).map((c) => c.text)).toEqual(["Dayana 好", "週末"]);
   });
   it("模型寫完再套一次名詞表；英文要整個字對上；人改過的不動", () => {
     const l = (text: string, by: "opus" | "human" = "opus") => ({ id: "l1", start: 0, end: 1, candidates: [], source: text, zh: { text }, flags: [], status: "auto", decision: { by, confidence: "high" } }) as LineRecord;
-    const r = fixTerms([l("Diana 和 Dianabelle"), l("Diana", "human")], [["Diana", "Dayana"]]);
+    const r = fixTerms([l("Diana 和 Dianabelle"), l("Diana", "human")], [["Diana", "Dayana"]], "ccy");
     expect(r.map((x) => x.zh?.text)).toEqual(["Dayana 和 Dianabelle", "Diana"]);
     expect(r[0].source).toBe("Dayana 和 Dianabelle");
   });

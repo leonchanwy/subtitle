@@ -229,6 +229,23 @@ describe("第一次打開和以前用過的人", () => {
     localStorage.setItem("atsub.preset.long", "ccy-long");
     expect(loadTerms()).toContain("CCY");
   });
+  it("資料庫太慢、後來才讀到：用打開當下的狀況判斷，新用戶存了 key 也不會變成 CCY", () => {
+    localStorage.clear();
+    const before = presetsModule.hasSettings();
+    settlePreset(null, before);
+    localStorage.setItem("atsub.rememberKeys", "1");
+    settlePreset(false, before);
+    expect(localStorage.getItem("atsub.preset")).toBe("long");
+  });
+  it("風格說明：內建的斷句規則不送給 AI，使用者自己加的一律送", () => {
+    const { getPreset, savePresetEdits, wordingRules, basePreset } = presetsModule;
+    localStorage.clear();
+    expect(wordingRules(basePreset("long"))).toEqual([]);
+    savePresetEdits("long", { aiRules: [...basePreset("long").aiRules, "每句都要保留語氣詞"] });
+    expect(wordingRules(getPreset("long"))).toEqual(["每句都要保留語氣詞"]);
+    savePresetEdits("ccy-long", { aiRules: [...basePreset("ccy-long").aiRules, "店名不要翻"] });
+    expect(wordingRules(getPreset("ccy-long"))).toEqual([...basePreset("ccy-long").judgeRules!, "店名不要翻"]);
+  });
   it("數字裡的逗號和冒號不是標點", () => {
     expect(presetsModule.cleanText("總共 12,000 元，2:30 開始。", "ccy")).toBe("總共 12,000 元 2:30 開始");
     expect(presetsModule.cleanText("總共12,000元，2:30開始。", "none")).toBe("總共12,000元 2:30開始");
@@ -236,6 +253,8 @@ describe("第一次打開和以前用過的人", () => {
   it("日文不當中文轉繁體", async () => {
     const { isMostlyChinese } = await import("../lib/transcribe");
     expect(isMostlyChinese("中国の学校に行きました")).toBe(false);
+    expect(isMostlyChinese("我们今天来到首尔这个地方老板叫사장님然后一起吃饭")).toBe(true);
+    expect(isMostlyChinese("안녕하세요 오늘은 學校에 갑니다")).toBe(false);
     expect(isMostlyChinese("今天去の店買東西，大家一起走路過去看看")).toBe(true);
   });
   it("以前用過、沒選過風格的：維持 CCY；選過的不動", () => {

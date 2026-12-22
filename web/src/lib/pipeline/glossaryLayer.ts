@@ -11,10 +11,16 @@ export function replaceTerms(text: string, replacements: [string, string][]): { 
   const used: [string, string][] = [];
   for (const [from, to] of replacements) {
     if (!from || from === to || !containsTerm(t, from)) continue;
-    if (/^[A-Za-z]/.test(from)) {
-      const esc = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      t = t.replace(new RegExp(`(^|[^A-Za-z])${esc}(?=$|[^A-Za-z])`, "gi"), (_m, pre: string) => pre + to);
-    } else t = t.split(from).join(to);
+    const latin = /^[A-Za-z]/.test(from);
+    const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // 數字結尾的詞後面不能再接數字（RM8 不能換到 RM80、RM8.50）
+    const end = /\d$/.test(from) ? "(?![A-Za-z0-9]|\\.\\d)" : "(?=$|[^A-Za-z])";
+    const swap = (s: string) => (latin ? s.replace(new RegExp(`(^|[^A-Za-z])${esc(from)}${end}`, "gi"), (_m, pre: string) => pre + to) : s.split(from).join(to));
+    // 正確寫法本身就包含聽錯的寫法（種族奇=種族奇事）：已經寫對的地方不動，不然會變成「種族奇事事」
+    const inside = latin ? to.toLowerCase().includes(from.toLowerCase()) && to.length > from.length : to.includes(from);
+    const next = inside ? t.split(new RegExp(`(${esc(to)})`, latin ? "gi" : "g")).map((part, i) => (i % 2 ? part : swap(part))).join("") : swap(t);
+    if (next === t) continue;
+    t = next;
     used.push([from, to]);
   }
   return { text: t, used };

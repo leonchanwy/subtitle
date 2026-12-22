@@ -305,7 +305,7 @@ function Item({ entry: e }: { entry: HistoryEntry }) {
             打開繼續
           </button>
         )}
-        {e.tool === "transcribe" && <FinalButton entry={e} />}
+        {e.tool === "transcribe" && !!e.aiSrt && <FinalButton entry={e} />}
         <button className="btn small" onClick={() => setPeek((v) => !v)} aria-expanded={peek}>
           {peek ? "收起內容" : "看內容"}
         </button>

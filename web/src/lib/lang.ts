@@ -1,5 +1,5 @@
 // 華馬混講：每句字幕標出實際講的是華文、馬來文還是英文。
-import { type PunctMode, cleanText } from "./presets";
+import { type PunctMode, cleanText, keepNumberMarks } from "./presets";
 import type { Subtitle, Translation } from "./srt";
 
 export type SpokenLang = "zh" | "ms" | "en";
@@ -83,12 +83,15 @@ export function mergedLang(a: WithLang, b: WithLang, text: string): Pick<WithLan
 /** 馬來文、英文的行用半形標點，不要套中文字幕的全形問號規則。 */
 export function cleanForLang(text: string, punct: PunctMode, lang?: SpokenLang): string {
   if (!lang || lang === "zh" || punct === "keep") return cleanText(text, punct);
+  return keepNumberMarks(text, (t) => cleanForeign(t, punct));
+}
+
+function cleanForeign(text: string, punct: PunctMode): string {
   let t = text.replace(/\s+/g, " ").trim();
   t = t.replace(/^[—–-]+\s*/, "");
   if (punct === "basic") return t.replace(/[,.;]+$/, "").trim();
   return t
-    // 12,000、2:30 裡的不是標點
-    .replace(/(?<!\d)[，、；：,;:]+|[，、；：,;:]+(?!\d)/g, " ")
+    .replace(/[，、；：,;:]+/g, " ")
     .replace(/[。！!…～~]+/g, " ")
     .replace(/(\D)\.(?=\s|$|[^\d])/g, "$1 ")
     .replace(/\s*[？?]+/g, "?")

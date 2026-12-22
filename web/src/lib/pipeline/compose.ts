@@ -4,7 +4,7 @@
 import { getClientOverrides } from "../llm";
 import { composeCostFor, composeModelCost } from "../cost";
 import { finishZhMeaning, ZH_WORDS } from "../zhms";
-import { compareTokens, normalizeForCompare } from "./normalize";
+import { cjkNumber, compareTokens, normalizeForCompare } from "./normalize";
 import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, LABEL, type Label, clock } from "./judge";
 import { cutSegment } from "../relisten";
 import { editDistance } from "../score";
@@ -350,6 +350,8 @@ function numbersIn(raw: string): Set<number> {
   const money = plain.replace(/(\d+)\s*塊\s*半/g, "$1.5").replace(/(\d+)\s*塊\s*(\d)(?!\d)/g, "$1.$2");
   const out = new Set<number>((`${plain} ${money}`.match(/\d+(?:\.\d+)?/g) ?? []).map(Number));
   // 省略單位的講法：一千五是 1500、兩百八是 280、三萬二是 32000
+  // 「六點三十」也可能是時間：6 和 30
+  for (const m of text.matchAll(/([〇零一二兩三四五六七八九十\d]+)\s*點\s*([〇零一二三四五六七八九十\d]+)/g)) for (const p of [m[1], m[2]]) out.add(Number(/^\d+$/.test(p) ? p : (cjkNumber(p.replace("兩", "二")) ?? NaN)));
   for (const m of text.matchAll(/([一二兩三四五六七八九])([百千萬])([一二三四五六七八九])(?![十百千萬])/g)) {
     const unit = { 百: 100, 千: 1000, 萬: 10000 }[m[2]]!;
     out.add(("一二三四五六七八九".indexOf(m[1].replace("兩", "二")) + 1) * unit + ("一二三四五六七八九".indexOf(m[3]) + 1) * (unit / 10));

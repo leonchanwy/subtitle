@@ -554,8 +554,10 @@ export function isJapanese(text: string): boolean {
   const letters = text.replace(/[\s\p{P}\d]/gu, "");
   return (letters.match(/[\u3040-\u30ff]/g)?.length ?? 0) > [...letters].length * 0.1;
 }
+/** 韓文：看比例，中文裡夾一兩個韓文詞不算 */
+const isKorean = (text: string) => (text.match(/[\uac00-\ud7af]/g)?.length ?? 0) > [...text.replace(/[\s\p{P}\d]/gu, "")].length * 0.3;
 /** 可以簡轉繁的文字（日文、韓文不行） */
-export const isMostlyChinese = (text: string) => isMostlyCjk(text) && !isJapanese(text) && !/[\uac00-\ud7af]{2}/.test(text);
+export const isMostlyChinese = (text: string) => isMostlyCjk(text) && !isJapanese(text) && !isKorean(text);
 
 export function defaultCueOptions(sampleText: string): CueOptions {
   return { maxChars: isMostlyCjk(sampleText) ? 16 : 42, maxDuration: 7, maxGap: 0.8, stripPunct: false };

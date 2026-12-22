@@ -29,16 +29,23 @@ export const PRESET_KEY = "atsub.preset";
 /** 長片、短片各記上次用的風格 */
 export const kindKey = (k: VideoKind) => `atsub.preset.${k}`;
 
+/** 這個瀏覽器裡已經有我們存的設定嗎；要在網站開始寫東西之前看 */
+export function hasSettings(): boolean {
+  try {
+    return Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? "").some((k) => k.startsWith("atsub."));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 打開網站時跑一次（main.tsx）。以前沒選過風格就是 CCY 長影片，現在預設是一般長影片；
  * 以前用過這個網站的人維持 CCY，不會突然變成別的風格。
  * used：瀏覽器的資料庫裡有沒有存檔或紀錄（key 沒勾「記住」的人，localStorage 可能是空的）。
  * 讀不到（null）就先不決定，下次打開再說，免得把老用戶永久記成新用戶。
  */
-export function settlePreset(used: boolean | null = false): void {
+export function settlePreset(used: boolean | null = false, before = hasSettings()): void {
   try {
-    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? "");
-    const before = keys.some((k) => k.startsWith("atsub."));
     if (!before && used === null) return;
     const long: PresetId = before || used ? "ccy-long" : DEFAULT_PRESET;
     if (localStorage.getItem(kindKey("long")) === null) {
@@ -371,7 +378,12 @@ const PUNCT_RULE: Record<PunctMode, string> = {
 /** 風格說明裡只管斷句、長短的規則：寫字幕時句子已經切好，不用送 */
 const BREAK_RULE = /每行|每句|每個畫面|一行|換行|斷句|斷開|字以內|個字|個中文字/;
 /** 寫字幕、判斷時要照的寫法規則：有專用的用專用的，沒有就用風格說明裡和斷句無關的那幾條 */
-export const wordingRules = (p: Pick<Preset, "judgeRules" | "aiRules">) => p.judgeRules ?? p.aiRules.filter((r) => !BREAK_RULE.test(r));
+export function wordingRules(p: Preset): string[] {
+  const builtIn = new Set(basePreset(p.id).aiRules);
+  const own = p.aiRules.filter((r) => !builtIn.has(r));
+  // 使用者自己加的、改過的一律送
+  return [...(p.judgeRules ?? p.aiRules.filter((r) => builtIn.has(r) && !BREAK_RULE.test(r))), ...own];
+}
 
 /** 一次寫定稿照哪一套寫法 */
 export const writingOf = (p: Pick<Preset, "writing">) => p.writing ?? ("general" as const);
@@ -465,8 +477,13 @@ export function applyVariants(text: string, pairs: [string, string][]): string {
 /** 依 preset 清理標點 */
 export function cleanText(text: string, mode: PunctMode): string {
   // 數字裡的逗號和冒號（12,000、2:30）不是標點，先換成代號，清完再放回來
+  return keepNumberMarks(text, (t) => cleanMarks(t, mode));
+}
+
+/** 清標點時保住數字裡的逗號和冒號（只有 12,000 和 2:30 這兩種） */
+export function keepNumberMarks(text: string, clean: (t: string) => string): string {
   const held = text.replace(/(\d),(?=\d{3}(?!\d))/g, "$1\ue001").replace(/(\d):(?=\d{2}(?!\d))/g, "$1\ue002");
-  return cleanMarks(held, mode).replace(/\ue001/g, ",").replace(/\ue002/g, ":");
+  return clean(held).replace(/\ue001/g, ",").replace(/\ue002/g, ":");
 }
 
 function cleanMarks(text: string, mode: PunctMode): string {

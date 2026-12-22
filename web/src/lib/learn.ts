@@ -30,7 +30,10 @@ const MAX_EXAMPLES = 3;
 
 const key = (from: string, to: string) => `${from}\n${to}`;
 const len = (t: string[]) => [...t.join("")].length;
-const NUMBER = /^[\d.%]+$|^rm$/i;
+/** 有數字的不學：價錢、時間、集數每次都不一樣，記成規則會把下一集的 RM80 改成 RM180 */
+const NUMBER = /\d|^rm$|[〇零一二兩三四五六七八九十百千萬億]/i;
+/** 用哪個字要看在講誰、講什麼，不能記成一律替換 */
+const BY_CONTEXT = new Set([..."他她它牠祂你妳的得地在再那哪這"]);
 
 type Chunk = { from: string[]; to: string[]; before?: string; /** 再前面一個字 */ before2?: string; after?: string };
 
@@ -73,8 +76,8 @@ function reverses(k: string, x: { from: string; to: string }): boolean {
   return !!a && !!b && x.to.includes(a) && x.to.split(a).join(b) === x.from;
 }
 
-/** 預設勾選：定稿從來沒留著舊寫法，而且是英文人名、品牌，或兩集以上都這樣改。只在一集出現的中文改法可能只適合那一集 */
-export const isSafe = (x: Learned) => x.kept === 0 && (x.episodes > 1 || (/^[A-Za-z]/.test(x.from) && /^[A-Z]/.test(x.to)));
+/** 預設勾選：定稿從來沒留著舊寫法，而且是英文人名、品牌，或三個字以上、兩集以上都這樣改。只在一集出現的中文改法可能只適合那一集，兩個字的太容易換到別的詞 */
+export const isSafe = (x: Learned) => x.kept === 0 && ((x.episodes > 1 && [...x.from].length >= 3) || (/^[A-Za-z][A-Za-z' .-]*$/.test(x.from) && /^[A-Z][A-Za-z' .-]*$/.test(x.to)));
 
 /** 專有名詞（拉丁字母大寫開頭）放「人名」，其他放「其他」；放錯組不影響替換，人可以自己搬 */
 export const learnedGroup = (x: Pick<Learned, "to">) => (/^[A-Z]/.test(x.to) ? ("people" as const) : ("other" as const));
@@ -85,9 +88,10 @@ const occurrences = (text: string, part: string) => (part ? text.split(part).len
  * 只收兩邊都有字的替換（單純多寫、少寫是定稿刪潤，學不了）。
  * 只差一個字時帶上旁邊的字（「帶」→「戴」記成「帶頭」→「戴頭」），免得整份字幕亂換。
  */
-export function learnFrom(pairs: LearnPair[], o: { min?: number; /** 這個風格已經有的規則 [錯, 對]：學過的、和它相反的都不再列 */ known?: [string, string][] } = {}): LearnReport {
+export function learnFrom(pairs: LearnPair[], o: { min?: number; /** 這個風格已經有的規則 [錯, 對]：學過的、和它相反的都不再列 */ known?: [string, string][]; /** 名詞表裡的正確寫法：本來就對的詞不能學成錯的 */ terms?: string[] } = {}): LearnReport {
   const found = new Map<string, Learned & { eps: Set<string>; lefts: (string | undefined)[]; at: number[] }>();
   let nth = 0;
+  const right = new Set((o.terms ?? []).map((t) => t.trim().toLowerCase()));
   const known = new Set((o.known ?? []).flatMap(([a, b]) => [key(a, b), key(b, a)]));
   const finals: string[] = [];
   const episodes = pairs.map((p) => {
@@ -106,6 +110,7 @@ export function learnFrom(pairs: LearnPair[], o: { min?: number; /** 這個風�
       for (const c of chunks) {
         if (!c.from.length || !c.to.length || len(c.from) > MAX_LEN || len(c.to) > MAX_LEN) continue;
         if ([...c.from, ...c.to].some((x) => NUMBER.test(x))) continue;
+        if (c.from.every((x) => BY_CONTEXT.has(x)) && c.to.every((x) => BY_CONTEXT.has(x))) continue;
         const forms: [string[], string[]][] =
           len(c.from) > 1
             ? [[c.from, c.to]]
@@ -148,6 +153,7 @@ export function learnFrom(pairs: LearnPair[], o: { min?: number; /** 這個風�
       const left = x.lefts[0];
       return left && /[\u3400-\u9fff]/.test(left) && /^[\u3400-\u9fff]/.test(x.from) && x.lefts.every((l) => l === left) ? { ...x, from: left + x.from, to: left + x.to } : x;
     })
+    .filter((x) => !right.has(x.from.toLowerCase()))
     .filter((x) => !known.has(key(x.from, x.to)) && ![...known].some((k) => reverses(k, x)))
     .map(({ eps, lefts: _l, at: _a, ...x }) => ({ ...x, episodes: eps.size, kept: finals.reduce((s, f) => s + occurrences(f, x.from), 0) }))
     // 定稿留著舊寫法的次數比改掉的還多：那是看上下文改的，不是固定的改法

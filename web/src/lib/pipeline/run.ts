@@ -13,7 +13,7 @@ import { collapseRepeats, collapseWords, convertWords, tidyWords } from "./words
 import type { PipelineListener } from "./listen";
 import { type StageInputs, computeStageHashes, markStage } from "./stages";
 import { buildRunResult } from "./runResult";
-import { type SegmentOptions, applyVariants } from "../presets";
+import { type SegmentOptions, applyVariants, cleanText } from "../presets";
 import { cleanForLang } from "../lang";
 import { type TimeRange, rangesSeconds } from "../ranges";
 import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyChinese, transcribeChunks } from "../transcribe";
@@ -233,12 +233,17 @@ const tidy = (t: ChunkResult): ChunkResult => ({ ...t, words: tidyWords(t.words)
 const once = (t: ChunkResult): ChunkResult => ({ ...t, words: collapseWords(t.words) });
 
 /** 一次寫定稿的模型偶爾照聲音寫回名詞表裡的錯寫法（Diana），寫完再套一次名詞表 */
-export function fixTerms(lines: LineRecord[], replacements: [string, string][]): LineRecord[] {
+export function fixTerms(lines: LineRecord[], replacements: [string, string][], punct: SegmentOptions["punct"]): LineRecord[] {
   if (!replacements.length) return lines;
   return lines.map((l) => {
     if (l.decision?.by === "human") return l;
-    const zh = l.zh ? replaceTerms(l.zh.text, replacements).text : null;
-    const source = replaceTerms(l.source, replacements).text;
+    // 換過的字再清一次，中文和英文之間的空格才會對
+    const fix = (t: string, clean: (x: string) => string) => {
+      const r = replaceTerms(t, replacements);
+      return r.used.length ? clean(r.text) : t;
+    };
+    const zh = l.zh ? fix(l.zh.text, (x) => cleanText(x, "ccy")) : null;
+    const source = fix(l.source, (x) => cleanForLang(x, punct, l.lang));
     return zh === (l.zh?.text ?? null) && source === l.source ? l : { ...l, source, ...(l.zh ? { zh: { ...l.zh, text: zh! } } : {}) };
   });
 }
@@ -526,7 +531,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         signal,
         onProgress: (d, t) => progress("judge", label, t ? d / t : 1),
       });
-      lines = fixTerms(out.lines, replacements);
+      lines = fixTerms(out.lines, replacements, segment.punct);
       usage.push({ provider: c.provider, model: c.model, stage: "judge", inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, costUsd: out.usage.costUsd });
       const lost = out.failures.reduce((s, f) => s + f.ids.length, 0);
       if (lost) warnings.push(`有 ${lost} 句沒有寫成，先用主稿的寫法並標成要確認：${out.failures.find((f) => f.ids.length)!.message}`);
