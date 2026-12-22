@@ -537,7 +537,7 @@ const BEFORE_WORDS = /^(在|跟|和|從|把|被|給|讓|像|來到)/;
 const AFTER_WORDS = ["覺得", "知道", "以為", "發現", "認為", "希望", "就是說"];
 const STARTERS = ["然後", "所以", "因為", "可是", "但是", "就是", "其實", "如果", "而且", "那", "還是", "不過", "像是", "結果", "後來"];
 
-type Tok = { text: string; start: number; end: number };
+type Tok = { text: string; start: number; end: number; lineStart?: true };
 
 function tokText(toks: Tok[]): string {
   return toks.reduce((s, t) => joinWords(s, t.text), "");
@@ -682,7 +682,20 @@ function habitScore(prev: string, next: string): number {
 
 /** 照定稿的習慣斷句：整段一起算，找總分最高的切法（不像 splitSpan 從左到右一刀一刀切） */
 const skipped = (o: SegmentOptions, t: number) => !!o.aiSkip?.some(([a, b]) => t >= a && t <= b);
-function splitByHabit(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number[]) {
+/**
+ * 轉錄自己分好一句一句的（Whisper，Word.lineStart）：逐字時間看不出停頓，靠它知道哪裡是一句的開頭。
+ * CCY 這種短句風格直接照它切，裡面不再多切（miss）；一行比較長的風格只加分（hit），可以把兩句併成一行。
+ * 兩集整集和定稿比，斷點 F 56／52 → 76／78（ElevenLabs 約 76）。
+ */
+const OWN_LINE = { hit: 4, miss: 4 };
+/** 這份逐字稿有沒有分好的句子；平均一句比兩行還長的（不是照字幕的長度分的）只拿來加分 */
+function ownLines(toks: Tok[], o: SegmentOptions): "cut" | "hint" | null {
+  const n = toks.filter((t) => t.lineStart).length;
+  if (!n) return null;
+  const all = toks.reduce((s, t) => s + displayLength(t.text), 0);
+  return o.houseBreaks && all / (n + 1) <= o.maxChars ? "cut" : "hint";
+}
+function splitByHabit(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number[], own: "cut" | "hint" | null = null) {
   const n = toks.length;
   const pre = [0];
   for (const t of toks) pre.push(pre[pre.length - 1] + displayLength(t.text));
@@ -692,7 +705,8 @@ function splitByHabit(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number
   for (let j = 1; j <= n; j++) {
     const ai = !o.aiBreaks || j === n || skipped(o, toks[j].start) ? 0 : (o.aiBreaks.has(toks[j].start) ? AI_BREAK.hit : -AI_BREAK.miss) - hangs(toks, j);
     const habit = o.houseBreaks && j < n ? habitScore(toks[j - 1].text, toks[j].text) : 0;
-    const cut = j < n ? boundaryScore(toks, j) + habit + ai - lock[j] : 0;
+    const line = !own || j === n ? 0 : toks[j].lineStart ? OWN_LINE.hit : own === "cut" ? -OWN_LINE.miss : 0;
+    const cut = j < n ? boundaryScore(toks, j) + habit + ai + line - lock[j] : 0;
     for (let i = j - 1; i >= 0; i--) {
       const len = pre[j] - pre[i];
       if (j - i > 1 && (len > o.maxChars || toks[j - 1].end - toks[i].start > o.maxDuration)) break;
@@ -786,7 +800,8 @@ export function segmentWords(words: Word[], o: SegmentOptions, protect: string[]
 
 /** 和 segmentWords 一樣，另外寫明每句是第幾個字到第幾個字（空白的字不算）。不能用時間回推：幾個人搶話時，好幾個字的時間會一樣 */
 export function segmentSpans(words: Word[], o: SegmentOptions, protect: string[] = []): (Cue & { from: number; to: number })[] {
-  const toks: Tok[] = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start) })).filter((w) => w.text);
+  const toks: Tok[] = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start), ...(w.lineStart ? { lineStart: w.lineStart } : {}) })).filter((w) => w.text);
+  const own = ownLines(toks, o);
   // 說話者只拿來決定哪裡不鎖（換人的地方一定可以斷），斷句本身照舊看停頓和文字
   const spk = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start), speaker: (w as { speaker?: string }).speaker })).filter((w) => w.text);
   const lock = lockedBoundaries(spk, protect);
@@ -800,7 +815,8 @@ export function segmentSpans(words: Word[], o: SegmentOptions, protect: string[]
       // 英文片語、專有名詞中間的小停頓不算段落；停很久（一秒以上）還是要斷
       const thinking = !!o.aiBreaks && !o.aiBreaks.has(t.start) && gap < AI_BREAK.pause && !skipped(o, t.start);
       const hard = gap >= o.hardGap && !thinking && (lock[k] === 0 || gap >= LATIN_PHRASE_GAP);
-      if (hard || SENTENCE_END.test(prev.text)) {
+      // 名字、專有名詞中間（lock 10）還是不切
+      if (hard || (own === "cut" && t.lineStart && lock[k] < 10) || SENTENCE_END.test(prev.text)) {
         phrases.push({ toks: cur, lock: [...curLock, 0] });
         cur = [];
         curLock = [0];
@@ -812,7 +828,10 @@ export function segmentSpans(words: Word[], o: SegmentOptions, protect: string[]
   if (cur.length) phrases.push({ toks: cur, lock: [...curLock, 0] });
 
   const spans: Tok[][] = [];
-  for (const p of phrases) (o.houseBreaks || o.aiBreaks ? splitByHabit : splitSpan)(p.toks, o, spans, p.lock);
+  for (const p of phrases) {
+    if (o.houseBreaks || o.aiBreaks || own) splitByHabit(p.toks, o, spans, p.lock, own);
+    else splitSpan(p.toks, o, spans, p.lock);
+  }
   let at = 0;
   const cues = spans
     .map((s) => ({ start: s[0].start, end: s[s.length - 1].end, text: cleanText(o.punct === "ccy" ? spokenText(s) : tokText(s), o.punct), from: at, to: (at += s.length) }))

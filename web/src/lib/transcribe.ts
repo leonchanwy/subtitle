@@ -5,7 +5,8 @@ import type { Provider as KeyId } from "./keys";
 import { msToSrtTime } from "./timesync";
 
 /** speaker：轉錄服務給的說話者編號（例如 ElevenLabs 的 speaker_0、Gemini 的 spk_1），沒有就不放 */
-export type Word = { text: string; start: number; end: number; speaker?: string };
+/** lineStart：轉錄自己分的一句從這個字開始（只有 Whisper 會標：它的逐字時間沒有停頓，斷句要靠這個） */
+export type Word = { text: string; start: number; end: number; speaker?: string; lineStart?: true };
 export type Segment = { text: string; start: number; end: number; speaker?: string };
 /** 笑聲、掌聲、音樂這類聲音事件：只留在結果裡給後面參考，不寫進字幕文字 */
 export type SoundEvent = { type: string; text: string; start: number; end: number };
@@ -119,7 +120,35 @@ function parseWhisper(json: unknown): ChunkResult {
       return { text: str(x.word).trim(), start: num(x.start), end: num(x.end) };
     })
     .filter((w) => w.text);
-  return separateSoundTags({ words, segments: segments.filter((s) => s.text), text: str(j.text).trim() });
+  return separateSoundTags({ words: markLineStarts(words, segments), segments: segments.filter((s) => s.text), text: str(j.text).trim() });
+}
+
+/**
+ * Whisper 的逐字時間一個接一個，看不出哪裡停頓；它另外分好一句一句（segments）。標出每句從哪個字開始：
+ * 時間接近、開頭幾個字對得上的那個。只看時間不夠：句尾的字常常是 0 秒，和下一句第一個字同時。
+ */
+export function markLineStarts(words: Word[], segments: Segment[]): Word[] {
+  const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const starts = new Set<number>();
+  let from = 0;
+  for (const s of segments) {
+    while (from < words.length && words[from].start < s.start - 0.3) from++;
+    const head = plain(s.text).slice(0, 3);
+    let best = -1;
+    let bestScore = -Infinity;
+    for (let i = from; i < words.length && words[i].start <= s.start + 0.3; i++) {
+      const at = plain(words.slice(i, i + 3).map((w) => w.text).join(""));
+      let same = 0;
+      while (same < head.length && at[same] === head[same]) same++;
+      const score = same - Math.abs(words[i].start - s.start);
+      // 一樣好就選後面那個：前面那個是上一句 0 秒的句尾
+      if (score >= bestScore) [best, bestScore] = [i, score];
+    }
+    if (best < 0) continue;
+    if (best > 0) starts.add(best);
+    from = best + 1;
+  }
+  return starts.size ? words.map((w, i) => (starts.has(i) ? { ...w, lineStart: true as const } : w)) : words;
 }
 
 // ---------- 聲音事件 ----------

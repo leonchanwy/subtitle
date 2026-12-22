@@ -193,6 +193,7 @@ function compactTranscript(t: ChunkResult | null, p?: { provider: string; model:
     ...(p ? { provider: p.provider, model: p.model } : {}),
     text: t.text,
     words: t.words.map((w) => (w.speaker ? [w.text, r(w.start), r(w.end), w.speaker] : [w.text, r(w.start), r(w.end)])),
+    ...(t.words.some((w) => w.lineStart) ? { lineStarts: t.words.flatMap((w, i) => (w.lineStart ? [i] : [])) } : {}),
     ...(t.segments.length ? { segments: t.segments.map((s) => [s.text, r(s.start), r(s.end)]) } : {}),
     ...(t.events?.length ? { events: t.events.map((e) => [e.type, r(e.start), r(e.end)]) } : {}),
     ...(t.breaks ? { breaks: { max: t.breaks.max, at: t.breaks.at.map(r), ...(t.breaks.skip ? { skip: t.breaks.skip } : {}), ...(t.breaks.off ? { off: true } : {}) } } : {}),
@@ -204,7 +205,9 @@ export function expandTranscript(x: unknown): (ChunkResult & { provider?: string
   const t = x as { provider?: unknown; model?: unknown; text?: unknown; words?: unknown; segments?: unknown; events?: unknown } | null;
   if (!t || typeof t !== "object" || !Array.isArray(t.words)) return null;
   const rows = (v: unknown) => (Array.isArray(v) ? (v as unknown[][]).filter((r) => Array.isArray(r) && typeof r[0] === "string" && Number.isFinite(r[1]) && Number.isFinite(r[2])) : []);
-  const words = rows(t.words).map((r) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number, ...(typeof r[3] === "string" ? { speaker: r[3] } : {}) }));
+  const ls = (x as { lineStarts?: unknown }).lineStarts;
+  const lineStarts = new Set(Array.isArray(ls) ? ls : []);
+  const words = rows(t.words).map((r, i) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number, ...(typeof r[3] === "string" ? { speaker: r[3] } : {}), ...(lineStarts.has(i) ? { lineStart: true as const } : {}) }));
   const segments = rows(t.segments).map((r) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number }));
   if (!words.length && !segments.length) return null;
   const b = (x as { breaks?: { max?: unknown; at?: unknown } }).breaks as { max?: unknown; at?: unknown; skip?: unknown; off?: unknown } | undefined;
@@ -227,7 +230,7 @@ function toSource(t: ChunkResult, source: CandidateSource, spec: { provider: str
     source,
     provider: spec.provider,
     model: spec.model,
-    words: t.words.map((w) => ({ text: w.text, start: w.start, end: w.end, ...(w.speaker ? { speaker: w.speaker } : {}) })),
+    words: t.words.map((w) => ({ text: w.text, start: w.start, end: w.end, ...(w.speaker ? { speaker: w.speaker } : {}), ...(w.lineStart ? { lineStart: w.lineStart } : {}) })),
     segments: t.segments.map((s) => ({ text: s.text, start: s.start, end: s.end, ...(s.speaker ? { speaker: s.speaker } : {}) })),
     text: t.text,
   };

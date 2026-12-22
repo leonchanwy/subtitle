@@ -43,9 +43,10 @@ export function tidyWords(words: Word[]): Word[] {
     const total = pieces.reduce((s, p) => s + p.weight, 0);
     const dur = Math.max(0, w.end - w.start);
     let at = w.start;
+    const { lineStart, ...rest } = w;
     for (const p of pieces) {
       const end = at + (dur * p.weight) / total;
-      out.push({ ...w, text: p.text, start: at, end });
+      out.push({ ...rest, text: p.text, start: at, end, ...(lineStart && p === pieces[0] ? { lineStart } : {}) });
       at = end;
     }
   }
@@ -160,14 +161,14 @@ export function collapseRepeats(text: string): string {
  * 逐字結果的版本，斷句之前用：重複的地方常常剛好被切在兩句之間（「…如果｜如果現在…」），斷完句再收就收不到。
  * 只收同一個人講、停頓不到 0.8 秒的；留下的那次從第一次開始的時間算起，字幕照樣蓋住整段話。
  */
-export function collapseWords<T extends { text: string; start: number; end: number; speaker?: string }>(words: T[]): T[] {
+export function collapseWords<T extends { text: string; start: number; end: number; speaker?: string; lineStart?: true }>(words: T[]): T[] {
   const out: T[] = [];
   for (let i = 0; i < words.length; ) {
     let j = i + 1;
     while (j < words.length && words[j].speaker === words[j - 1].speaker && words[j].start - words[j - 1].end < 0.8 && j - i < 400) j++;
     const run = words.slice(i, j);
     const units = run.map((w, k) => ({ raw: w.text, key: w.text.replace(/[\p{P}\s]/gu, "").toLowerCase(), gap: k > 0 && w.start - run[k - 1].end >= 0.3 }));
-    for (const { at, from } of keepOnce(units)) out.push(at === from ? run[at] : { ...run[at], start: run[from].start });
+    for (const { at, from } of keepOnce(units)) out.push(at === from ? run[at] : { ...run[at], start: run[from].start, lineStart: run[from].lineStart });
     i = j;
   }
   return out;
