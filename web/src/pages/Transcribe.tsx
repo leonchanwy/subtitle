@@ -5,7 +5,8 @@ import { askNotify } from "../lib/notify";
 import { AudioReadError, decodeToMono16k, encodeWav } from "../lib/audio";
 import { formatClock, parseRanges, rangesSeconds } from "../lib/ranges";
 import { GPT_TRANSCRIBE_MODEL } from "../lib/thirdListen";
-import { MIXED, cleanForLang, labelLangs } from "../lib/lang";
+import { MIXED, cleanForLang, defaultLanguage, labelLangs } from "../lib/lang";
+import { collapseRepeats, collapseWords, tidyWords } from "../lib/pipeline/words";
 import { type PendingRun, type RunSetup, type RunSummary, type WaitChoice, clearPending, loadPendings, sameSetup, savePending, transcriptKey, withRunLock } from "../lib/pending";
 import { getRunState, setRunState } from "../lib/busy";
 import { backgroundJobs } from "../lib/pipeline/background";
@@ -80,7 +81,7 @@ import {
   chunksFor,
   getProvider,
   isJapanese,
-  isMostlyChinese,
+  canTraditional,
   promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
@@ -139,7 +140,6 @@ const lastPresetOf = (k: VideoKind): PresetId => {
 const showKey = (id: string) => `atsub.showName.${id}`;
 /** CCY 長影片常混講華文、馬來文和英文，預設用混講（ElevenLabs 會加馬來文當第二語言，Gemini 兩種語言都列） */
 // 短片常常華文、馬來文、英文混著講：指定「中文」會把整句馬來文聽錯
-const defaultLanguage = (id: PresetId) => (id === "long" ? "zh" : MIXED);
 const RECOMMENDED_ORDER: ProviderId[] = ["elevenlabs", "gemini", "groq", "xai", "azure", "openai"];
 /** 選的主稿沒有 key 時，照這個順序找有 key 的（準的排前面） */
 const MAIN_ORDER: ProviderId[] = ["elevenlabs", "gemini", "azure", "xai", "groq", "openai"];
@@ -762,7 +762,7 @@ export default function Transcribe() {
     );
     if (!r.words.length && !r.segments.length) throw new TranscribeError(`${p.short} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
     const sample = r.text || r.words.map((w) => w.text).join("");
-    if (toTraditional && (isMostlyChinese(sample) || language === MIXED)) {
+    if (toTraditional && (language === MIXED || canTraditional(sample))) {
       const wt = await convertLinesToTraditional(r.words.map((w) => w.text));
       const st = await convertLinesToTraditional(r.segments.map((s) => s.text));
       const [tt] = await convertLinesToTraditional([r.text]);
@@ -1083,7 +1083,7 @@ export default function Transcribe() {
         scriptSummary: script?.summary || episode.scriptSummary,
         background: judgeBackground({ show, topic, extraPrompt, writing }),
         // 一般寫法照「轉成繁體」的設定，和第一次跑一樣
-        toTraditional: writing === "ccy" || (toTraditional && (mixed || isMostlyChinese(episode.lines.map((l) => l.source).join("")))) ? tt : undefined,
+        toTraditional: writing === "ccy" || (toTraditional && (mixed || canTraditional(episode.lines.map((l) => l.source).join("")))) ? tt : undefined,
         ...(writing !== "ccy" ? { writing, punct: runSeg?.punct ?? ran.punct, style: wordingRules(ran) } : {}),
         variants: pairs,
         signal: ctrl.signal,
@@ -1116,9 +1116,12 @@ export default function Transcribe() {
   }
 
   function buildCues(r: ChunkResult, opt: SegmentOptions): ReviewedCue[] {
-    let base: ReviewedCue[] = buildPresetCues(r, opt, rules.terms);
+    // 和有 key 的流程一樣：黏在一起的字先拆開，連講兩三次的詞留一次
+    const words = tidyWords(r.words);
+    let base: ReviewedCue[] = buildPresetCues({ ...r, words: preset.collapseRepeats ? collapseWords(words) : words }, opt, rules.terms);
     // 太短的句子先借前後的時間，借不到又非常短就併到前後句
     base = fixShortCues(base, opt);
+    if (preset.collapseRepeats) base = base.map((c) => ({ ...c, text: collapseRepeats(c.text) }));
     // 華馬混講：每句標出講的語言，馬來文的行用半形標點
     if (mixed) base = labelLangs(base).map((c) => ({ ...c, text: cleanForLang(c.text, opt.punct, c.lang) }));
     if (rules.replacements.length) {

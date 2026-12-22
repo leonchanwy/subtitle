@@ -11,6 +11,8 @@ describe("參數", () => {
     expect(p.ok).toBe(true);
     if (!p.ok) return;
     expect(p.args).toMatchObject({ input: "片.mp4", ranges: "9:00-11:00,23:20-26:20", glossary: "g.json", script: "s.md", organizeScript: true, names: "阿明,Aisyah", budget: 1.5, out: "r.json", score: "f.srt", noThird: true, main: "gemini", dryRun: false });
+    // 沒給語言就照風格，和網站一樣
+    expect(["ccy-long", "long"].map((x) => (parseArgs(["片.mp4", "--preset", x]) as { args: { language: string } }).args.language)).toEqual(["zh+ms", "zh"]);
     expect(parseArgs(["片.mp4"]).ok && (parseArgs(["片.mp4"]) as { args: { organizeScript: boolean } }).args.organizeScript).toBe(false);
   });
 

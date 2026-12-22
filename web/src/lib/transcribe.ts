@@ -589,7 +589,9 @@ export function isJapanese(text: string): boolean {
 }
 /** 韓文：看比例，中文裡夾一兩個韓文詞不算 */
 const isKorean = (text: string) => (text.match(/[\uac00-\ud7af]/g)?.length ?? 0) > [...text.replace(/[\s\p{P}\d]/gu, "")].length * 0.3;
-/** 可以簡轉繁的文字（日文、韓文不行） */
+/** 可以簡轉繁的文字：日文、韓文不行；英文、馬來文裡夾的中文要轉，其他字不會動 */
+export const canTraditional = (text: string) => !isJapanese(text) && !isKorean(text);
+/** 大半是中文 */
 export const isMostlyChinese = (text: string) => isMostlyCjk(text) && !isJapanese(text) && !isKorean(text);
 
 export function defaultCueOptions(sampleText: string): CueOptions {
