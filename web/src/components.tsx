@@ -494,7 +494,11 @@ export function FileDrop({
 }
 
 export function Alert({ kind, children }: { kind: "error" | "success" | "info" | "warn"; children: ReactNode }) {
-  return <div className={`alert ${kind}`}>{children}</div>;
+  return (
+    <div className={`alert ${kind}`} role={kind === "error" || kind === "warn" ? "alert" : undefined}>
+      {children}
+    </div>
+  );
 }
 
 export function Progress({ value, label }: { value: number; label?: string }) {

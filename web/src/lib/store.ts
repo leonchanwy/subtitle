@@ -97,7 +97,7 @@ function req<T>(r: IDBRequest<T>): Promise<T> {
 
 /** 真正的 IndexedDB；打不開就丟出錯誤，由 openBackend 改用別的 */
 export async function indexedDbBackend(idb: IDBFactory = indexedDB): Promise<Backend> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+  const connect = () => new Promise<IDBDatabase>((resolve, reject) => {
     const open = idb.open(DB_NAME, DB_VERSION);
     open.onupgradeneeded = () => {
       for (const s of STORES) if (!open.result.objectStoreNames.contains(s)) open.result.createObjectStore(s);
@@ -106,25 +106,37 @@ export async function indexedDbBackend(idb: IDBFactory = indexedDB): Promise<Bac
     open.onerror = () => reject(open.error);
     open.onblocked = () => reject(new Error("資料庫被其他分頁佔住"));
     // 有些瀏覽器的無痕模式既不成功也不失敗，等太久就當作不能用
-    setTimeout(() => reject(new Error("打開資料庫逾時")), 3000);
+    setTimeout(() => reject(new Error("打開資料庫逾時")), 8000);
   });
-  const tx = (s: StoreName, mode: IDBTransactionMode) => db.transaction(s, mode).objectStore(s);
-  const write = (s: StoreName, fn: (os: IDBObjectStore) => void) =>
-    new Promise<void>((resolve, reject) => {
-      const t = db.transaction(s, "readwrite");
+  let db = await connect();
+  /** 硬碟滿了之類的狀況，瀏覽器會把連線整個關掉，之後每次都失敗：重新連一次再試 */
+  const begin = async (s: StoreName, mode: IDBTransactionMode) => {
+    try {
+      return db.transaction(s, mode);
+    } catch (e) {
+      if ((e as DOMException)?.name !== "InvalidStateError") throw e;
+      db = await connect();
+      return db.transaction(s, mode);
+    }
+  };
+  const tx = async (s: StoreName, mode: IDBTransactionMode) => (await begin(s, mode)).objectStore(s);
+  const write = async (s: StoreName, fn: (os: IDBObjectStore) => void) => {
+    const t = await begin(s, "readwrite");
+    return new Promise<void>((resolve, reject) => {
       fn(t.objectStore(s));
       t.oncomplete = () => resolve();
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error ?? new Error("寫入被中止，可能是空間不夠"));
     });
+  };
   return {
     kind: "indexeddb",
-    get: (s, k) => req(tx(s, "readonly").get(k)),
+    get: async (s, k) => req((await tx(s, "readonly")).get(k)),
     put: (s, k, v) => write(s, (os) => os.put(v, k)),
     delete: (s, k) => write(s, (os) => os.delete(k)),
     clear: (s) => write(s, (os) => os.clear()),
     async entries(s, prefix = "") {
-      const os = tx(s, "readonly");
+      const os = await tx(s, "readonly");
       const range = prefix ? IDBKeyRange.bound(prefix, prefix + "\uffff") : undefined;
       const [ks, vs] = await Promise.all([req(os.getAllKeys(range)), req(os.getAll(range))]);
       return ks.map((k, i) => [String(k), vs[i]] as [string, unknown]);

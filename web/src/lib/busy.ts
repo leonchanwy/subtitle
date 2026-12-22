@@ -14,6 +14,11 @@ export function setRunState(v: RunState) {
 }
 export const getRunState = () => state;
 
+/** 正在錄拍攝現場：這時候網頁不能自己重新整理，拍攝不能重來 */
+let recording = false;
+export const setRecording = (v: boolean) => void (recording = v);
+export const isRecording = () => recording;
+
 export const useRunState = () =>
   useSyncExternalStore(
     (f) => {

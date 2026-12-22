@@ -4011,6 +4011,7 @@ button.watch-line:hover {
 }
 .live-head small {
   flex: 1;
+  white-space: nowrap;
   color: var(--muted);
 }
 .live-steps {
@@ -4053,8 +4054,15 @@ button.watch-line:hover {
 .live-rec.on {
   border-color: var(--err);
 }
+.live .alert {
+  margin: 0 0 12px;
+}
+.live .btn {
+  white-space: nowrap;
+}
 .live-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
 }
@@ -4082,6 +4090,7 @@ button.watch-line:hover {
 }
 .live-level {
   flex: 1;
+  min-width: 60px;
   height: 10px;
   overflow: hidden;
   border-radius: 999px;
@@ -4144,6 +4153,37 @@ button.watch-line:hover {
 }
 .live-flash.cut {
   color: var(--err);
+}
+.live-flash.typing {
+  color: var(--warn);
+  animation: none;
+}
+.live-rec.lost {
+  border-color: var(--err);
+  background: var(--err-bg);
+}
+.live-level-text {
+  flex: 1;
+  white-space: nowrap;
+  color: var(--err);
+  font-weight: 700;
+}
+.live-part {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px 16px;
+  align-items: end;
+  margin-top: 12px;
+}
+.live-part p {
+  margin: 0;
+}
+.live-part small {
+  display: block;
+  color: var(--muted);
+}
+.live-part .field {
+  margin: 0;
 }
 @keyframes live-fade {
   70% {
@@ -4225,6 +4265,9 @@ button.watch-line:hover {
   }
   .live-key {
     min-height: 140px;
+  }
+  .live-part {
+    grid-template-columns: 1fr;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -39,7 +39,8 @@ export async function alignSession(s: Session, file: File, onProgress: (value: n
       base = 0.55 + (0.45 / takes.length) * k;
       const blob = await readTake(s.id, t.n, t.mime);
       if (!blob) continue;
-      const pcm = await decodeToMono16k(blob);
+      // 錄到一半麥克風停過、電腦睡著過：中間補靜音，後面的星星才不會差那幾秒
+      const pcm = await decodeToMono16k(blob, undefined, true);
       out.push({ n: t.n, result: (await w.send({ type: "take", pcm }))! });
     }
     if (!out.length) throw new Error("這台電腦找不到這一場的錄音。錄音只存在當時那台電腦，請用「帶走」匯出的檔案。");

@@ -3,8 +3,9 @@
 import { useSyncExternalStore } from "react";
 import type { Mark, MarkKind, Take } from "./notes";
 import { uid } from "./notes";
+import { setRecording } from "../busy";
 import { getSession, patchSession } from "./sessions";
-import { addChunk } from "./tape";
+import { addChunk, dropTape, saveRest } from "./tape";
 
 export type RecState = {
   /** off 沒在錄；starting 等麥克風；on 錄音中；lost 錄到一半斷了，還沒重接 */
@@ -17,17 +18,20 @@ export type RecState = {
   level: number;
   /** 好一陣子聽不到聲音 */
   quiet: boolean;
-  /** 只存在記憶體（電腦空間不夠或瀏覽器不給存） */
-  unsaved: boolean;
+  /** 錄到一半斷過，正在重接或沒接好：星星照樣可以按 */
+  resuming: boolean;
+  /** 中間有幾秒沒錄到（電腦睡著、麥克風停住） */
+  hole: number;
   mic: string;
   error: string | null;
 };
-const IDLE: RecState = { phase: "off", session: null, take: 0, sec: 0, level: 0, quiet: false, unsaved: false, mic: "", error: null };
+const IDLE: RecState = { phase: "off", session: null, take: 0, sec: 0, level: 0, quiet: false, resuming: false, hole: 0, mic: "", error: null };
 
 let state = IDLE;
 const listeners = new Set<() => void>();
 function set(p: Partial<RecState>) {
   state = { ...state, ...p };
+  setRecording(state.phase !== "off");
   listeners.forEach((f) => f());
 }
 const watch = (f: () => void) => {
@@ -36,7 +40,7 @@ const watch = (f: () => void) => {
 };
 export const useRecorder = () => useSyncExternalStore(watch, () => state);
 /** 只看有沒有在錄：選單用，不用每秒重畫 */
-export const useRecording = () => useSyncExternalStore(watch, () => state.phase === "on" || state.phase === "lost");
+export const useRecording = () => useSyncExternalStore(watch, () => (state.phase === "off" ? null : state.phase === "lost" || state.resuming ? "lost" : "on"));
 export const recorderState = () => state;
 
 /** 每幾毫秒存一塊 */
@@ -64,18 +68,22 @@ export function micError(e: unknown): string {
 /** 開始錄新的一段 */
 export async function startRecording(session: string): Promise<void> {
   if (state.phase === "on" || state.phase === "starting") return;
-  if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) return set({ ...IDLE, session, error: "這個瀏覽器不能錄音，請用最新版的 Chrome、Edge 或 Safari。" });
-  set({ ...IDLE, phase: "starting", session });
+  // 斷過再接：接不起來也要回到「斷了」，不能連星星都按不了
+  const resuming = state.phase === "lost" && state.session === session;
+  const take = state.take;
+  const fail = (error: string) => set(resuming ? { ...IDLE, phase: "lost", session, take, error: `${error}星星照樣可以按。` } : { ...IDLE, session, error });
+  if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) return fail("這個瀏覽器不能錄音，請用最新版的 Chrome、Edge 或 Safari。");
+  set({ ...IDLE, phase: "starting", session, take, resuming });
   // 兩個分頁同時錄會互相蓋掉
   const release = await lock();
-  if (!release) return set({ ...IDLE, session, error: "另一個分頁正在錄音。請回到那個分頁，或先把它停下來。" });
+  if (!release) return fail("另一個分頁正在錄音。請回到那個分頁，或先把它停下來。");
   let stream: MediaStream;
   try {
     // 不要消回音、不要降噪：那是給開會用的，會把遠一點的來賓當成雜音拿掉
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
   } catch (e) {
     release();
-    return set({ ...IDLE, session, error: micError(e) });
+    return fail(micError(e));
   }
   void navigator.storage?.persist?.().catch(() => false);
   const mime = pickMime();
@@ -97,12 +105,18 @@ export async function startRecording(session: string): Promise<void> {
       stop: () =>
         (ending ??= (async () => {
           clearInterval(tick);
-          if (rec.state !== "inactive") {
-            const ended = new Promise((r) => rec.addEventListener("stop", r, { once: true }));
-            rec.stop();
-            await ended;
+          try {
+            if (rec.state !== "inactive") {
+              // 等最後一小塊；瀏覽器不回應也不要一直卡著
+              const ended = new Promise((r) => (rec.addEventListener("stop", r, { once: true }), setTimeout(r, 5000)));
+              rec.stop();
+              await ended;
+            }
+            await self.chunks;
+            await saveRest(session);
+          } catch {
+            // 收尾照做，沒存進去的 tape.ts 會留在記憶體並提醒
           }
-          await self.chunks;
           stream.getTracks().forEach((t) => t.stop());
           meter.close();
           awake();
@@ -119,20 +133,29 @@ export async function startRecording(session: string): Promise<void> {
       self.t0 = performance.now();
       self.startedAt = Date.now();
     });
+    let lastChunk = 0;
     rec.addEventListener("dataavailable", (e) => {
-      if (!e.data.size) return;
       const sec = elapsed();
+      // 每 5 秒該來一塊，隔很久才來：電腦睡著或卡住過。時間不會錯（對 1A 時會補空白），但要讓人知道
+      if (sec - lastChunk > SLICE / 1000 + 5 && live === self) set({ hole: state.hole + Math.round(sec - lastChunk - SLICE / 1000) });
+      lastChunk = sec;
+      if (!e.data.size) return;
       const at = i++;
       bytes += e.data.size;
       self.chunks = self.chunks.then(async () => {
-        const kept = await addChunk(session, n, at, e.data);
-        if (!kept && !state.unsaved) set({ unsaved: true });
-        await saveTake(sec);
+        // 這一場被刪掉了：不要再存沒有主人的錄音
+        if (!getSession(session)) {
+          if (live === self && !ending) void stopRecording();
+          return dropTape(session);
+        }
+        await addChunk(session, n, at, e.data);
+        // 不等筆記存好：存不進去時它自己會再試，錄音不能跟著卡住
+        void saveTake(sec);
       });
     });
     const lost = (why: string) => {
       if (live !== self || ending) return;
-      set({ phase: "lost", level: 0, error: why });
+      set({ phase: "lost", level: 0, quiet: false, error: why });
       void self.stop();
     };
     rec.addEventListener("error", () => lost("錄音斷了。星星照樣可以按，請按「接著錄」。"));
@@ -150,20 +173,24 @@ export async function startRecording(session: string): Promise<void> {
         set({ level, sec, quiet });
       }
     }, 120);
-    await saveTake(0);
+    void saveTake(0);
     live = self;
     rec.start(SLICE);
-    set({ phase: "on", take: n, sec: 0, mic: stream.getAudioTracks()[0]?.label ?? "", error: null });
+    set({ phase: "on", resuming: false, take: n, sec: 0, mic: stream.getAudioTracks()[0]?.label ?? "", error: null });
   } catch (e) {
     stream.getTracks().forEach((t) => t.stop());
     release();
-    set({ ...IDLE, session, error: micError(e) });
+    live = null;
+    fail(micError(e));
   }
 }
 
 export async function stopRecording(): Promise<void> {
-  await live?.stop();
-  set(IDLE);
+  try {
+    await live?.stop();
+  } finally {
+    set({ ...IDLE });
+  }
 }
 
 /** 記一筆：at 不填就是現在。評論用「開始打字」的時間，不是打完的時間 */

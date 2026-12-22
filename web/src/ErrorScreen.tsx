@@ -1,6 +1,7 @@
 // 全站錯誤攔截：出錯時不會整頁變黑，改顯示說明，並可以下載自動存下來的字幕。
 import { Component, type ReactNode } from "react";
 import { downloadText } from "./lib/srt";
+import { isRecording } from "./lib/busy";
 import { loadWork, savedSrt, savedTime, workName } from "./lib/work";
 
 /** 網站更新後，舊頁面要載入的程式檔已經不在：重新整理一次就會拿到新版 */
@@ -13,6 +14,7 @@ const RELOAD_KEY = "atsub.reloadedForUpdate";
 
 /** 同一分鐘內只自動重新整理一次，避免一直重整 */
 export function reloadForUpdate(): boolean {
+  if (isRecording()) return false;
   try {
     const last = +(sessionStorage.getItem(RELOAD_KEY) ?? 0);
     if (Date.now() - last < 60_000) return false;
@@ -43,6 +45,18 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
 export function ErrorScreen({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const stale = isStaleChunkError(error);
   const work = loadWork();
+  if (isRecording())
+    return (
+      <section className="card error-screen" role="alert">
+        <h2>還在錄音，這一頁等一下再開</h2>
+        <p>這一頁現在打不開（沒有網路，或網站剛更新）。錄音沒有停。先不要重新整理，停了錄音再來。</p>
+        <div className="actions">
+          <a className="btn primary" href="#/live" onClick={onRetry}>
+            回現場筆記
+          </a>
+        </div>
+      </section>
+    );
   return (
     <section className="card error-screen" role="alert">
       <h2>{stale ? "網站剛更新，正在載入新版…" : "這一頁出了問題"}</h2>

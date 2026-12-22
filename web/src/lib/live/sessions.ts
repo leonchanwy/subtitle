@@ -1,14 +1,20 @@
 // 每一場的筆記存在這台電腦的瀏覽器（store.ts 的 kv，key 是 live.<編號>）；錄音另外存在 tape.ts。
-// 改一次就存一次：拍到一半當機、關掉分頁，記過的都還在。
+// 改一次就存一次：拍到一半當機、關掉分頁，記過的都還在。存失敗的修改留著，過幾秒自己再存。
 import { useEffect, useSyncExternalStore } from "react";
-import { kvDelete, kvGet, kvList, kvSet } from "../store";
-import type { Session } from "./notes";
+import { kvDelete, kvGet, kvList, kvSet, storageKind } from "../store";
+import { type Session, goodId } from "./notes";
 import { dropTape } from "./tape";
 
 const PREFIX = "live.";
+type Change = (s: Session) => Session;
 const cache = new Map<string, Session>();
+/** 還沒存進資料庫的修改，照順序。第一次存失敗也不會丟 */
+const pending = new Map<string, { create?: Session; changes: Change[] }>();
 let all: Session[] = [];
 let loaded = false;
+let failed = false;
+/** 資料庫打不開，退到別的地方存：以前的場次可能沒列出來 */
+let detour = false;
 const listeners = new Set<() => void>();
 const tell = () => {
   all = [...cache.values()].sort((a, b) => b.createdAt - a.createdAt);
@@ -18,15 +24,15 @@ const watch = (f: () => void) => {
   listeners.add(f);
   return () => listeners.delete(f);
 };
-
-/** 存檔失敗（空間不夠）：畫面要說 */
-let failed: string | null = null;
-export const useSaveError = () => useSyncExternalStore(watch, () => failed);
+export const useSaveFailed = () => useSyncExternalStore(watch, () => failed);
+export const useDetour = () => useSyncExternalStore(watch, () => detour);
 
 /** 同一場開在兩個分頁：一邊改了，另一邊跟著更新 */
 const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("atsub.live");
 channel?.addEventListener("message", (e: MessageEvent<string>) => {
   void kvGet<Session>(PREFIX + e.data).then((s) => {
+    // 這邊還有沒存完的：先不動，存完會換成合起來的那份
+    if (pending.has(e.data)) return;
     if (s) cache.set(e.data, s);
     else cache.delete(e.data);
     tell();
@@ -35,39 +41,77 @@ channel?.addEventListener("message", (e: MessageEvent<string>) => {
 // Node（測試）裡不要因為這條頻道一直不結束
 (channel as unknown as { unref?: () => void } | null)?.unref?.();
 
+/** 讀出來、改、存回去要一氣呵成：兩個分頁同時做會互相蓋掉 */
+const alone = <T>(id: string, f: () => Promise<T>): Promise<T> => (navigator.locks ? (navigator.locks.request(`atsub.live.${id}`, f) as Promise<T>) : f());
+
 let queue: Promise<unknown> = Promise.resolve();
 const later = <T>(f: () => Promise<T>): Promise<T> => {
   const p = queue.then(f, f);
   queue = p.catch(() => {});
   return p;
 };
-const write = (id: string, make: (now: Session | undefined) => Session | undefined) =>
+let retry: ReturnType<typeof setTimeout> | null = null;
+
+const save = (id: string): Promise<void> =>
   later(async () => {
-    // 從資料庫拿最新的再改：另一個分頁可能也改過
-    const next = make(await kvGet<Session>(PREFIX + id));
-    if (!next) return;
-    await kvSet(PREFIX + id, next);
-    channel?.postMessage(id);
-  }).then(
-    () => {
-      if (failed) {
-        failed = null;
-        tell();
-      }
-    },
-    (e) => {
-      failed = String((e as Error)?.message ?? e);
+    const todo = pending.get(id);
+    if (!todo) return;
+    try {
+      await alone(id, async () => {
+        const n = todo.changes.length;
+        const base = todo.create ?? (await kvGet<Session>(PREFIX + id));
+        // 別的分頁把這一場刪了：不要又把它寫回來
+        if (!base) {
+          pending.delete(id);
+          cache.delete(id);
+          return tell();
+        }
+        const next = todo.changes.slice(0, n).reduce((s, f) => f(s), base);
+        await kvSet(PREFIX + id, next);
+        todo.changes.splice(0, n);
+        delete todo.create;
+        if (todo.changes.length || pending.get(id) !== todo) return;
+        // 都存完了：畫面換成資料庫裡合起來的那份
+        pending.delete(id);
+        if (cache.has(id)) cache.set(id, next);
+      });
+      channel?.postMessage(id);
+      if (failed && !pending.size) failed = false;
       tell();
-    },
-  );
+    } catch {
+      failed = true;
+      tell();
+      retry ??= setTimeout(() => {
+        retry = null;
+        for (const k of pending.keys()) void save(k);
+      }, 4000);
+    }
+  });
 
 export async function loadSessions(): Promise<Session[]> {
   await queue;
+  detour = (await storageKind().catch(() => "memory")) !== "indexeddb" && typeof indexedDB !== "undefined";
+  if (!detour) await bringBack();
   const rows = await kvList<Session>(PREFIX).catch(() => []);
-  for (const [, s] of rows) if (s?.v === 1 && !cache.has(s.id)) cache.set(s.id, s);
+  // 壞掉的一筆不要拖垮整頁
+  for (const [, s] of rows) if (s?.v === 1 && goodId(s.id) && !cache.has(s.id)) cache.set(s.id, s);
   loaded = true;
   tell();
   return all;
+}
+
+/** 上次資料庫打不開時記在別的地方的，搬回來 */
+async function bringBack() {
+  try {
+    const at = `atsub.store.kv.${PREFIX}`;
+    for (const k of Object.keys(localStorage).filter((x) => x.startsWith(at))) {
+      const s = JSON.parse(localStorage.getItem(k)!) as Session;
+      if (s?.v === 1 && goodId(s.id) && !(await kvGet(PREFIX + s.id))) await kvSet(PREFIX + s.id, s);
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // 下次再搬
+  }
 }
 
 export function useSessions(): { list: Session[]; ready: boolean } {
@@ -82,23 +126,28 @@ export const getSession = (id: string) => cache.get(id);
 
 export function addSession(s: Session): Promise<void> {
   cache.set(s.id, s);
+  pending.set(s.id, { create: s, changes: [] });
   tell();
-  return write(s.id, () => s);
+  return save(s.id);
 }
 
 /** 改一場：先改畫面，再排隊存起來 */
-export function patchSession(id: string, fn: (s: Session) => Session): Promise<void> {
+export function patchSession(id: string, fn: Change): Promise<void> {
   const now = cache.get(id);
   if (!now) return Promise.resolve();
   const at = Date.now();
-  const apply = (s: Session): Session => ({ ...fn(s), updatedAt: at });
-  cache.set(id, apply(now));
+  const change: Change = (s) => ({ ...fn(s), updatedAt: at });
+  cache.set(id, change(now));
+  const p = pending.get(id) ?? { changes: [] };
+  p.changes.push(change);
+  pending.set(id, p);
   tell();
-  return write(id, (saved) => apply(saved ?? now));
+  return save(id);
 }
 
 export async function dropSession(id: string): Promise<void> {
   cache.delete(id);
+  pending.delete(id);
   tell();
   await later(async () => {
     await kvDelete(PREFIX + id);
@@ -110,7 +159,8 @@ export async function dropSession(id: string): Promise<void> {
 /** 測試用：忘掉記憶體裡的 */
 export function forgetForTests() {
   cache.clear();
+  pending.clear();
   loaded = false;
-  failed = null;
+  failed = false;
   tell();
 }

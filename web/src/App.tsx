@@ -1,5 +1,5 @@
 import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
-import { KeyDrawer, openKeys, useKeyCount } from "./components";
+import { KeyDrawer, openKeys, useKeyCount, useLeaveWarning } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
 import Home, { SLOGAN } from "./pages/Home";
 import { IconClapper, IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
@@ -69,6 +69,8 @@ export default function App() {
   const history = useHistoryStatus();
   const runState = useRunState();
   const recording = useRecording();
+  // 放在最外層：錄到一半切到別頁，關分頁一樣要問
+  useLeaveWarning(!!recording);
   // 做完、沒做完的標示，回去看過就拿掉
   useEffect(() => {
     if (path === "transcribe" && (runState === "done" || runState === "failed")) setRunState("off");
@@ -88,7 +90,7 @@ export default function App() {
     // 做字幕的時候標題顯示進度；人在別的分頁時顯示「好了」，回來再換
     if (runState === "running" || (runState !== "off" && document.hidden)) return;
     // 錄音的時候標題由那一頁決定
-    if (recording) return void (document.title = "● 錄音中 · 現場筆記");
+    if (recording) return void (document.title = recording === "lost" ? "⚠ 錄音斷了 · 現場筆記" : "● 錄音中 · 現場筆記");
     document.title = route ? `${route.label} · Audit 網頁版` : `${SLOGAN.replace("。", "")} · Audit 網頁版`;
   }, [route, runState, recording]);
 
@@ -157,7 +159,7 @@ export default function App() {
                   </span>
                   {r.label}
                   {r.path === "transcribe" && path !== "transcribe" && runState !== "off" && <span className={`pill ${runState === "failed" ? "warn" : "accent"}`}>{{ running: "製作中", failed: "沒做完", done: "好了" }[runState]}</span>}
-                  {r.path === "live" && recording && <span className="pill rec">錄音中</span>}
+                  {r.path === "live" && recording && <span className="pill rec">{recording === "lost" ? "錄音斷了" : "錄音中"}</span>}
                   {r.path === "history" && history && history.count > 0 && (
                     <span className={`pill ${history.over || history.diskNear ? "warn" : ""}`} title={history.over ? "超過保留上限，請清理" : undefined}>
                       {history.over ? `${history.count} 筆・請清理` : history.count}
