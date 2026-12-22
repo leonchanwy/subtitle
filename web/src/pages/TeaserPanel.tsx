@@ -62,7 +62,7 @@ export default function TeaserPanel({ id, file, cues, ccy, video, wait }: { id: 
       {!!list?.length && (
         <>
           <p className="hint">
-            Claude 挑了 {list.length} 段，先勾了它最看好的。拿你們以前的 26 集試過，十段大約有四段剪輯也會挑，沒中的不一定不好。
+            Claude 挑了 {list.length} 段。拿以前的 26 集試過：「最看好」的大約一半剪輯也會挑，其他的少很多。沒中的不一定不好，頭尾也可能要自己修。
             <button className="link-btn" onClick={() => setAgain(!again)}>
               {again ? "不重新挑了" : "重新挑"}
             </button>
@@ -74,7 +74,10 @@ export default function TeaserPanel({ id, file, cues, ccy, video, wait }: { id: 
                   <input type="checkbox" checked={c.on} onChange={() => change(list.map((x, i) => (i === k ? { ...x, on: !x.on } : x)))} aria-label={`放「${c.text.slice(0, 20)}」`} />
                 </label>
                 <div>
-                  <strong>{c.text}</strong>
+                  <strong>
+                    {c.text}
+                    {c.rank <= 3 && <span className="guess hot">最看好</span>}
+                  </strong>
                   <small>
                     {formatClock(c.start)}（{Math.round(c.end - c.start)} 秒）{c.why && ` · ${c.why}`}
                   </small>

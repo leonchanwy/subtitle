@@ -1,8 +1,9 @@
 // 防止字幕遺失：自動存檔、錯誤畫面
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
-import { ErrorBoundary, isStaleChunkError } from "../ErrorScreen";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ErrorBoundary, isStaleChunkError, reloadAgain } from "../ErrorScreen";
+import { setBusy } from "../lib/busy";
 import { clearHistory, listHistory } from "../lib/history";
 import { kvSet } from "../lib/store";
 import { WORK_KEY, clearWork, loadWork, markDownloaded, sameFile, saveWork, savedSrt, workSaved } from "../lib/work";
@@ -66,6 +67,21 @@ describe("錯誤畫面", () => {
   it("網站更新後載不到舊檔案算是要重新整理的錯誤", () => {
     expect(isStaleChunkError(new TypeError("Failed to fetch dynamically imported module: https://x/assets/Translate-abc.js"))).toBe(true);
     expect(isStaleChunkError(new Error("別的錯"))).toBe(false);
+  });
+  it("換版時新檔案還沒到：重新整理一次還不行就再試，最多十次，隔一分鐘重新算", () => {
+    vi.useFakeTimers();
+    sessionStorage.clear();
+    let n = 0;
+    vi.stubGlobal("location", { ...window.location, reload: () => n++ });
+    for (let i = 0; i < 14; i++) (reloadAgain(), vi.advanceTimersByTime(8000));
+    expect(n).toBe(10);
+    vi.advanceTimersByTime(120_000);
+    expect(reloadAgain()).toBe(true);
+    setBusy("laugh", true);
+    expect(reloadAgain()).toBe(false);
+    setBusy("laugh", false);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
   it("頁面丟出錯誤時不會整頁空白，可以下載自動存的字幕", async () => {
     saveWork(work);

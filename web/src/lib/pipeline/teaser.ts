@@ -1,9 +1,9 @@
 // 片頭預告：請訂閱的 Claude 讀整集字幕，列出幾段最該放在開頭的爆點；人勾、排，再交給 Claude 在 Premiere 接好。
-// 2026-12-23 拿 26 集考過（sweetice-research 的 020）：只看正片字幕挑的段落，37% 就是剪輯當時挑的；隨便挑一樣長的是 10%，外掛用關鍵字找的是 15%。
-// 排第一的將近一半會中。沒中不代表不好，所以是候選，由人決定。
+// 2026-12-23 拿 26 集考過（sweetice-research 的 020）：考的就是這裡的指令和讀法，先勾起來的幾段 45% 碰到剪輯當時挑的；隨便挑一樣長的是 10%，外掛用關鍵字找的是 15%。
+// 它排前三的大約一半會中，第五名以後只有一成多，所以畫面上標出前三名。改提示詞、段數要換一批新的影片重考。沒中不代表不好，由人決定；頭尾也常常要自己修。
 import { type Cue, codeOf, cutFrom, highlightsInput, spoken } from "./highlights";
 
-export type TeaserClip = { start: number; end: number; text: string; why: string; /** 要放進預告 */ on: boolean };
+export type TeaserClip = { start: number; end: number; text: string; why: string; /** 要放進預告 */ on: boolean; /** Claude 排第幾，1 最看好 */ rank: number };
 
 /** 請 Claude 列幾段；剪輯的預告中位數是 6 到 7 段、每段 3 秒左右 */
 const COUNT = 8;
@@ -31,7 +31,7 @@ export function teaserAsk(all: Cue[], ccy: boolean): string {
   ].join("\n\n");
 }
 
-/** 讀貼回來的回答；照正片的順序排（剪輯七成是這樣排的），先勾 Claude 排在前面的，湊到大約 30 秒 */
+/** 讀貼回來的回答；照正片的順序排（剪輯相鄰的兩段，七成是往後走），先勾 Claude 排在前面的，湊到大約 30 秒 */
 export function readTeaser(text: string, all: Cue[], before?: Cue[]): TeaserClip[] {
   if (!text.trim()) throw new Error("還沒有複製到東西。到 Claude 按回答右上角的複製，再回來貼上。");
   if (text.includes(HEAD)) throw new Error("這是要給 Claude 的指令，不是它的回答。先貼到 Claude 送出，等它答完再複製。");
@@ -58,7 +58,7 @@ export function readTeaser(text: string, all: Cue[], before?: Cue[]): TeaserClip
     ids.forEach((i) => used.add(i));
     const on = sec < FIRST_SEC - 3;
     if (on) sec += end - start;
-    out.push({ start, end, text: ids.map((i) => cues[i].text.replace(/\s*\n\s*/g, " ")).join(" / "), why: typeof r?.why === "string" ? r.why.trim() : "", on });
+    out.push({ start, end, text: ids.map((i) => cues[i].text.replace(/\s*\n\s*/g, " ")).join(" / "), why: typeof r?.why === "string" ? r.why.trim() : "", on, rank: out.length + 1 });
   }
   if (!out.length) throw new Error("看不懂這個回答。到 Claude 按程式碼右上角的複製，整段貼回來。");
   return out.sort((x, y) => x.start - y.start);

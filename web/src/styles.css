@@ -3783,7 +3783,9 @@ button.watch-line:hover {
   gap: 2px;
 }
 .highlights.teaser .hint .link-btn {
-  margin-left: 8px;
+  min-height: 0;
+  margin: 0 0 0 8px;
+  padding: 0;
 }
 .highlights .play {
   display: grid;
