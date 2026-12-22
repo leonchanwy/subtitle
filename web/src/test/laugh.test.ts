@@ -64,6 +64,13 @@ describe("笑聲放進筆記", () => {
     const { lines } = readSheet("0100\n他遲到兩小時\n真的嗎\n0500\n結束", 600);
     expect(sheetWithMarks(lines, [], s.sync!.laughs)).toContain("〔笑 4 秒，大約在 0:01:05〕");
   });
+  it("整份沒寫時間的文字稿：笑聲不放（不知道是哪一句），星星放最後", () => {
+    const { lines } = readSheet("歡迎來到節目\n他遲到兩小時\n結束", 600);
+    const star = { mark: { id: "a", kind: "star" as const, at: 0, take: 1, t: 1, text: "好笑" }, full: 60, guess: false };
+    const out = sheetWithMarks(lines, [star], s.sync!.laughs);
+    expect(out).not.toContain("〔笑");
+    expect(out.split("\n").at(-1)).toContain("★");
+  });
   it("給剪輯師的：說清楚是電腦聽的、不代表要留", () => {
     const t = editorNotes(s);
     expect(t).toContain("0:01:05　笑 4 秒");
@@ -83,7 +90,10 @@ describe("笑聲放進筆記", () => {
   });
   it("備份帶笑聲的時間；備份之後才找到的要提醒再備份", () => {
     expect(JSON.parse(backupJson(s)).laughs1A).toEqual([[65, 4.2, 3], [200, 1, 0.1]]);
-    expect(needsBackup(s)).toBe(true);
-    expect(needsBackup({ ...s, backupAt: 10 })).toBe(false);
+    // 只放 1A 來聽的，不見了重放就好，不叫人備份；有星星的才要
+    expect(needsBackup(s)).toBe(false);
+    const starred = { ...s, marks: [{ id: "a", kind: "star" as const, at: 1, take: null, t: null, text: "" }] };
+    expect(needsBackup(starred)).toBe(true);
+    expect(needsBackup({ ...starred, backupAt: 10 })).toBe(false);
   });
 });

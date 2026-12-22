@@ -1,6 +1,6 @@
 // 放 1A 進來 → 解出聲音 → 每一段現場錄音各自對。全部在瀏覽器裡做，聲音不會上傳。
 import { decodeToMono16k } from "../audio";
-import type { Session, SyncInfo } from "./notes";
+import { type Session, type SyncInfo, taped } from "./notes";
 import type { SyncResult } from "./sync";
 import { readTake } from "./tape";
 
@@ -24,7 +24,7 @@ function worker(onProgress: (v: number) => void) {
 }
 
 export async function alignSession(s: Session, file: File, onProgress: (value: number, label: string) => void): Promise<SyncInfo> {
-  const takes = s.takes.filter((t) => t.bytes > 0);
+  const takes = taped(s);
   // 按過記號卻沒有錄音，對不了時間；什麼都沒有的，就是只拿 1A 來聽
   if (!takes.length && s.marks.length) throw new Error("這一場沒有錄音，沒辦法對時間。");
   onProgress(0, "讀 1A 的聲音");

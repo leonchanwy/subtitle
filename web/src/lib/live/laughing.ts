@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import type { LaughIn, LaughOut } from "../../workers/laugh.worker";
 import { decodeToMono16k } from "../audio";
+import { setBusy } from "../busy";
 import type { Laugh } from "../laugh/find";
 import { getSession, patchSession } from "./sessions";
 
@@ -15,6 +16,7 @@ let version = 0;
 const watchers = new Set<() => void>();
 const tell = () => {
   version++;
+  setBusy("laugh", !!now || queue.length > 0);
   watchers.forEach((f) => f());
 };
 

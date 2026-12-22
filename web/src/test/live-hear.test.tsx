@@ -7,6 +7,7 @@ import App from "../App";
 import { reloadForUpdate } from "../ErrorScreen";
 import { forgetHearingForTests, stopHearing } from "../lib/live/hearing";
 import type { Session } from "../lib/live/notes";
+import { forgetAligningForTests } from "../lib/live/aligning";
 import { findSessionLaughs, stopLaughing } from "../lib/live/laughing";
 import { SHEET, forgetForTests, getSession, loadSessions, patchSession } from "../lib/live/sessions";
 import type { Heard } from "../lib/sense/listen";
@@ -61,6 +62,8 @@ beforeEach(async () => {
   setBackend(memoryBackend());
   forgetForTests();
   forgetHearingForTests();
+  forgetAligningForTests();
+  for (const id of ["s1", "a", "b", "c"]) stopLaughing(id);
   Object.assign(fake, { model: true, sec: 100, calls: 0 });
   Object.assign(laugh, { fail: false, wait: false, jobs: [] });
   vi.stubGlobal("Worker", LaughWorker);
@@ -212,6 +215,100 @@ describe("沒有現場錄音，只放 1A", () => {
     await drop("新的.mp3");
     await until(() => has("這次沒辦法找大家笑的地方"));
     expect(has("寫剪輯腳本")).toBe(true);
+  });
+});
+
+describe("笑聲不會無聲無息不見", () => {
+  const button = (t: string) => [...box.querySelectorAll("button")].find((b) => b.textContent!.includes(t))!;
+  const click = (t: string) => act(async () => button(t).click());
+  const to = (h: string) => act(async () => void (window.location.hash = h));
+  const only1A = () => act(async () => void (await patchSession("s1", (x) => ({ ...x, takes: [], marks: [], sync: undefined }))));
+  const put = async (name: string, size = "x") => {
+    const input = box.querySelector<HTMLInputElement>("input[type=file]")!;
+    Object.defineProperty(input, "files", { configurable: true, value: [new File([size], name, { lastModified: 5 })] });
+    await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+    await settle();
+  };
+
+  it("還在找就去複製：第 4 步會說還在找；這時候網頁不會自己重新整理", async () => {
+    laugh.wait = true;
+    await only1A();
+    await to("#/live/s1/3");
+    await put("1A.mp3");
+    await until(() => laugh.jobs.length === 1);
+    expect(reloadForUpdate()).toBe(false);
+    await click("寫剪輯腳本");
+    await until(() => has("還在找大家笑的地方，找完再複製"));
+    await act(async () => laugh.jobs[0]());
+    await until(() => !has("還在找大家笑的地方"));
+    expect(has("還沒找大家笑的地方")).toBe(false);
+  });
+  it("讀 1A 的時候換頁：不會停，回來已經放好", async () => {
+    await only1A();
+    await to("#/live/s1/3");
+    const input = box.querySelector<HTMLInputElement>("input[type=file]")!;
+    Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], "1A.mp3")] });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      window.location.hash = "#/sync";
+    });
+    await until(() => !!getSession("s1")?.sync?.laughs);
+    await to("#/live/s1/3");
+    await until(() => has("電腦聽到大家笑了 1 次"));
+  });
+  it("想聽再放一次同一個檔：找好的笑聲留著，不重找；換了檔才重找", async () => {
+    await only1A();
+    await to("#/live/s1/3");
+    await put("1A.mp3");
+    await until(() => !!getSession("s1")?.sync?.laughs);
+    const { at, laughsAt } = getSession("s1")!.sync!;
+    laugh.wait = true;
+    await put("1A.mp3");
+    await until(() => has("放好了"));
+    expect(getSession("s1")!.sync).toMatchObject({ at, laughsAt });
+    expect(laugh.jobs).toHaveLength(0);
+    await put("1A.mp3", "內容改過");
+    await until(() => laugh.jobs.length === 1);
+    expect(getSession("s1")!.sync!.laughs).toBeUndefined();
+  });
+  it("換了 1A：舊檔聽出來的文字稿不能直接交給 Claude", async () => {
+    await kvSet(`${SHEET}s1`, { text: "1\n00:00:10,000 --> 00:00:12,000\n大家好\n", heard: true, of: { name: "放錯的.mp3", sec: 40 } });
+    await act(async () => root.unmount());
+    forgetHearingForTests();
+    root = createRoot(box);
+    await act(async () => root.render(<App />));
+    await until(() => has("這份文字稿是聽舊的 1A"));
+    expect(button("打開 Claude").disabled).toBe(true);
+    await click("內容一樣，繼續用");
+    expect(button("打開 Claude").disabled).toBe(false);
+  });
+  it("放好 1A 之後又錄音：說還沒對時間，不說「不在 1A 裡」", async () => {
+    await act(async () => void (await patchSession("s1", (x) => ({ ...x, sync: { ...x.sync!, at: 50 }, takes: [...x.takes, { n: 2, startedAt: 9e8, sec: 9, mime: "audio/webm", bytes: 9 }], marks: [{ id: "z", kind: "star" as const, at: 9e8, take: 2, t: 1, text: "新的" }] }))));
+    await until(() => has("新的星星還沒對時間"));
+    await to("#/live/s1/3");
+    await until(() => has("放 1A 之後又錄了 1 段"));
+    expect(has("對好了")).toBe(false);
+    const { editorNotes } = await import("../lib/live/notes");
+    expect(editorNotes(getSession("s1")!)).toContain("還有 1 個記號是放 1A 之後才按的，還沒對時間");
+    expect(editorNotes(getSession("s1")!)).not.toContain("不在 1A 裡");
+  });
+  it("連點兩下「直接放 1A」：只開一場；還沒放好就重新打開，停在放 1A 那一步", async () => {
+    await to("#/live");
+    await until(() => has("今天拍哪一場"));
+    const name = box.querySelector<HTMLInputElement>('input[placeholder^="例如"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "連點");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const b = button("直接放 1A");
+    await act(async () => (b.click(), b.click()));
+    await until(() => has("沒有現場錄音也可以放"));
+    const mine = (await loadSessions()).filter((s) => s.title === "連點");
+    expect(mine).toHaveLength(1);
+    await to("#/live");
+    await until(() => has("今天拍哪一場"));
+    await to(`#/live/${mine[0].id}`);
+    await until(() => box.querySelector('[aria-current="step"]')?.textContent?.includes("對 1A") ?? false);
   });
 });
 

@@ -1,7 +1,7 @@
 // 全站錯誤攔截：出錯時不會整頁變黑，改顯示說明，並可以下載自動存下來的字幕。
 import { Component, type ReactNode } from "react";
 import { downloadText } from "./lib/srt";
-import { isListening, isRecording } from "./lib/busy";
+import { isBusy, isListening, isRecording } from "./lib/busy";
 import { loadWork, savedSrt, savedTime, workName } from "./lib/work";
 
 /** 網站更新後，舊頁面要載入的程式檔已經不在：重新整理一次就會拿到新版 */
@@ -14,7 +14,7 @@ const RELOAD_KEY = "atsub.reloadedForUpdate";
 
 /** 同一分鐘內只自動重新整理一次，避免一直重整 */
 export function reloadForUpdate(): boolean {
-  if (isRecording() || isListening()) return false;
+  if (isRecording() || isListening() || isBusy()) return false;
   // 沒有網路：重新整理只會整頁不見
   if (navigator.onLine === false) return false;
   try {
