@@ -77,7 +77,8 @@ describe("排成一句一行", () => {
 
 describe("幾個一起聽", () => {
   it("看核心和記憶體決定開幾個", () => {
-    expect([howMany(8, 8), howMany(4, 8), howMany(16, 4), howMany(2, 2), howMany(1, 8)]).toEqual([3, 2, 2, 1, 1]);
+    expect([howMany(8, 8), howMany(4, 8), howMany(16, 4), howMany(2, 2), howMany(1, 8)]).toEqual([2, 2, 2, 1, 1]);
+    expect(howMany(8, 16)).toBe(3);
   });
 
   const manifest = { version: "x", size: 1, sha256: "", parts: [] } as Manifest;
@@ -101,7 +102,7 @@ describe("幾個一起聽", () => {
         postMessage(m: SenseIn) {
           setTimeout(() => {
             if (this.dead) return;
-            if (m.type === "open") this.onmessage!({ data: openFails(this.n) ? { type: "error", message: "記憶體不夠" } : { type: "ready" } });
+            if (m.type === "open") this.onmessage!({ data: openFails(this.n) ? { type: "error", message: "Can't create a session. ERROR_MESSAGE: std::bad_alloc" } : { type: "ready" } });
             else if (silent(this.n, m.id)) return;
             else if (hearFails(this.n, m.id)) this.onmessage!({ data: { type: "error", id: m.id, message: "掛了" } });
             else this.onmessage!({ data: { type: "heard", id: m.id, cues: [{ start: m.offset, end: m.offset + 1, text: `第${m.id}段` }] } });
@@ -121,18 +122,32 @@ describe("幾個一起聽", () => {
   it("分給三個聽，照時間接回來", async () => {
     fake(() => false, () => false);
     const c = await run(3);
-    expect(c.map((x) => x.text)).toEqual(want);
+    expect(c.missed).toEqual([]);
+    expect(c.cues.map((x) => x.text)).toEqual(want);
     expect(made).toBe(3);
   });
   it("只開得起一個、聽到一半掛一個：剩下的補完，不會少一段", async () => {
     fake((n) => n >= 1 && n < 3, () => false);
-    expect((await run(3)).map((x) => x.text)).toEqual(want);
+    expect((await run(3)).cues.map((x) => x.text)).toEqual(want);
     fake(() => false, (n, id) => n === 0 && id >= 2);
-    expect((await run(1)).map((x) => x.text)).toEqual(want);
+    expect((await run(1)).cues.map((x) => x.text)).toEqual(want);
+  });
+  it("有一段怎麼聽都出錯：其他的照樣留下，說是哪一段", async () => {
+    fake(() => false, (_, id) => id === 3);
+    const c = await run(2);
+    expect(c.cues.map((x) => x.text)).toEqual(want.filter((_, i) => i !== 3));
+    expect(c.missed).toHaveLength(1);
+    expect(c.missed[0].from).toBeCloseTo(pieces(pcm)[3].from / RATE);
+  });
+  it("聽到快完，剩下的都開不起來：留下聽好的", async () => {
+    fake((n) => n >= 1, (n, id) => n === 0 && id === want.length - 1);
+    const c = await run(1);
+    expect(c.cues).toHaveLength(want.length - 1);
+    expect(c.missed).toHaveLength(1);
   });
   it("一個都開不起來：說原因，不會一直等", async () => {
     fake(() => true, () => false);
-    await expect(run(2)).rejects.toThrow("記憶體不夠");
+    await expect(run(2)).rejects.toThrow("記憶體不夠。請關掉其他分頁");
   });
   it("按停就停，不等這一段聽完，背景程式都關掉", async () => {
     fake(() => false, () => false);
@@ -155,7 +170,7 @@ describe("幾個一起聽", () => {
     const p = run(2);
     await vi.advanceTimersByTimeAsync(200_000);
     vi.useRealTimers();
-    expect((await p).map((x) => x.text)).toEqual(want);
+    expect((await p).cues.map((x) => x.text)).toEqual(want);
   });
 });
 

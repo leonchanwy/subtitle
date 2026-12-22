@@ -232,12 +232,15 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       });
       const pcm = await decodeToMono16k(f);
       if (!mine()) return;
-      const cues = await listen(pcm, model, { signal: me.signal, onProgress: (p) => mine() && setHearing(p) });
+      const { cues, missed } = await listen(pcm, model, { signal: me.signal, onProgress: (p) => mine() && setHearing(p) });
       if (!mine()) return;
       if (!cues.length) throw new Error("沒有聽到有人講話。請確認放的是 1A 的聲音。");
       setSheet({ text: cuesToText(cues.map((c) => ({ ...c, text: tw(c.text) }))), heard: true });
+      if (missed.length) setHearError(`其他都聽好了，但有 ${missed.length} 小段沒聽到：${missed.map((m) => `${hms(m.from)} 到 ${hms(m.to)}`).join("、")}。這幾段請自己補，或關掉其他程式再聽一遍。`);
     } catch (e) {
-      if (mine()) setHearError((e as Error)?.name === "AbortError" ? null : `聽寫沒有完成：${(e as Error)?.message ?? e}`);
+      const show = mine();
+      me.abort(); // 不管哪裡出錯，背景都不要再繼續聽
+      if (show) setHearError((e as Error)?.name === "AbortError" ? null : `聽寫沒有完成：${(e as Error)?.message ?? e}`);
     } finally {
       if (ear.current === me) setHearing(null);
     }
@@ -764,7 +767,7 @@ function Write({
             <p className="hint">
               不花錢、不用 key，聲音不會上傳。{!model.have && `第一次要下載 ${Math.round(totalBytes(model.m) / 1048576)} MB 的聽寫程式。`}會有錯字，看得懂在講什麼就好；<b>馬來話聽不懂</b>，馬來話多的集數請用自己的文字稿。
               <br />
-              聽寫用的是 FunAudioLLM 的 SenseVoice 模型。
+              聽寫用的是 FunAudioLLM 的 SenseVoice 模型（<a href="./licenses.txt" target="_blank" rel="noreferrer">授權</a>）。
             </p>
           </>
         )}
