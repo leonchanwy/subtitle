@@ -3552,6 +3552,15 @@ button.watch-line:hover {
 .final small {
   color: var(--muted);
 }
+/* 第二種也常用的下載：比主要的小一號 */
+.final.second {
+  margin-top: -6px;
+}
+.final.second .btn {
+  min-height: 46px;
+  padding: 10px 26px;
+  font-size: 16px;
+}
 
 /* 看一遍要看得到畫面：這一步用整個寬度，標題收起來 */
 @media (min-width: 1000px) {
@@ -3656,8 +3665,12 @@ button.watch-line:hover {
 }
 .output-cards {
   display: grid;
+  width: 100%;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+.output-cards.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .output-card {
   display: grid;

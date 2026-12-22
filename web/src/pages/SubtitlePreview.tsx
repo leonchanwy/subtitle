@@ -212,6 +212,8 @@ export default function SubtitlePreview({
     /** 說過沒問題的句子（lib/watch.ts 的 stopKey），存在存檔裡，下次不再停 */
     ok: ReadonlySet<string>;
     onOk: (key: string) => void;
+    /** 分不出是哪種語言的句子要不要停下來問 */
+    askLang: boolean;
     next: WatchNext;
   };
 }) {
@@ -1035,7 +1037,7 @@ export default function SubtitlePreview({
 
   // ---------- 看一遍 ----------
 
-  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, watch.ok) : new Map<number, string>()), [watching, cues, watch?.issues, watch?.ok]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, watch.ok, watch.askLang) : new Map<number, string>()), [watching, cues, watch?.issues, watch?.ok, watch?.askLang]); // eslint-disable-line react-hooks/exhaustive-deps
   const lastEnd = cues[cues.length - 1]?.end ?? 0;
   /** 影片和聲音都播不了：沒辦法自動停，改成一句一句直接問 */
   const dead = !!mediaError && !fallback;

@@ -469,6 +469,9 @@ describe("沒有一家聽到的數字要請人聽", () => {
     expect(odd(["六点三十"], "6:30")).toBeNull();
     expect(odd(["三點二十分"], "3點20分")).toBeNull();
     expect(odd(["四百", "十百"], "RM400")).toBeNull();
+    // 兩個價錢連著講：不能黏成一個怪數字
+    expect(odd(["兩塊半 五塊半"], "RM2.50 RM5.50")).toBeNull();
+    expect(odd(["兩塊半五塊二"], "RM2.50 RM5.20")).toBeNull();
     expect(odd(["我們去夜市"], "我們一起去夜市")).toBeNull();
   });
   it("真的不一樣才標；外語句比不出來，不標", () => {

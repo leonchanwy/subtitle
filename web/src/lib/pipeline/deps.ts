@@ -6,6 +6,7 @@ import { LINES_PER_MINUTE, THIRD_SHARE, judgeCost, judgeCostFor, listenCost, stt
 import { setClientOverridesForTests } from "../llm";
 import { type TimeRange, rangesSeconds } from "../ranges";
 import { type ProviderId, getProvider } from "../transcribe";
+import { type PipelineBreaker, breakerFor } from "./breaks";
 import type { RelistenProvider } from "../relisten";
 import { COMPOSE_PLANS, type ComposePlan, type PipelineComposer, createComposer } from "./compose";
 import { JUDGE_MODEL } from "./judge";
@@ -61,6 +62,8 @@ export type DepsChoice = {
   /** 重聽、Opus 判斷的思考程度 */
   listenThinking?: "low" | "medium" | "high";
   judgeEffort?: "low" | "medium" | "high";
+  /** 先請便宜的模型建議在哪裡換行（Preset.aiBreaks） */
+  aiBreaks?: boolean;
   /** 平衡：Gemini 走半價慢速通道（要付費額度；通道滿了自動改走原價） */
   flex?: boolean;
   /** 轉錄語言：zh+ms 是華馬混講（預設），其他照 transcribe.ts 的 LANGUAGES */
@@ -83,6 +86,7 @@ export type RunDeps = PipelineDeps & {
   listener: PipelineListener | null;
   judge: PipelineJudge | null;
   composer: PipelineComposer | null;
+  breaker: PipelineBreaker | null;
   notes: string[];
 };
 
@@ -205,7 +209,23 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
     };
   }
 
-  return { main: transcriber(mainId, mainKey, c), second, third, listener, judge, composer, notes };
+  let breaker = c.aiBreaks ? breakerFor(keys, { sleep: c.sleep }) : null;
+  if (breaker && c.fetch) {
+    const inner = breaker;
+    breaker = {
+      ...inner,
+      run: async (words, o) => {
+        setClientOverridesForTests({ fetch: c.fetch });
+        try {
+          return await inner.run(words, o);
+        } finally {
+          setClientOverridesForTests({});
+        }
+      },
+    };
+  }
+
+  return { main: transcriber(mainId, mainKey, c), second, third, listener, judge, composer, breaker, notes };
 }
 
 // ---------- 費用估算 ----------
@@ -226,7 +246,7 @@ export type RunEstimate = {
  */
 export function estimateRun(
   input: { duration: number; ranges: TimeRange[] | null; /** 重用已經有的結果：那一步不算錢；third 是第三家，heard 是重聽 */ reuse?: { main?: boolean; second?: boolean; third?: boolean; heard?: boolean } },
-  deps: Pick<RunDeps, "main" | "second" | "third" | "judge"> & { listener?: PipelineListener | null; composer?: PipelineComposer | null },
+  deps: Pick<RunDeps, "main" | "second" | "third" | "judge"> & { listener?: PipelineListener | null; composer?: PipelineComposer | null; breaker?: PipelineBreaker | null },
 ): RunEstimate {
   const seconds = input.ranges?.length ? Math.min(input.duration, rangesSeconds(input.ranges)) : input.duration;
   const minutes = seconds / 60;
@@ -240,6 +260,7 @@ export function estimateRun(
       label: `第三家 ${t(deps.third)}${all ? "" : `（假設重聽 ${Math.round(THIRD_SHARE * 100)}% 的時間）`}`,
       usd: input.reuse?.third ? 0 : sttCost(deps.third.provider as ProviderId, deps.third.model, minutes * (all ? 1 : THIRD_SHARE)),
     });
+  if (deps.breaker) parts.push({ stage: "align", label: `斷句 ${t(deps.breaker)}`, usd: deps.breaker.estimate(minutes) });
   if (deps.listener) parts.push({ stage: "relisten", label: `重聽 ${t(deps.listener)}`, usd: input.reuse?.heard ? 0 : listenCost(minutes, deps.listener.model) });
   if (deps.judge) parts.push({ stage: "judge", label: `判斷 ${deps.judge.model}`, usd: judgeCost(minutes, { second: !!deps.second, third: !!deps.third, thirdAll: all, listener: !!deps.listener }) });
   if (deps.composer) parts.push({ stage: "judge", label: `邊聽邊寫 ${t(deps.composer)}`, usd: deps.composer.estimate(Math.round(minutes * LINES_PER_MINUTE), minutes) });

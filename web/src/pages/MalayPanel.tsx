@@ -16,7 +16,7 @@ import { translationSetup } from "../lib/pipeline/translateSetup";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
 import { type OutLang, outLang } from "../lib/output";
 import { lacksZh, otherSystemPrompt, translateOther } from "../lib/pipeline/translateOther";
-import { type PresetId, getPreset } from "../lib/presets";
+import { type PresetId, getPreset, isCcy } from "../lib/presets";
 import { lockedSystemPrompt } from "../lib/zhms";
 
 /**
@@ -34,7 +34,7 @@ const ASK_KINDS: ReadonlySet<string> = new Set(["msPunct", "msCase", "msWord", "
 const PICK: ApiProvider[] = ["OpenAI", "Claude", "Gemini"];
 const providerFor = (keys: Keys): ApiProvider => PICK.find((p) => !!keys[KEY_OF[p]]) ?? "OpenAI";
 /** CCY 長影片的定稿：雙語的中文行用全中文 */
-const zhRowOf = (id: PresetId, fromZh = false): ZhRowChoice => (fromZh || id === "ccy-long" ? "zh" : "source");
+const zhRowOf = (id: PresetId, fromZh = false): ZhRowChoice => (fromZh || isCcy(id) ? "zh" : "source");
 
 /** AI 寫不出來、留給人填的 */
 const blank = (t: LineRecord["ms"]) => !!t?.unsure && !t.text?.trim() && !t.stale;

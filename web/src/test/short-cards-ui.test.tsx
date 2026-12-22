@@ -122,7 +122,7 @@ describe("短影片的兩個風格", () => {
     expect(container.textContent).toContain("創作短片");
     expect(container.textContent).toContain("節目短片");
     await clickText("節目短片");
-    expect(container.textContent).toContain("只用全形問號");
+    expect(container.textContent).toContain("寫法、斷句、馬來文都照 CCY 長影片");
     expect(localStorage.getItem("atsub.preset")).toBe("short-show");
     expect(container.textContent).toContain("量自最近 10 支節目短片");
     expect(field("規則：小字字級").value).toBe("46");
@@ -164,10 +164,9 @@ describe("短影片的兩個風格", () => {
     await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
 
-    // 短影片多一個「字卡」步驟
-    expect(Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent)).toEqual(["準備", "看一遍", "字卡Beta", "下載"]);
-    // 字卡還是試用版：步驟和匯出 Premiere 都標 Beta
-    expect(container.querySelector(".stepper li:nth-child(3) .pill.beta")?.textContent).toBe("Beta");
+    // 和長片一樣三步；字卡要用才從下載頁打開
+    const steps = () => Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent);
+    expect(steps()).toEqual(["準備", "看一遍", "下載"]);
     const cues = Array.from(container.querySelectorAll<HTMLInputElement>(".cue-text")).map((i) => i.value);
     expect(cues).toEqual(["為什麼你們不愛喝氣泡水", "它喝起來就有一點", "海鹽的味道"]);
     // 預覽照創作短片畫：小字 54 px（畫面寬 5%）、中心在 73%
@@ -178,8 +177,11 @@ describe("短影片的兩個風格", () => {
     expect(dialog.style.top).toBe("72.92%");
     expect(container.querySelector('[data-testid="sub-overlay"]')).toBeNull();
 
-    await clickText("下一步：字卡");
-    await wait(() => container.textContent!.includes("加字卡"));
+    await clickText("去下載");
+    await wait(() => container.textContent!.includes("字卡（Beta）"));
+    await clickText("加字卡");
+    // 字卡還是試用版：打開時步驟列才出現，標 Beta
+    expect(steps()).toEqual(["準備", "看一遍", "字卡Beta", "下載"]);
     expect(container.textContent).toContain("還沒有字卡");
 
     // 自己加一張，改字、改種類，再刪掉
@@ -210,9 +212,10 @@ describe("短影片的兩個風格", () => {
     // 字卡存在瀏覽器
     expect(JSON.parse(localStorage.getItem("atsub.shortCards")!).extras).toHaveLength(2);
 
-    await clickText("下一步：下載");
+    await clickText("回到下載");
     await wait(() => !!container.querySelector('section[aria-label="下載"]'));
-    expect(container.textContent).toContain("匯出給 Premiere");
+    expect(steps()).toEqual(["準備", "看一遍", "下載"]);
+    expect(container.textContent).toContain("已加 2 張");
     expect(container.textContent).toContain("web/docs/premiere-export.md");
     await setValue(field<HTMLSelectElement>("影格率"), "25");
     await clickText("下載 Premiere 字卡包（.zip）");

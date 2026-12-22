@@ -102,6 +102,8 @@ export type Preset = {
   judgeRules?: string[];
   /** 斷句照 CCY 定稿的習慣：看哪些字後面、前面常斷或不斷，整段一起找最好的切法 */
   houseBreaks?: boolean;
+  /** 先請便宜的模型看整段、建議在哪裡換行（pipeline/breaks.ts，一分鐘不到 US$0.001）。沒有節目定稿習慣可以照的風格用 */
+  aiBreaks?: boolean;
   /** 收尾時由程式把連講兩三次的詞留一次（「對對對」→「對」） */
   collapseRepeats?: boolean;
   aiExample: { input: string; output: string[] };
@@ -176,6 +178,47 @@ export const CCY_MALAY_RULES: string[] = [
   "太長時依序縮短：先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法。",
 ];
 
+/** CCY 的寫法和斷句：長片、從長片剪出來的節目短片共用 */
+const CCY_STYLE = {
+  maxChars: 14,
+  idealChars: 7,
+  maxDuration: 3.5,
+  minDuration: 0.8,
+  hardGap: 0.6,
+  fillGap: 0.6,
+  punct: "ccy",
+  aiRules: [
+    "每句一行，中文 5 到 10 字為主，最多 14 個字；一個英文單字或一組數字算一個字。",
+    "跟著說話的停頓切，一句只講一個意思；不要把一個詞、人名或金額拆開。",
+    "換人說話就換一句，不把兩個人的話放在同一句。",
+    "照說話的方式寫，保留口語和語助詞，例如「啦、耶、叻、咩、咯」。",
+    "停頓用一個半形空格，例如「對 而且很熱」；問句一律用全形？，陳述句不加標點。",
+    "中文和英文、數字之間加一個空格，例如「搭 LRT 可以嗎？」；金額寫 RM8，RM 和數字之間不加空格，範圍寫「RM5 到 RM8」。",
+    "用繁體字，寫「什麼」「那麼」「禮券」，不寫「什麽」「那麽」「禮劵」。",
+    "只有「嗯、哦、對」的句子，沒有笑點或反應作用就刪掉（delete）；有反應作用的（例如「蛤？」）保留。",
+    "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
+    "中文的行裡夾的英文或馬來文一般詞語，寫成中文意思（例如 weekend 寫「週末」、parking 寫「停車場」）；人名、品牌、節目名、LRT、OK 和 RM 金額照原文。",
+  ],
+  judgeRules: [
+    "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
+    "口吃、講到一半改口再重講的（例如「因為我的 我的朋友」「其實有 我有 我有試過」），只寫最後講完整的那一次。",
+    "保留口語和語助詞，例如「啦、耶、叻、咩、咯」，不要改成書面語。",
+  ],
+  collapseRepeats: true,
+  houseBreaks: true,
+  aiExample: {
+    input: "對而且好熱我們馬來人就不介意曬黑又怎樣你最喜歡哪一站我們一起搭LRT過去好不好",
+    output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
+  },
+  rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 50 字元、每秒 24（上限 35）"],
+  // 2026-12-22 量過兩集定稿 2,524 句：長度 95% 在 49 字元內、每秒 90–95% 在 33–39 字元內。
+  // 以前照一般標準設 42 字元、每秒 20，定稿有一半超過，AI 為了縮短把意思刪掉；放寬後和定稿的字元差異從約 42% 降到 33%
+  malay: { maxChars: 50, cpsTarget: 24, cpsMax: 35, minChars: 24, rules: CCY_MALAY_RULES, register: "formal", contLower: false },
+  // 「網路」以後是剪輯組《SRT SOP》的統一用詞（2026-12-09 版）。中間是 CCY 定稿的固定寫法（2026-12-21 對過兩集、2,500 多句）：人、動物、東西都寫「他」，語助詞寫「哦、咯、呢」
+  variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼", "她=他", "它=他", "牠=他", "喔=哦", "囉=咯", "咧=呢", "豔=艷", "嚐=嘗", "叁巴=參巴", "叁峇=參巴", "參峇=參巴", "網路=網絡", "視頻=影片", "青色=綠色", "身分=身份", "幼稚園=幼兒園", "姊=姐", "兇=凶", "觀衆=觀眾", "抽煙=抽菸", "發布=發佈"].join("\n"),
+  fillers: ["嗯", "哦", "對", "喔", "噢"],
+} satisfies Partial<Preset>;
+
 export const PRESETS: Preset[] = [
   {
     id: "ccy-long",
@@ -183,44 +226,8 @@ export const PRESETS: Preset[] = [
     kind: "long",
     label: "CCY 長影片",
     desc: "中文在上、馬來文在下；中文最多 14 字、停頓用空格、問句用全形？",
-    maxChars: 14,
-    idealChars: 7,
-    maxDuration: 3.5,
-    minDuration: 0.8,
-    hardGap: 0.6,
-    fillGap: 0.6,
-    punct: "ccy",
+    ...CCY_STYLE,
     aiStyle: "youtube",
-    aiRules: [
-      "每句一行，中文 5 到 10 字為主，最多 14 個字；一個英文單字或一組數字算一個字。",
-      "跟著說話的停頓切，一句只講一個意思；不要把一個詞、人名或金額拆開。",
-      "換人說話就換一句，不把兩個人的話放在同一句。",
-      "照說話的方式寫，保留口語和語助詞，例如「啦、耶、叻、咩、咯」。",
-      "停頓用一個半形空格，例如「對 而且很熱」；問句一律用全形？，陳述句不加標點。",
-      "中文和英文、數字之間加一個空格，例如「搭 LRT 可以嗎？」；金額寫 RM8，RM 和數字之間不加空格，範圍寫「RM5 到 RM8」。",
-      "用繁體字，寫「什麼」「那麼」「禮券」，不寫「什麽」「那麽」「禮劵」。",
-      "只有「嗯、哦、對」的句子，沒有笑點或反應作用就刪掉（delete）；有反應作用的（例如「蛤？」）保留。",
-      "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
-      "中文的行裡夾的英文或馬來文一般詞語，寫成中文意思（例如 weekend 寫「週末」、parking 寫「停車場」）；人名、品牌、節目名、LRT、OK 和 RM 金額照原文。",
-    ],
-    judgeRules: [
-      "同一個詞或短語連講兩三次（例如「好吃 好吃」「快點快點快點」「對對對」），只寫一次。",
-      "口吃、講到一半改口再重講的（例如「因為我的 我的朋友」「其實有 我有 我有試過」），只寫最後講完整的那一次。",
-      "保留口語和語助詞，例如「啦、耶、叻、咩、咯」，不要改成書面語。",
-    ],
-    collapseRepeats: true,
-    houseBreaks: true,
-    aiExample: {
-      input: "對而且好熱我們馬來人就不介意曬黑又怎樣你最喜歡哪一站我們一起搭LRT過去好不好",
-      output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
-    },
-    rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 50 字元、每秒 24（上限 35）"],
-    // 2026-12-22 量過兩集定稿 2,524 句：長度 95% 在 49 字元內、每秒 90–95% 在 33–39 字元內。
-    // 以前照一般標準設 42 字元、每秒 20，定稿有一半超過，AI 為了縮短把意思刪掉；放寬後和定稿的字元差異從約 42% 降到 33%
-    malay: { maxChars: 50, cpsTarget: 24, cpsMax: 35, minChars: 24, rules: CCY_MALAY_RULES, register: "formal", contLower: false },
-    // 「網路」以後是剪輯組《SRT SOP》的統一用詞（2026-12-09 版）。中間是 CCY 定稿的固定寫法（2026-12-21 對過兩集、2,500 多句）：人、動物、東西都寫「他」，語助詞寫「哦、咯、呢」
-    variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼", "她=他", "它=他", "牠=他", "喔=哦", "囉=咯", "咧=呢", "豔=艷", "嚐=嘗", "叁巴=參巴", "叁峇=參巴", "參峇=參巴", "網路=網絡", "視頻=影片", "青色=綠色", "身分=身份", "幼稚園=幼兒園", "姊=姐", "兇=凶", "觀衆=觀眾", "抽煙=抽菸", "發布=發佈"].join("\n"),
-    fillers: ["嗯", "哦", "對", "喔", "噢"],
   },
   {
     id: "long",
@@ -256,6 +263,8 @@ export const PRESETS: Preset[] = [
     hardGap: 0.4,
     fillGap: 0.3,
     punct: "none",
+    houseBreaks: true,
+    aiBreaks: true,
     aiStyle: "tiktok",
     aiRules: [
       "小字一行，5 到 10 字為主，最多 12 個字；超過就拆成兩句。",
@@ -275,34 +284,15 @@ export const PRESETS: Preset[] = [
   },
   {
     id: "short-show",
+    writing: "ccy",
     kind: "short",
     label: "節目短片",
     pickLabel: "節目短片",
-    desc: "只有一層對白字幕：一個畫面一行、只用全形問號、中英文之間空一格",
+    desc: "從 CCY 長片剪出來的：寫法、斷句、馬來文都照 CCY 長影片，字的大小和位置照短片",
     source:
-      "量自最近 10 支節目短片的截圖，數字會有幾 px 誤差：每行平均 5.3 字、最長 12 字；字約佔畫面寬 4.3%（46 px）；中心在由上往下約 64%（y 1229）；底框不透明度約 25%。開場標題和重點字的字級沒有量。全部可以改。",
-    maxChars: 12,
-    idealChars: 5,
-    maxDuration: 2.5,
-    minDuration: 0.3,
-    hardGap: 0.4,
-    fillGap: 0.6,
-    punct: "ccy",
+      "寫法和斷句照兩集 CCY 定稿：從兩集各剪三段一分鐘來比，和定稿的字差從 18.8% 降到 11.6%（2026-12-22）。字級和位置量自最近 10 支節目短片的截圖，數字會有幾 px 誤差：字約佔畫面寬 4.3%（46 px）；中心在由上往下約 64%（y 1229）；底框不固定。全部可以改。",
+    ...CCY_STYLE,
     aiStyle: "tiktok",
-    aiRules: [
-      "一個畫面一行，一行是一個語氣停頓；長句拆成連續幾行。每行 5 字左右為主，最多 12 個字。",
-      "單字反應也自成一行，例如「咦」「對」。",
-      "逐字照講者的口語打，保留馬來西亞華語的說法（例如「你華人來的」「比如講你叫冷飲」），不改成書面語。",
-      "標點只用全形問號「？」，不用逗號、句號、驚嘆號，停頓靠換行。",
-      "英文和馬來文照原文寫，例如 Extra Joss、Maggi Goreng；英文和中文之間空一個半形空格，例如「Ruben 可以嗎？」。",
-      "用繁體字。",
-    ],
-    aiExample: {
-      input: "因為嘛嘛檔的飲料比如講你叫冷飲它有冰塊對這樣子罷了Ruben可以嗎",
-      output: ["因為嘛嘛檔的飲料", "比如講你叫冷飲", "它有冰塊", "對 這樣子罷了", "Ruben 可以嗎？"],
-    },
-    rules: ["一行最多 12 字（平均 5 字）", "只用全形問號", "中英文之間空一格", "一個畫面一行"],
-    variants: ["什麽=什麼", "那麽=那麼", "爲=為", "无聊=無聊"].join("\n"),
     look: SHOW_LOOK,
   },
 ];
@@ -390,6 +380,8 @@ export function wordingRules(p: Preset): string[] {
 }
 
 /** 一次寫定稿照哪一套寫法 */
+/** 照 CCY 定稿寫的風格：CCY 長影片，和從長片剪出來的節目短片 */
+export const isCcy = (id: PresetId | string | null | undefined): boolean => PRESETS.some((p) => p.id === id && p.writing === "ccy");
 export const writingOf = (p: Pick<Preset, "writing">) => p.writing ?? ("general" as const);
 
 export const presetsFor = (kind: VideoKind) => PRESETS.filter((p) => p.kind === kind);
@@ -405,6 +397,8 @@ export type SegmentOptions = {
   punct: PunctMode;
   /** 照 CCY 定稿的斷句習慣（Preset.houseBreaks；不是中文的影片不用） */
   houseBreaks?: boolean;
+  /** AI 看過整段後建議的斷點：斷點後面那個字的開始時間（見 pipeline/breaks.ts）。只是加分，停頓、字數上限、不切開詞照舊 */
+  aiBreaks?: ReadonlySet<number>;
 };
 
 export function optionsFromPreset(p: Preset, sampleText = ""): SegmentOptions {
@@ -506,7 +500,7 @@ function cleanMarks(text: string, mode: PunctMode): string {
       .replace(/^[—–\-]+\s*/, "")
       .replace(new RegExp(`(${CJK_CLASS})\\s+(?=[A-Za-z0-9])`, "gu"), "$1")
       .replace(new RegExp(`([A-Za-z0-9])\\s+(?=${CJK_CLASS})`, "gu"), "$1")
-      .replace(/[，、；：,;:。！!…～~？?]+/g, " ")
+      .replace(/[，、；：,;:。！!…～~？?]+|\.(?:\s*\.)+|[—–]{2,}/g, " ")
       .replace(/(\D)\.(?=\s|$|[^\d])/g, "$1 ")
       .replace(/[“”"「」『』（）()【】《》]/g, "");
     return t.replace(/\s+/g, " ").trim();
@@ -659,6 +653,23 @@ const AFTER_HABIT = habitTable(BREAK_AFTER);
 const BEFORE_HABIT = habitTable(BREAK_BEFORE);
 /** 習慣的比重、多一句的代價、離理想字數每差一個字的代價 */
 const HABIT = { weight: 0.6, perCue: 4, perChar: 0.3, tooShort: 4 };
+/**
+ * AI 建議的斷點加多少分、沒建議的扣多少分；閃過去的短句扣多少分。
+ * pause：AI 沒說要斷的地方，停頓要這麼久才硬切（「這條裙子很…美」是一句話，中間想了一下）
+ */
+const AI_BREAK = { hit: 4, miss: 2, flash: 4, pause: 0.9 };
+const HANGING = /(?:[的地得把被比跟和與很]|(?<![現正實存不])在|(?<![就但還可也不])是)$/;
+const NEW_LINE = /^[我你他她它這那就也還都但所因然其如而不]/;
+/**
+ * 第 i 個字前面斷開有多怪（要扣幾分），講話有停就不算：
+ * 下一行用「的、了、嗎」開頭最怪；上一行停在「的、在、跟」這些後面還有東西的字，下一個字又不像新的一句，也怪。
+ */
+export function hangs(ws: { text: string; start: number; end: number }[], i: number): number {
+  if (ws[i].start - ws[i - 1].end >= 0.18) return 0;
+  const next = ws[i].text.trim();
+  if (/^[的了嗎吧呢啦喔哦耶]/.test(next)) return 4;
+  return HANGING.test((ws[i - 2]?.text.trim() ?? "") + ws[i - 1].text.trim()) && !NEW_LINE.test(next) ? 1.5 : 0;
+}
 
 function habitScore(prev: string, next: string): number {
   const a = [...prev.replace(/[\p{P}\s]+$/u, "")].pop() ?? "";
@@ -675,11 +686,15 @@ function splitByHabit(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number
   const from: number[] = new Array(n + 1).fill(0);
   best[0] = 0;
   for (let j = 1; j <= n; j++) {
-    const cut = j < n ? boundaryScore(toks, j) + habitScore(toks[j - 1].text, toks[j].text) - lock[j] : 0;
+    const ai = !o.aiBreaks || j === n ? 0 : (o.aiBreaks.has(toks[j].start) ? AI_BREAK.hit : -AI_BREAK.miss) - hangs(toks, j);
+    const habit = o.houseBreaks && j < n ? habitScore(toks[j - 1].text, toks[j].text) : 0;
+    const cut = j < n ? boundaryScore(toks, j) + habit + ai - lock[j] : 0;
     for (let i = j - 1; i >= 0; i--) {
       const len = pre[j] - pre[i];
       if (j - i > 1 && (len > o.maxChars || toks[j - 1].end - toks[i].start > o.maxDuration)) break;
-      const v = best[i] + cut - HABIT.perCue - Math.abs(len - o.idealChars) * HABIT.perChar - (len < 2 && n > 1 ? HABIT.tooShort : 0);
+      // AI 會把「快點快點快點」一個一個拆開：停留不到最短時間的，併回去
+      const flash = o.aiBreaks && j - i < n && (j < n ? toks[j].start : toks[j - 1].end) - toks[i].start < o.minDuration ? AI_BREAK.flash : 0;
+      const v = best[i] + cut - HABIT.perCue - Math.abs(len - o.idealChars) * HABIT.perChar - (len < 2 && n > 1 ? HABIT.tooShort : 0) - flash;
       if (v > best[j]) {
         best[j] = v;
         from[j] = i;
@@ -774,7 +789,8 @@ export function segmentWords(words: Word[], o: SegmentOptions, protect: string[]
       const prev = cur[cur.length - 1];
       const gap = t.start - prev.end;
       // 英文片語、專有名詞中間的小停頓不算段落；停很久（一秒以上）還是要斷
-      const hard = gap >= o.hardGap && (lock[k] === 0 || gap >= LATIN_PHRASE_GAP);
+      const thinking = !!o.aiBreaks && !o.aiBreaks.has(t.start) && gap < AI_BREAK.pause;
+      const hard = gap >= o.hardGap && !thinking && (lock[k] === 0 || gap >= LATIN_PHRASE_GAP);
       if (hard || SENTENCE_END.test(prev.text)) {
         phrases.push({ toks: cur, lock: [...curLock, 0] });
         cur = [];
@@ -787,7 +803,7 @@ export function segmentWords(words: Word[], o: SegmentOptions, protect: string[]
   if (cur.length) phrases.push({ toks: cur, lock: [...curLock, 0] });
 
   const spans: Tok[][] = [];
-  for (const p of phrases) (o.houseBreaks ? splitByHabit : splitSpan)(p.toks, o, spans, p.lock);
+  for (const p of phrases) (o.houseBreaks || o.aiBreaks ? splitByHabit : splitSpan)(p.toks, o, spans, p.lock);
   const cues: Cue[] = spans
     .map((s) => ({ start: s[0].start, end: s[s.length - 1].end, text: cleanText(o.punct === "ccy" ? spokenText(s) : tokText(s), o.punct) }))
     .filter((c) => c.text);

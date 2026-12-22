@@ -1,10 +1,12 @@
 // 短影片的兩個風格：創作短片和節目短片（斷句規則、畫面樣式、字卡合成、檢查、匯出）
+import { defaultGlossary } from "../lib/glossary";
+import { defaultOutput } from "../lib/output";
 import { beforeEach, describe, expect, it } from "vitest";
 import { type Card, checkCards } from "../lib/cards";
 import { cardsAiCost } from "../lib/cost";
 import { loadGlossary } from "../lib/glossary";
 import { buildPremiereFiles, exportPanelJson, styleOf } from "../lib/premiere";
-import { basePreset, cleanText, getPreset, loadPresetEdits, normalizePresetId, presetsFor, savePresetEdits, shortStyleOf } from "../lib/presets";
+import { basePreset, cleanText, getPreset, loadPresetEdits, normalizePresetId, presetsFor, savePresetEdits, shortStyleOf, isCcy } from "../lib/presets";
 import { changeKind, hidesDialogByDefault, kindValue, loadExtras, makeCard, resolveCards, saveExtras } from "../lib/shortCards";
 import { CREATIVE_LOOK, SHOW_LOOK, cardLook, cardsAt, lookCss } from "../lib/shortStyle";
 
@@ -21,9 +23,15 @@ describe("短影片的兩個 preset", () => {
     expect(shortStyleOf(c)).toBe("creative");
     const s = basePreset("short-show");
     expect(s.label).toBe("節目短片");
-    expect(s.maxChars).toBe(12);
-    expect(s.idealChars).toBe(5);
-    expect(s.punct).toBe("ccy");
+    // 節目短片是從 CCY 長片剪出來的：寫法、斷句、用字、馬來文規則都和長片同一份，只有畫面不同
+    const long = basePreset("ccy-long");
+    for (const k of ["writing", "maxChars", "idealChars", "minDuration", "punct", "houseBreaks", "collapseRepeats", "variants", "malay", "judgeRules"] as const) expect(s[k]).toEqual(long[k]);
+    expect(isCcy("short-show") && isCcy("ccy-long")).toBe(true);
+    expect(isCcy("short-creative") || isCcy("long") || isCcy(undefined)).toBe(false);
+    // 沒帶節目名，「種族奇事」常常聽錯
+    for (const id of ["short-show", "short-creative"] as const) expect(defaultGlossary(id).brands).toContain("種族奇事");
+    expect(defaultOutput("short-show")).toEqual({ kind: "to", lang: "ms", withZh: true });
+    expect(defaultOutput("short-creative")).toEqual({ kind: "source" });
     expect(s.look).toEqual(SHOW_LOOK);
     expect(s.source).toContain("量");
     expect(shortStyleOf(basePreset("ccy-long"))).toBeNull();
@@ -32,6 +40,9 @@ describe("短影片的兩個 preset", () => {
   it("創作短片拿掉所有標點、中英文之間不空格；節目短片只留全形問號、中英文之間空一格", () => {
     expect(cleanText("其實，我覺得很 OK！你們覺得呢？", "none")).toBe("其實 我覺得很OK 你們覺得呢");
     expect(cleanText("喝了 Spritzer 之後。", "none")).toBe("喝了Spritzer之後");
+    // 講一半停下來的刪節號、破折號也拿掉，不能留下「. . .」
+    expect(cleanText("欸 . . .我覺得還好", "none")).toBe("欸 我覺得還好");
+    expect(cleanText("那如果——當初", "none")).toBe("那如果 當初");
     expect(cleanText("Ruben可以嗎?", "ccy")).toBe("Ruben 可以嗎？");
     expect(cleanText("對，這樣子罷了。", "ccy")).toBe("對 這樣子罷了");
   });

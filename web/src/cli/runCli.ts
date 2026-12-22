@@ -62,6 +62,7 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
   --srt 字幕.srt                        另外存一份 SRT（給 Premiere 面板或其他程式接）
   --score 定稿.srt                      跑完直接和定稿比，寫出報告（結果檔名.report.md）
   --preset ccy-long                     斷句風格：${PRESET_IDS.join("、")}
+  --writing zh                          寫法：zh 全部寫成中文、general 講什麼寫什麼、ccy 照 CCY 定稿（不給就照斷句風格）
   --language zh+ms                      語言：zh+ms 華馬混講（預設）、zh、ms、en
   --main elevenlabs                     主稿：elevenlabs（預設）或 gemini
   --reuse 結果檔.json                   用這個結果檔裡存的主稿和對照，不再付轉錄費（只重跑斷句、重聽、判斷）
@@ -94,6 +95,8 @@ export type CliArgs = {
   /** 另外輸出 SRT（給 Premiere 面板、其他程式接） */
   srt: string | null;
   preset: PresetId;
+  /** 寫法；null 是照斷句風格 */
+  writing: "ccy" | "zh" | "general" | null;
   language: string;
   main: "elevenlabs" | "gemini";
   noSecond: boolean;
@@ -123,7 +126,7 @@ export const DEFAULT_BUDGET = 3;
 const LANGS = ["zh+ms", "zh", "ms", "en", ""];
 
 export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: false; error: string; help?: boolean } {
-  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
+  const a: Omit<CliArgs, "input"> = { writing: null, ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
   const files: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
@@ -176,6 +179,12 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
           const v = val("斷句風格");
           if (!PRESET_IDS.includes(v as PresetId)) return { ok: false, error: `--preset 只能是 ${PRESET_IDS.join("、")}，收到「${v}」` };
           a.preset = v as PresetId;
+          break;
+        }
+        case "--writing": {
+          const v = val("寫法");
+          if (v !== "zh" && v !== "general" && v !== "ccy") return { ok: false, error: `--writing 只能是 zh、general、ccy，收到「${v}」` };
+          a.writing = v;
           break;
         }
         case "--language": {
@@ -726,8 +735,8 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     const picked = pickPlan(keys, { want: a.plan });
     if (picked.note) say(picked.note);
     // CCY 的寫法寫好就是全中文版；一般寫法寫的是原文，要全中文版還是得翻
-    const composing = picked.plan !== "steps" && writingOf(basePreset(a.preset)) === "ccy";
-    const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.flex ? { flex: true } : {}), ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
+    const composing = picked.plan !== "steps" && (a.writing ?? writingOf(basePreset(a.preset))) !== "general";
+    const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, aiBreaks: !!basePreset(a.preset).aiBreaks, ...(a.flex ? { flex: true } : {}), ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
     let deps: RunDeps;
     try {
       deps = createDeps(keys, { ...choice, fetch: io.fetch, sleep: io.sleep });
@@ -776,7 +785,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     const writeSrt = (r: RunResult) => {
       if (!a.srt || !r.episode.lines.length) return;
       const lines = lockNew(r.episode.lines);
-      const ccy = writingOf(basePreset(a.preset)) === "ccy";
+      const ccy = (a.writing ?? writingOf(basePreset(a.preset))) !== "general";
       const both = a.translate === "bilingual";
       const wrote = !!(r.settings.services as { composer?: unknown } | undefined)?.composer;
       const mode = both ? "bilingual" : a.translate === "zh" || (ccy && wrote) ? "zh" : "source";
@@ -832,7 +841,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       const n = kept.episode.lines.filter((l) => l.source.trim()).length;
       // 舊的結果檔沒有 zhMain：有 composer 又是 CCY 寫法，中文行就是定稿
       const wrote = kept.settings.writing as string | undefined;
-      const zhMain = kept.episode.zhMain ?? (!!(kept.settings.services as { composer?: unknown } | undefined)?.composer && (wrote ? wrote !== "general" : writingOf(basePreset(a.preset)) === "ccy"));
+      const zhMain = kept.episode.zhMain ?? (!!(kept.settings.services as { composer?: unknown } | undefined)?.composer && (wrote ? wrote !== "general" : (a.writing ?? writingOf(basePreset(a.preset))) === "ccy"));
       const usd = keepCost(kept.episode.lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset, false, zhMain);
       say(`只翻譯 ${n} 句，預估約 ${usdText(usd)}；花費上限：${budgetText(a.budget)}`);
       if (a.dryRun) return 0;
@@ -918,7 +927,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       replacements: ctx.replacements,
       variants: variantPairs(preset.variants),
       style: wordingRules(preset),
-      writing: writingOf(preset),
+      writing: a.writing ?? writingOf(preset),
       collapseRepeats: !!preset.collapseRepeats,
       ...(ctx.scriptSummary ? { scriptSummary: ctx.scriptSummary } : {}),
       limits: { msMaxChars: preset.malay?.maxChars },

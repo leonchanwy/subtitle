@@ -18,7 +18,8 @@ import { cleanForLang } from "../lang";
 import { type TimeRange, rangesSeconds } from "../ranges";
 import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyChinese, transcribeChunks } from "../transcribe";
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
-import { judgeCostFor, readCostFor, sttCost } from "../cost";
+import { judgeCostFor, llmCost, readCostFor, sttCost } from "../cost";
+import type { PipelineBreaker } from "./breaks";
 import { readThrough } from "./readthrough";
 import type { PipelineComposer, Writing } from "./compose";
 import { TARGET_SAMPLE_RATE } from "../audio";
@@ -70,6 +71,8 @@ export type PipelineDeps = {
   judge?: PipelineJudge | null;
   /** 一次寫定稿（compose.ts）：邊聽聲音邊看各家轉錄，直接寫出全中文版。有給就取代重聽和 Opus 判斷 */
   composer?: PipelineComposer | null;
+  /** 建議在哪裡換行（breaks.ts）；沒有、或問不到就照停頓和字數斷句 */
+  breaker?: PipelineBreaker | null;
   /** 簡體轉繁體（瀏覽器用 checks.ts 的 loadToTraditional，Node 可以用 normalize.ts 的 simpleToTraditional） */
   toTraditional?: (s: string) => string;
   /** 轉錄結果專用的簡轉繁（看整句上下文，zhConvert.ts 的 loadTranscriptTraditional）；沒給就用 toTraditional */
@@ -190,6 +193,7 @@ function compactTranscript(t: ChunkResult | null, p?: { provider: string; model:
     words: t.words.map((w) => (w.speaker ? [w.text, r(w.start), r(w.end), w.speaker] : [w.text, r(w.start), r(w.end)])),
     ...(t.segments.length ? { segments: t.segments.map((s) => [s.text, r(s.start), r(s.end)]) } : {}),
     ...(t.events?.length ? { events: t.events.map((e) => [e.type, r(e.start), r(e.end)]) } : {}),
+    ...(t.breaks ? { breaks: { max: t.breaks.max, at: t.breaks.at.map(r) } } : {}),
   };
 }
 
@@ -201,12 +205,15 @@ export function expandTranscript(x: unknown): (ChunkResult & { provider?: string
   const words = rows(t.words).map((r) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number, ...(typeof r[3] === "string" ? { speaker: r[3] } : {}) }));
   const segments = rows(t.segments).map((r) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number }));
   if (!words.length && !segments.length) return null;
+  const b = (x as { breaks?: { max?: unknown; at?: unknown } }).breaks;
+  const breaks = b && typeof b.max === "number" && Array.isArray(b.at) ? { max: b.max, at: b.at.filter((n): n is number => Number.isFinite(n)) } : null;
   const events = rows(t.events).map((r) => ({ type: r[0] as string, text: "", start: r[1] as number, end: r[2] as number }) as SoundEvent);
   return {
     words,
     segments,
     text: typeof t.text === "string" ? t.text : "",
     ...(events.length ? { events } : {}),
+    ...(breaks ? { breaks } : {}),
     ...(typeof t.provider === "string" ? { provider: t.provider } : {}),
     ...(typeof t.model === "string" ? { model: t.model } : {}),
   };
@@ -409,7 +416,25 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   progress("align", "按時間對齊各家、找分歧…", 0);
   const mainCut = input.collapseRepeats ? once(mainRaw) : mainRaw;
   const secondCut = secondRaw && input.collapseRepeats ? once(secondRaw) : secondRaw;
-  let lines = buildLines(toSource(mainCut, "main", deps.main), { segment, protect: input.terms });
+  let breaks = mainRaw0.breaks?.max === segment.maxChars ? mainRaw0.breaks : null;
+  if (!breaks && deps.breaker && mainCut.words.length && isMostlyChinese(sample) && fits(deps.breaker.estimate(minutes))) {
+    try {
+      const b = await deps.breaker.run(mainCut.words, { maxChars: segment.maxChars, idealChars: segment.idealChars, signal });
+      breaks = { max: segment.maxChars, at: b.at };
+      // 存起來：等一下接回來、重寫的時候句子要切得一模一樣，已經付過錢的才對得上
+      opts.onCheckpoint?.({ main: { ...mainRaw0, breaks } });
+      usage.push({ provider: deps.breaker.provider, model: deps.breaker.model, stage: "breaks", inputTokens: b.inputTokens, outputTokens: b.outputTokens, costUsd: llmCost(deps.breaker.model, b.inputTokens, b.outputTokens) ?? 0 });
+    } catch (e) {
+      if ((e as Error)?.name === "AbortError" || signal?.aborted) throw e;
+      warnings.push(`AI 斷句沒有完成，這次照停頓和字數斷句：${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    }
+    check();
+  }
+  const mainKept = breaks ? { ...mainRaw, breaks } : mainRaw;
+  // 存檔時時間取到千分之一秒，比對也照這樣取
+  const cutAt = breaks ? new Set(breaks.at.map((t) => Math.round(t * 1000))) : null;
+  const aiBreaks = cutAt ? new Set(mainCut.words.map((w) => w.start).filter((t) => cutAt.has(Math.round(t * 1000)))) : undefined;
+  let lines = buildLines(toSource(mainCut, "main", deps.main), { segment: aiBreaks ? { ...segment, aiBreaks } : segment, protect: input.terms });
   if (secondCut && secondUsed) lines = attachTranscript(lines, toSource(secondCut, "second", secondUsed), norm, toSource(mainCut, "main", deps.main));
   done("align");
   lines = applyGlossary(lines, replacements, { toTraditional: deps.toTraditional });
@@ -600,7 +625,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
 
   // ---------- 5. 收尾 ----------
   lines = finishLines(lines, { punct: segment.punct, mixed: input.mixed, collapse: input.collapseRepeats, variants: input.variants });
-  return finish(mainRaw, secondRaw, lines, thirdClips, secondUsed);
+  return finish(mainKept, secondRaw, lines, thirdClips, secondUsed);
 
   function finish(m: ChunkResult | null, s: ChunkResult | null, ls: LineRecord[], clips: typeof thirdClips = [], secondUsed: PipelineTranscriber | null = null): PipelineRun {
     // CCY 一次寫定稿：人校對的是中文行，之後的馬來文要從中文行翻

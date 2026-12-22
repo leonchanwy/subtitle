@@ -177,6 +177,45 @@ describe("看一遍改過之後", () => {
   }, 60000);
 });
 
+describe("短片", () => {
+  const card = (label: string) => Array.from(S.container.querySelectorAll<HTMLButtonElement>('[aria-label="這支短片是哪一種"] button')).find((b) => b.textContent!.includes(label));
+
+  it("短片預設現在就要、一次寫好；長片記自己的，兩個不會互相改", async () => {
+    begin({ preset: "short-creative" });
+    localStorage.removeItem("atsub.wait");
+    await open();
+    await pickFile(".drop input[type=file]", vid());
+    expect(S.container.querySelector(".setup-line")!.textContent).toContain("現在就要");
+    await act(async () => (S.container.querySelector<HTMLButtonElement>("button.setup-line") ?? btn(/改設定$/)!).click());
+    await click("長片");
+    expect(S.container.querySelector('[aria-label="什麼時候要"] [aria-checked="true"]')!.textContent).toContain("等一下");
+    await click(/^放過夜/);
+    await click("短片");
+    expect(S.container.querySelector('[aria-label="什麼時候要"] [aria-checked="true"]')!.textContent).toContain("現在就要");
+    expect([localStorage.getItem("atsub.wait"), localStorage.getItem("atsub.wait.short")]).toEqual(["8h", null]);
+  }, 40000);
+
+  it("第一次做短片會問是節目剪出來的還是原創的，選過就記住、不再問", async () => {
+    begin({ preset: "short-show" });
+    await open();
+    expect(card("節目短片")).toBeUndefined();
+    await pickFile(".drop input[type=file]", vid());
+    await wait(() => !!card("節目短片"), "短片卡片");
+    expect(card("節目短片")!.getAttribute("aria-checked")).toBe("true");
+    expect(card("不是短片")).toBeUndefined();
+    await act(async () => card("創作短片")!.click());
+    expect(card("創作短片")!.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("atsub.preset")).toBe("short-creative");
+    // 原創短片預設照原話寫
+    expect(S.container.querySelector('.output-card.selected[role="radio"][aria-checked="true"]')).toBeTruthy();
+    await reopen();
+    await pickFile(".drop input[type=file]", vid());
+    await nap(100);
+    expect(card("創作短片")).toBeUndefined();
+    expect(S.container.querySelector(".setup-line")!.textContent).toContain("創作短片");
+  }, 40000);
+});
+
 describe("輸出語言", () => {
   it("只有 Claude 和 ElevenLabs、選中文：準備頁先說清楚；下載頁帶去能只補外語句的那一頁", async () => {
     begin({ preset: "long", keys: ["elevenlabs", "anthropic"] });
@@ -193,17 +232,22 @@ describe("輸出語言", () => {
     expect(text()).toContain("全中文版");
   }, 40000);
 
-  it("短片選翻譯：做好的字卡在下載頁還拿得到", async () => {
+  it("節目短片：和長片一樣三步，看完自動寫馬來文；雙語、只要中文兩種都直接有按鈕，字卡包也拿得到", async () => {
     begin({ preset: "short-show" });
     await open();
-    await output("翻譯");
     await make();
+    expect(Array.from(S.container.querySelectorAll(".stepper li")).map((l) => l.textContent)).toEqual(["準備", "看一遍", "下載"]);
     await act(async () => S.container.querySelector<HTMLButtonElement>(".watch-skip")!.click());
-    await click("下一步：寫馬來文");
     await wait(() => !!btn("下載雙語 SRT") && !btn("下載雙語 SRT")!.disabled, "翻好");
     expect(btn("下載 Premiere 字卡包（.zip）")).toBeTruthy();
     await click("下載雙語 SRT");
-    expect(await lastText()).toContain("Terjemahan");
+    // 短片的字是白的，不帶長片那個深藍色
+    expect(await lastText()).toMatch(/你要吃什麼？\nkau nak makan apa/i);
+    expect(await lastText()).toContain("Terjemahan l0004");
+    expect(await lastText()).not.toContain("<font");
+    await click("下載中文 SRT");
+    expect(await lastText()).toContain("你要吃什麼？");
+    expect(await lastText()).not.toContain("Terjemahan");
   }, 40000);
 
   it("兩把 key、什麼都不改：放影片、填名字、開始、看完、下載，一路都有下一步", async () => {

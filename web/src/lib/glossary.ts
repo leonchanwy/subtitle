@@ -29,7 +29,8 @@ const CCY: Glossary = {
 };
 
 export function defaultGlossary(id: PresetId): Glossary {
-  return id === "ccy-long" ? { ...CCY } : { ...EMPTY };
+  // 短片也是同一個團隊的節目：沒有帶節目名，「種族奇事」常常聽錯
+  return id === "long" ? { ...EMPTY } : { ...CCY };
 }
 
 // ---------- 一個詞的完整資訊 ----------

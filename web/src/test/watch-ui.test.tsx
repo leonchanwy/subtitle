@@ -87,7 +87,7 @@ function Host({ start = cues, issues = ISSUES, at = 0, intro, names, scan }: { s
       autoAlign={!!scan}
       aligned={done}
       onAligned={() => setDone(true)}
-      watch={{ issues, seen: at, onSeen: (t) => void seen.push(t), intro, names, ok, onOk: (k) => setOk((s) => new Set(s).add(k)), next: { label: "寫馬來文", icon: null, onClick: () => nexts++ } }}
+      watch={{ issues, seen: at, onSeen: (t) => void seen.push(t), intro, names, ok, onOk: (k) => setOk((s) => new Set(s).add(k)), askLang: true, next: { label: "寫馬來文", icon: null, onClick: () => nexts++ } }}
     />
   );
 }
