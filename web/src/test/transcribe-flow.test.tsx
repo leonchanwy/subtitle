@@ -407,10 +407,10 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await clickText("寫馬來文");
     await wait(() => !!container.querySelector('section[aria-label="下載"]'));
     await wait(() => calls.translate.length > 0 && !button("下載雙語 SRT")!.disabled);
-    // 三句都有送；第二句本來就講馬來文：模型換了說法，照他原本講的寫
+    // 三句都有送；第二句人改過中文，照模型寫的
     expect(calls.translate.flat()).toEqual(["l0001", "l0002", "l0003"]);
     await clickText("下載雙語 SRT");
-    expect(await lastBlobText()).toContain("你想吃什麼？</font>\n<font color=#32347CFF>Kau nak makan apa?</font>");
+    expect(await lastBlobText()).toContain("你想吃什麼？</font>\n<font color=#32347CFF>Terjemahan l0002?</font>");
     await clickText("下載全中文 SRT");
     const zh = await lastBlobText();
     expect(zh).toContain("你想吃什麼？");

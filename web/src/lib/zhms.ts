@@ -47,6 +47,8 @@ export type ZhMsCue = {
   heard?: string;
   /** 這句本來就整句講馬來文（heard 是原話）：馬來文行忠實照寫，不換說法、不為了長度縮短 */
   verbatim?: boolean;
+  /** 人改過這句的中文：還是請模型照原話寫，但程式不硬換回原話（可能就是原話聽錯了才改） */
+  edited?: boolean;
 };
 
 /** 模型回傳的一句；cont 是 null 時用程式的分組 */
@@ -204,7 +206,7 @@ export function lockedSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" |
 
 怎麼寫：
 - 意思、人名、數字以 text 為準。
-- verbatim 是 true 的句子，他本來就是講馬來文：ms 把 heard 照抄，只改聽錯、拼錯的字（拿 text 對照）。不換說法、不縮短、不管 max，也不套用下面的人稱和語體規則：他說 aku、korang、takpelah、je、weh，就寫 aku、korang、takpelah、je、weh。
+- verbatim 是 true 的句子，他本來就是講馬來文：ms 把 heard 照抄，只改聽錯、拼錯的字（拿 text 對照）。text 的意思和 heard 明顯不一樣時照 text 寫。不換說法、不縮短、不管 max，也不套用下面的人稱和語體規則：他說 aku、korang、takpelah、je、weh，就寫 aku、korang、takpelah、je、weh。
 - 人名、店名照 text 的寫法，不翻譯。
 - ${CONT_RULE}
 - 中文已經有人對著影片看過，不用懷疑；只有半句、語氣詞、網路用語也照上下文寫出意思。
@@ -480,7 +482,7 @@ export function finishLines(cues: ZhMsCue[], raw: (ZhMsRaw | null)[], setup: ZhM
       else flags.push({ i, kind: "zhMissing", msg: "外語句沒有中文意思，中文行先放原話" });
     }
     let ms = c.lang === "ms" ? c.text : (r?.ms ?? "");
-    if (c.verbatim && c.heard && r) ms = faithful(c.heard, ms, c.text);
+    if (c.verbatim && c.heard && r && !c.edited) ms = faithful(c.heard, ms, c.text);
     // 模型說接著上一句，而且時間連著、上一句不是問句，才算同一句話；模型沒回就用程式的分組
     const prev = cues[i - 1];
     const modelCont = r?.cont;
@@ -528,11 +530,13 @@ export function finishLines(cues: ZhMsCue[], raw: (ZhMsRaw | null)[], setup: ZhM
 const hanIn = (ms: string): string => (ms.match(/\p{Script=Han}+/gu) ?? []).join("、");
 
 const words = (t: string) => t.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-function editCount(a: ArrayLike<string>, b: ArrayLike<string>): number {
+/** 拼法很像的字算同一個字：hafis／hafiz、panti／pantai，是聽錯改對，不是換說法 */
+const alike = (a: string, b: string) => a === b || (a.length > 1 && Math.max(a.length, b.length) >= 4 && editCount(a, b) <= 2);
+function editCount(a: ArrayLike<string>, b: ArrayLike<string>, same: (x: string, y: string) => boolean = (x, y) => x === y): number {
   let row = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
     const next = [i];
-    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (same(a[i - 1], b[j - 1]) ? 0 : 1));
     row = next;
   }
   return row[b.length];
@@ -544,12 +548,15 @@ function editCount(a: ArrayLike<string>, b: ArrayLike<string>): number {
  */
 export function faithful(heard: string, ms: string, zh: string): string {
   const said = words(heard);
-  if (!said.length || (ms.trim() && editCount(said, words(ms)) / said.length <= 0.3)) return ms;
+  // 一兩個字的太短，分不出是換說法還是改對聽錯的字：照模型寫的
+  if (said.length < 3 || (ms.trim() && editCount(said, words(ms), alike) / said.length <= 0.3)) return ms;
   let out = heard;
+  // 模型寫的那行裡也有的字是對的（marah 生氣，不是 Sarah 聽錯）
+  const right = new Set(words(ms));
   for (const name of new Set(zh.match(/[A-Z][A-Za-z]{2,}/g) ?? [])) {
     if (hasTerm(out, name)) out = out.replace(new RegExp(`(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "gi"), name);
     // 三個字母的名字太容易撞到一般的字（Ian／ikan），不猜
-    else if (name.length > 3) out = out.replace(/[A-Za-z]{3,}/g, (w) => (Math.abs(w.length - name.length) <= 2 && editCount(w.toLowerCase(), name.toLowerCase()) <= (name.length > 5 ? 2 : 1) ? name : w));
+    else if (name.length > 3) out = out.replace(/[A-Za-z]{3,}/g, (w) => (!right.has(w.toLowerCase()) && Math.abs(w.length - name.length) <= 2 && editCount(w.toLowerCase(), name.toLowerCase()) <= (name.length > 5 ? 2 : 1) ? name : w));
   }
   return out;
 }

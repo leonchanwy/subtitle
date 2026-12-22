@@ -243,7 +243,7 @@ export function fixTerms(lines: LineRecord[], replacements: [string, string][], 
       const r = replaceTerms(t, rules);
       return r.used.length ? clean(r.text) : t;
     };
-    const zh = l.zh ? fix(l.zh.text, replacements, (x) => cleanText(x, "ccy")) : null;
+    const zh = l.zh ? fix(l.zh.text, replacements, (x) => cleanText(x, punct)) : null;
     const source = fix(l.source, rulesFor(l.lang, replacements), (x) => cleanForLang(x, punct, l.lang));
     return zh === (l.zh?.text ?? null) && source === l.source ? l : { ...l, source, ...(l.zh ? { zh: { ...l.zh, text: zh! } } : {}) };
   });
@@ -598,7 +598,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
 
   function finish(m: ChunkResult | null, s: ChunkResult | null, ls: LineRecord[], clips: typeof thirdClips = [], secondUsed: PipelineTranscriber | null = null): PipelineRun {
     // CCY 一次寫定稿：人校對的是中文行，之後的馬來文要從中文行翻
-    episode = { ...episode, lines: ls, ...(deps.composer && input.writing !== "general" ? { zhMain: true } : {}) };
+    episode = { ...episode, lines: ls, ...(deps.composer ? { zhMain: input.writing !== "general" } : {}) };
     const result = buildRunResult({
       appVersion: input.appVersion,
       sourceName: input.sourceName,

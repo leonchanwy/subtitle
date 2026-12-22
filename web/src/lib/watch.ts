@@ -12,6 +12,13 @@ export const STOP_KINDS: ReadonlySet<Issue["kind"]> = new Set(["intro", "zhLong"
 /** 這句看過、說沒問題了：用時間加字認，改了字就要重新看 */
 export const stopKey = (c: Pick<ProofCue, "start" | "text">) => `${c.start.toFixed(2)}|${c.text}`;
 
+/** 只移了時間（貼齊鏡頭、復原）：說過沒問題的記號跟著搬到新的時間。舊的留著，再復原也認得；沒有要搬的就回傳原本那份 */
+export function moveOk(ok: ReadonlySet<string>, before: ProofCue[], after: ProofCue[]): ReadonlySet<string> {
+  if (!ok.size || before.length !== after.length) return ok;
+  const moved = after.flatMap((c, i) => (c.start !== before[i].start && c.text === before[i].text && ok.has(stopKey(before[i])) ? [stopKey(c)] : []));
+  return moved.length ? new Set([...ok, ...moved]) : ok;
+}
+
 function whyCheck(c: ProofCue): string {
   if (c.review && !c.review.resolved && c.review.reason) return c.review.reason;
   if (c.langUnsure) return "分不出這句講的是哪種語言";

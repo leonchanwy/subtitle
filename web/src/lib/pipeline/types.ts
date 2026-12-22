@@ -127,6 +127,8 @@ export type Episode = {
   zhMain?: boolean;
   /** 第二行（LineRecord.ms）是哪種語言；沒有就是馬來文 */
   to?: OutLang;
+  /** 翻過的其他語言：換語言時收起來，換回來不用重翻，人改過的也還在。每句的 id → 那句 */
+  other?: Partial<Record<OutLang, Record<string, TranslatedLine & { from: string }>>>;
   /** 這集的名詞（名詞表加這集人名加腳本抽出的），送給轉錄和 Opus 的就是這份 */
   terms: string[];
   /** 腳本濃縮後的摘要（不是整份腳本） */

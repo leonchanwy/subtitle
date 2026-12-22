@@ -28,6 +28,7 @@ import { SCRIPT_CLAUDE_MODEL, type ScriptState, confirmedPeople, mergeCandidates
 import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
 import { useKeys } from "../lib/keys";
+import { moveOk } from "../lib/watch";
 import { readyFor, snapWithTable } from "../lib/cutscan";
 import { useCutScan } from "../lib/useCutScan";
 import { friendlyError, getClientOverrides } from "../lib/llm";
@@ -81,11 +82,11 @@ import {
   promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
-import { type Output, defaultOutput, isOutput, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
+import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
 import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
-import MalayPanel, { linesFor, malayCost, malayStatus } from "./MalayPanel";
+import MalayPanel, { linesFor, malayCost, malayStatus, withLines } from "./MalayPanel";
 import NamesPanel, { type PendingNames, type Rename } from "./NamesPanel";
 import { type NameGroup, isChineseName, namesIn, renameLines, renameText } from "../lib/nameCheck";
 import { CCY_COLOR } from "../lib/translator";
@@ -320,6 +321,8 @@ export default function Transcribe() {
   const [pendingNames, setPendingNames] = useState<PendingNames>({ n: 0, apply: () => {} });
   /** 自動貼齊鏡頭：null 是還沒做，數字是貼齊了幾句 */
   const [cutAligned, setCutAligned] = useState<number | null>(null);
+  /** 下載之後鏡頭才貼齊：手上那份還沒對到，要再下載一次 */
+  const [redo, setRedo] = useState(false);
   /** 換了一份新字幕就加一，看一遍從頭開始 */
   const [take, setTake] = useState(0);
   /** 按了「寫馬來文」才自動開始寫；只是點步驟回來不會自己花錢 */
@@ -593,7 +596,9 @@ export default function Transcribe() {
     setEdits(w.cues);
     setSeen(w.seen ?? 0);
     setOkCues(new Set(w.okCues ?? []));
-    setCutAligned(w.cutAligned ? 0 : null);
+    // 已經下載過的（這一版之前存的也算）時間就是定稿，不再自動移
+    setCutAligned(w.cutAligned || w.downloaded ? 0 : null);
+    setRedo(false);
     // 舊存檔沒有記：中文行是定稿的照風格預設，其他照原文
     setOutState(isOutput(w.output) ? w.output : w.episode?.zhMain === false ? { kind: "source" } : defaultOutput(pid ?? presetId));
     setJump(undefined);
@@ -617,9 +622,11 @@ export default function Transcribe() {
   /** 改斷句設定前，如果使用者已經改過字幕（或 AI 校對過），先問一下 */
   function okToResegment(): boolean {
     // 新流程：改了的字已經寫回每句一筆資料，改斷句設定不會馬上蓋掉；要按「重新交給 Claude」才重新斷句（那時再問）
-    if (!edits || (mode === "opus" && episode)) return true;
-    if (!window.confirm("重新斷句會蓋掉你改過的字幕，要繼續嗎？")) return false;
+    if (mode === "opus" && episode) return true;
+    if (edits && !window.confirm("重新斷句會蓋掉你改過的字幕，要繼續嗎？")) return false;
     setEdits(null);
+    // 重新斷句，時間回到還沒貼齊的樣子：再自動貼一次
+    setCutAligned(null);
     return true;
   }
 
@@ -1211,6 +1218,8 @@ export default function Transcribe() {
   const cues: ProofCue[] = edits ?? autoCues;
   /** 校對頁改了字幕：存下來，新流程同時寫回 LineRecord（改字記成人改的、標記、說話者名字、切開合併） */
   function onCues(next: ProofCue[]) {
+    // 貼齊鏡頭只移時間：說過沒問題的不要又問一次
+    setOkCues((ok) => moveOk(ok, cues, next));
     // 按 Ctrl+Z 退回到某一次改名字之前、或再重做：中文行、原話、馬來文行、名詞表要一起換，不能只換畫面上這一行
     const undo = renames.current.find((n) => next === n.before.cues);
     if (undo) return undoRename(undo);
@@ -1240,7 +1249,9 @@ export default function Transcribe() {
     if (!readyFor(cutScan.table, cues, AUTO_CUT_MOVE)) return;
     const r = snapWithTable(cues, cutScan.table!, { maxMove: AUTO_CUT_MOVE, minDuration: segOpt.minDuration });
     setCutAligned(r.changed);
-    if (r.changed) onCues(r.cues);
+    if (!r.changed) return;
+    if (downloaded) setRedo(true);
+    onCues(r.cues);
   }, [step, result, cues, running, translating, cutAligned, preset, cutScan.table]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 名字整集改寫前後的樣子（復原用）。之後又改了別的就不能整份復原，免得把後來改的一起弄丟 */
   type Snap = { cues: ProofCue[]; edits: ProofCue[] | null; episode: Episode | null; glossary: Glossary };
@@ -1405,11 +1416,15 @@ export default function Transcribe() {
       .join(" ＋ ");
   /** 三種輸出都從同一份每句一筆產生：原話版（照實際講的話）、全中文版、雙語（中文在上、馬來文在下） */
   function downloadSrt(srtMode: "source" | "zh" | "bilingual", color?: string) {
-    const lines = lockAll();
-    const text = linesToSrt(lines, srtMode, { ...(srtMode === "bilingual" && bilingualFlow ? { zhRow: zhMain || ccyLong ? ("zh" as const) : ("source" as const), ...(out.kind === "to" && !out.withZh ? { rows: ["ms" as const] } : {}) } : {}), ...(color ? { color } : {}) });
+    const locked = lockAll();
+    // 雙語：第二行換成選的語言（其他格式裡的雙語版固定是馬來文）
+    const lang = bilingualFlow ? to : "ms";
+    const lines = srtMode === "bilingual" && newFlow ? linesFor({ ...episode!, lines: locked }, lang) : locked;
+    const text = linesToSrt(lines, srtMode, { ...(srtMode === "bilingual" && bilingualFlow ? { to: lang, zhRow: zhMain || ccyLong ? ("zh" as const) : ("source" as const), ...(out.kind === "to" && !out.withZh ? { rows: ["ms" as const] } : {}) } : {}), ...(color ? { color } : {}) });
     const suffix = srtMode === "zh" ? "_中文" : srtMode === "bilingual" ? (out.kind === "to" && !out.withZh ? `_${toName}` : "_雙語") : "";
     downloadText(text, `${name}${suffix}.srt`);
     setDownloaded(true);
+    setRedo(false);
     // 存進「紀錄」：實際下載的內容和用的服務
     markDownloaded({ srt: text, service: serviceText(), fileName: file?.name });
   }
@@ -1417,7 +1432,7 @@ export default function Transcribe() {
   function handToTranslate() {
     const lines = lockAll();
     handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, // 逐句翻譯那一頁只做中文和馬來文：CCY 或華馬混講才帶過去，其他到一般翻譯頁自己選語言
-      newFlow && episode && (mixed || ccyLong) ? { episode: { ...episode, lines, ...(zhMain ? { zhMain: true } : {}) } } : undefined);
+      newFlow && episode && (mixed || ccyLong) ? { episode: { ...episode, to: undefined, other: undefined, lines: linesFor({ ...episode, lines }, "ms"), ...(zhMain ? { zhMain: true } : {}) } } : undefined);
   }
   /** 結果檔（測試模式下載的、整集也可以下載）：各家候選、對齊、分歧、第三家、Opus 的選擇和理由、最後原文、用量。不含任何 key */
   function downloadRunResult() {
@@ -1432,12 +1447,13 @@ export default function Transcribe() {
   const to = out.kind === "to" ? out.lang : "ms";
   const toName = outLang(to).label;
   /** 第二行現在是別的語言（之前翻過另一種）：當成還沒翻 */
-  const trLines = useMemo(() => (episode ? linesFor(episode.lines, episode.to, to) : []), [episode, to]);
+  const trLines = useMemo(() => (episode ? linesFor(episode, to) : []), [episode, to]);
+  const needZh = out.kind === "to" && to !== "ms" && out.withZh && !zhMain;
   /** 已經寫好的字幕和現在選的輸出語言對不起來：原文換成中文、或中文換成原文，要請 AI 重寫 */
   const outStale = !!composedBy && zhMain !== (out.kind !== "source");
-  const malay = useMemo(() => (bilingualFlow ? malayStatus(trLines, zhMain || to !== "ms") : { missing: 0, stale: 0 }), [bilingualFlow, trLines, zhMain, to]);
+  const malay = useMemo(() => (bilingualFlow ? malayStatus(trLines, zhMain || to !== "ms", needZh) : { missing: 0, stale: 0 }), [bilingualFlow, trLines, zhMain, to, needZh]);
   const episodePeople = useMemo(() => [...new Set([...episodeNames(names), ...(script ? confirmedPeople(script) : [])])], [names, script]);
-  const biIssues = useMemo(() => exportIssues(exportLines, "bilingual"), [exportLines]);
+  const biIssues = useMemo(() => exportIssues(newFlow ? linesFor({ ...episode!, lines: exportLines }, "ms") : exportLines, "bilingual"), [newFlow, episode, exportLines]);
   // 短影片：字幕加上字卡，預覽和匯出 Premiere 用
   const shortCards = useMemo(() => (preset.look ? resolveCards(cues as ShortCue[], extras) : []), [preset.look, cues, extras]);
   const usesRoles = useMemo(() => new Set((cues as ShortCue[]).map((c) => c.role ?? "host")).size > 1, [cues]);
@@ -1669,8 +1685,9 @@ export default function Transcribe() {
                 <IconGlobe size={20} />
                 <span>字幕要什麼語言？</span>
               </span>
-              <OutputPick value={out} onChange={setOut} disabled={running} />
-              {mode === "rule" && out.kind !== "source" && <p className="fallback-note">「依停頓斷句」不經過 AI，只能出原文。要中文或翻譯，請到「改設定」選別的做法。</p>}
+              <OutputPick value={out} last={() => lastTranslation(presetId)} onChange={setOut} disabled={running} />
+              {(mode === "rule" || (effectiveMode === "rule" && canTranscribe)) && out.kind !== "source" && <p className="fallback-note">「依停頓斷句」不經過 AI，只能出原文。要中文或翻譯，請到「改設定」選別的做法。</p>}
+              {effectiveMode === "opus" && !composing && out.kind === "zh" && <p className="fallback-note">Claude 分步寫的是原文，外語句的中文要到下載頁再翻一次。要一次寫成中文，請到「改設定」選「最準確」。</p>}
             </div>
               <div className="names-field">
                 <label className="names-label">
@@ -2379,7 +2396,7 @@ export default function Transcribe() {
           <h2 className="wizard-title">下載</h2>
           <p className="result-note">
             {cues.length} 句 · {preset.label}
-            {cutAligned ? ` · 已把 ${cutAligned} 句貼齊鏡頭切換` : cutAligned === null && autoCutAlignOf(preset) && (cutScan.status === "scanning" || cutScan.status === "probing") ? ` · 分析鏡頭 ${Math.floor(cutScan.progress * 100)}%，好了會自動貼齊` : ""}
+            {cutAligned ? ` · 已把 ${cutAligned} 句貼齊鏡頭切換${redo ? "。剛才下載的那份還沒貼齊，請再下載一次" : ""}` : cutAligned === null && autoCutAlignOf(preset) && (cutScan.status === "scanning" || cutScan.status === "probing") ? ` · 分析鏡頭 ${Math.floor(cutScan.progress * 100)}%，好了會自動貼齊` : ""}
           </p>
           {bilingualFlow ? (
             <>
@@ -2387,7 +2404,8 @@ export default function Transcribe() {
                 key={to}
                 to={to}
                 lines={trLines}
-                onLines={(ls) => setEpisode((ep) => (ep ? { ...ep, lines: ls, ...(to === "ms" ? { to: undefined } : { to }) } : ep))}
+                withZh={out.kind === "to" && out.withZh}
+                onLines={(ls) => setEpisode((ep) => (ep ? withLines(ep, to, ls) : ep))}
                 presetId={presetId}
                 glossary={glossary}
                 people={episodePeople}
@@ -2409,7 +2427,7 @@ export default function Transcribe() {
                   {out.kind === "to" && !out.withZh ? `下載${toName} SRT` : "下載雙語 SRT"}
                 </button>
                 <small>
-                  {malay.missing > 0 ? `${toName}寫好就能下載。` : malay.stale > 0 ? `有 ${malay.stale} 句改過中文，${toName}還沒更新。` : out.kind === "to" && !out.withZh ? `只有${toName}一行。` : ccyLong && to === "ms" ? "中文在上、馬來文在下，和 CCY 定稿的格式一樣。" : `${zhMain || ccyLong ? "中文" : "原文"}在上、${toName}在下。`}
+                  {malay.missing > 0 ? `${toName}寫好就能下載。` : malay.stale > 0 ? `有 ${malay.stale} 句改過中文，${toName}還沒更新。` : out.kind === "to" && !out.withZh ? `只有${toName}一行。` : ccyLong && to === "ms" ? "中文在上、馬來文在下，和 CCY 定稿的格式一樣。" : `${zhMain || ccyLong || needZh ? "中文" : "原文"}在上、${toName}在下。`}
                 </small>
               </div>
               <p className="hint">放進 Premiere：檔案 &gt; 讀入，選下載的 SRT，再拖到時間軸、套上字幕樣式。</p>
@@ -2479,6 +2497,11 @@ export default function Transcribe() {
                 <IconDownload size={24} />
                 {zhMain && out.kind === "zh" ? "下載中文 SRT" : "下載原文 SRT"}
               </button>
+              {out.kind === "zh" && !zhMain && (
+                <p className="fallback-note">
+                  這份還是原文，沒有寫成中文。{outStale ? "回到準備按「只重寫字幕」就會寫成中文。" : <a href="#/translate" onClick={handToTranslate}>把外語句寫成中文 →</a>}
+                </p>
+              )}
               <small>{zhMain && out.kind === "zh" ? "就是你剛才看過的字幕。" : zhMain ? "這份原文是轉錄的，沒有逐句校對過。要校對過的原文，請回到準備按「只重寫字幕」。" : "照實際講的話，幾種語言混著也照寫。"}</small>
             </div>
           )}
@@ -2568,6 +2591,11 @@ export default function Transcribe() {
             </div>
           </div>
           </>)}
+              <Advanced title="SRT 原始文字">
+                <textarea readOnly rows={8} className="preview" value={srt} />
+              </Advanced>
+            </>
+          )}
           {preset.look && (
             <div className="premiere-export">
               <p className="next-title">
@@ -2604,11 +2632,6 @@ export default function Transcribe() {
                 <li>完整試做步驟和要回報的事項在 repo 的 web/docs/premiere-export.md。</li>
               </ol>
             </div>
-          )}
-              <Advanced title="SRT 原始文字">
-                <textarea readOnly rows={8} className="preview" value={srt} />
-              </Advanced>
-            </>
           )}
           <div className="wizard-nav">
             <button className="btn" onClick={() => go(PROOF)} disabled={translating}>

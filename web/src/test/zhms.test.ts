@@ -317,6 +317,13 @@ describe("本來就講馬來文：模型換了說法就用原話", () => {
     expect(faithful("korang semua dah makan ke belum", "Kamu semua dah makan belum?", "你們全部吃飽了沒？")).toBe("korang semua dah makan ke belum");
     expect(faithful("hafis tu selalu lambat", "Dia sentiasa datang lewat", "Hafiz 每次都遲到")).toBe("Hafiz tu selalu lambat");
   });
+  it("AI 改對聽錯的字不要又換回去；marah 不是 Sarah；一兩個字的不硬換", () => {
+    expect(faithful("sara marah sangat", "Sarah marah sangat", "Sarah 很生氣")).toBe("Sarah marah sangat");
+    expect(faithful("kami pergi panti", "Kami pergi pantai", "我們去海邊")).toBe("Kami pergi pantai");
+    expect(faithful("nama saya hafis", "Nama saya Hafiz", "我叫哈菲茲")).toBe("Nama saya Hafiz");
+    expect(faithful("Make sure", "Mixue", "蜜雪冰城")).toBe("Mixue");
+    expect(faithful("sara marah sangat dengan aku", "Dia begitu berang terhadap saya Sarah marah", "Sarah 對我很生氣")).toContain("marah");
+  });
   it("短的常見字不會被當成人名改掉", () => {
     expect(faithful("aku nak ikan je", "Saya mahu ikan sahaja", "我要 Ian 的魚")).toBe("aku nak ikan je");
   });

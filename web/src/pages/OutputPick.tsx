@@ -9,7 +9,7 @@ const KINDS: { kind: Output["kind"]; icon: JSX.Element; label: string; tip: stri
   { kind: "to", icon: <IconGlobe size={24} />, label: "翻譯", tip: "翻成其他語言，可以加中文" },
 ];
 
-export default function OutputPick({ value, onChange, disabled }: { value: Output; onChange: (o: Output) => void; disabled?: boolean }) {
+export default function OutputPick({ value, last, onChange, disabled }: { value: Output; /** 上次翻成什麼 */ last: () => Output; onChange: (o: Output) => void; disabled?: boolean }) {
   return (
     <div className="output-pick">
       <div className="output-cards" role="radiogroup" aria-label="字幕要什麼語言">
@@ -21,7 +21,7 @@ export default function OutputPick({ value, onChange, disabled }: { value: Outpu
             aria-checked={value.kind === k.kind}
             className={`output-card ${value.kind === k.kind ? "selected" : ""}`}
             disabled={disabled}
-            onClick={() => value.kind !== k.kind && onChange(k.kind === "to" ? { kind: "to", lang: "ms", withZh: true } : { kind: k.kind })}
+            onClick={() => value.kind !== k.kind && onChange(k.kind === "to" ? last() : { kind: k.kind })}
           >
             {k.icon}
             <strong>{k.label}</strong>

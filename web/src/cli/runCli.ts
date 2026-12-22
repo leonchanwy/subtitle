@@ -831,7 +831,8 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       const kept = JSON.parse(decodeText(io.readBytes(a.reuse!))) as RunResult;
       const n = kept.episode.lines.filter((l) => l.source.trim()).length;
       // 舊的結果檔沒有 zhMain：有 composer 又是 CCY 寫法，中文行就是定稿
-      const zhMain = kept.episode.zhMain ?? (!!(kept.settings.services as { composer?: unknown } | undefined)?.composer && writingOf(basePreset(a.preset)) === "ccy");
+      const wrote = kept.settings.writing as string | undefined;
+      const zhMain = kept.episode.zhMain ?? (!!(kept.settings.services as { composer?: unknown } | undefined)?.composer && (wrote ? wrote !== "general" : writingOf(basePreset(a.preset)) === "ccy"));
       const usd = keepCost(kept.episode.lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset, false, zhMain);
       say(`只翻譯 ${n} 句，預估約 ${usdText(usd)}；花費上限：${budgetText(a.budget)}`);
       if (a.dryRun) return 0;

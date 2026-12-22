@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { Issue } from "../lib/checks";
 import type { ProofCue } from "../lib/proofread";
-import { lineAt, nextSpeed, stopCrossed, stopKey, stopsFor } from "../lib/watch";
+import { lineAt, moveOk, nextSpeed, stopCrossed, stopKey, stopsFor } from "../lib/watch";
 
 const c = (start: number, end: number, text: string, o: Partial<ProofCue> = {}): ProofCue => ({ start, end, text, ...o });
 const unsure = (reason = "兩家聽到的不同"): ProofCue["review"] => ({ status: "unsure", suggestion: "", original: "吃飯回家", alt: "", reason });
@@ -31,6 +31,19 @@ describe("哪幾句要停", () => {
     expect([...stopsFor(cues, issues, done).keys()]).toEqual([1, 3]);
     const edited = [{ ...cues[0], text: "今天我們一起去海邊" }, ...cues.slice(1)];
     expect(stopsFor(edited, issues, done).has(0)).toBe(true);
+  });
+});
+
+describe("說過沒問題的記號", () => {
+  it("貼齊鏡頭只移時間：記號跟著搬，復原也認得；改了字的要重新看", () => {
+    const after = [{ ...cues[0], start: 1.2 }, { ...cues[1], start: 2.3, text: "改過的" }, ...cues.slice(2)];
+    const ok = moveOk(new Set([stopKey(cues[0]), stopKey(cues[1])]), cues, after);
+    expect(ok.has(stopKey(after[0]))).toBe(true);
+    expect(ok.has(stopKey(cues[0]))).toBe(true);
+    expect(ok.has(stopKey(after[1]))).toBe(false);
+    const same = new Set([stopKey(cues[0])]);
+    expect(moveOk(same, cues, cues)).toBe(same);
+    expect(moveOk(same, cues, cues.slice(1))).toBe(same);
   });
 });
 

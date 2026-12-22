@@ -47,9 +47,20 @@ export function loadOutput(id: PresetId): Output {
   }
   return defaultOutput(id);
 }
+/** 點「翻譯」時用上次選的語言，不要每次都跳回馬來文 */
+export function lastTranslation(id: PresetId): Output {
+  try {
+    const v = JSON.parse(localStorage.getItem(`${KEY}.last.${id}`) ?? "null");
+    if (isOutput(v) && v.kind === "to") return v;
+  } catch {
+    // 用預設值
+  }
+  return { kind: "to", lang: "ms", withZh: true };
+}
 export function saveOutput(id: PresetId, o: Output) {
   try {
     localStorage.setItem(`${KEY}.${id}`, JSON.stringify(o));
+    if (o.kind === "to") localStorage.setItem(`${KEY}.last.${id}`, JSON.stringify(o));
   } catch {
     // 存不了就算了
   }

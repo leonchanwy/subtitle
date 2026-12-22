@@ -5,11 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultGlossary } from "../lib/glossary";
 import { clearKeys, setKey } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
-import { editZh, linesToSrt, lockNew } from "../lib/pipeline/lock";
+import { editZh, lineText, linesToSrt, lockNew } from "../lib/pipeline/lock";
 import { translateLines } from "../lib/pipeline/translate";
 import { translateOther } from "../lib/pipeline/translateOther";
-import { type LineRecord, emptyLine } from "../lib/pipeline/types";
-import MalayPanel, { MALAY_MODEL, linesFor, malayStatus } from "../pages/MalayPanel";
+import { type Episode, type LineRecord, emptyLine } from "../lib/pipeline/types";
+import MalayPanel, { MALAY_MODEL, linesFor, malayStatus, withLines } from "../pages/MalayPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -190,10 +190,10 @@ describe("馬來文面板", () => {
 
   it("翻成別的語言：用自己的提示；第二行存的是馬來文時當成還沒翻，不會混在一起", async () => {
     const lines = start().map((l) => ({ ...l, ms: { text: `Ayat ${l.id}`, model: "m" } }) as LineRecord);
-    expect(linesFor(lines, undefined, "ms")).toBe(lines);
-    expect(malayStatus(linesFor(lines, undefined, "en"), true).missing).toBe(3);
+    expect(linesFor({ lines }, "ms")).toBe(lines);
+    expect(malayStatus(linesFor({ lines }, "en"), true).missing).toBe(3);
     const asks: string[] = [];
-    const r = await translateOther(linesFor(lines, undefined, "en"), {
+    const r = await translateOther(linesFor({ lines }, "en"), {
       to: "en",
       apiKey: "k",
       provider: "OpenAI",
@@ -215,9 +215,55 @@ describe("馬來文面板", () => {
     expect(r.lines.map((l) => [l.zh!.text, l.ms!.unsure])).toEqual([["我們去海邊", "英文裡還有中文字"], ["嘰哩咕嚕", "英文裡還有中文字"], ["風很大", "AI 沒有寫出這句"]]);
   });
 
-  it("本來就講那種語言的句子照原話寫", async () => {
-    const lines = lockNew([line(1, "我們走吧", { source: "ok lets just go already", lang: "en" })]);
-    const r = await translateOther(lines, { to: "en", apiKey: "k", provider: "OpenAI", model: "m", fromZh: true, ask: async () => ({ text: '{"items":[{"id":"l0001","t":"Shall we depart now"}]}' }) });
-    expect(r.lines[0].ms!.text).toBe("ok lets just go already");
+  it("換語言：每種各留一份；一句都沒寫成就什麼都不動；換回來之後中文改過的標成要更新", () => {
+    const lines = start().map((l) => ({ ...l, ms: { text: `Ayat ${l.id}`, model: "m" } }) as LineRecord);
+    const ep: Episode = { v: 1, ranges: null, terms: [], lines };
+    // key 不對、按了停止：英文一句都沒有，馬來文要留著
+    expect(withLines(ep, "en", linesFor(ep, "en"))).toBe(ep);
+    const en = withLines(ep, "en", linesFor(ep, "en").map((l) => ({ ...l, ms: { text: `EN ${l.id}`, model: "m" } })));
+    expect(en.to).toBe("en");
+    const edited = { ...en, lines: en.lines.map((l, i) => (i ? l : editZh(l, "我們去河邊"))) };
+    const back = linesFor(edited, "ms");
+    expect(back.map((l) => [l.ms!.text, !!l.ms!.stale])).toEqual([["Ayat l0001", true], ["Ayat l0002", false], ["Ayat l0003", false]]);
+    // 真的換回馬來文之後，英文也收著
+    const ms = withLines(edited, "ms", back);
+    expect(ms.to).toBeUndefined();
+    expect(linesFor(ms, "en")[1].ms!.text).toBe("EN l0002");
+  });
+
+  it("不是從中文定稿翻、上面又要中文：外語句的中文意思一起寫，下載不會有「待翻譯」", async () => {
+    const lines = lockNew([line(1, "我們走吧", { zh: undefined }), line(3, "", { source: "angin kuat", lang: "ms", zh: undefined })]);
+    expect(malayStatus(lines.map((l) => ({ ...l, ms: { text: "x", model: "m" } })), true, true).missing).toBe(1);
+    let asked: { id: string; needZh?: boolean }[] = [];
+    const r = await translateOther(lines, {
+      to: "en", apiKey: "k", provider: "OpenAI", model: "m", needZh: true,
+      ask: async ({ user }) => {
+        asked = JSON.parse(user.slice(user.indexOf("(JSON):\n") + 8).split("\n\n")[0]);
+        return { text: '{"items":[{"id":"l0001","t":"Lets go","zh":""},{"id":"l0003","t":"Strong wind","zh":"風很大"}]}' };
+      },
+    });
+    expect(asked.map((x) => !!x.needZh)).toEqual([false, true]);
+    expect(linesToSrt(r.lines, "bilingual", { zhRow: "source", to: "en" })).not.toContain("待翻譯");
+    expect(r.lines[1].zh!.text).toBe("風很大");
+  });
+
+  it("從中文定稿翻：沒寫成的句子照看一遍顯示的字；混著講的句子照 AI 翻的，不換回原話", async () => {
+    const lines = lockNew([line(1, "", { source: "Okay so berapa harga", lang: "en", zh: undefined })]);
+    const r = await translateOther(lines, { to: "en", apiKey: "k", provider: "OpenAI", model: "m", fromZh: true, ask: async () => ({ text: '{"items":[{"id":"l0001","t":"Okay, so how much is it?"}]}' }) });
+    expect(r.lines[0]).toMatchObject({ zh: { text: "Okay so berapa harga" }, ms: { text: "Okay, so how much is it?" } });
+  });
+
+  it("翻成英文、中文改過還沒更新：先留舊的英文，不是印馬來文原話", () => {
+    const l = { ...lockNew([line(3, "風很大", { source: "angin kuat", lang: "ms" })])[0], ms: { text: "Strong wind", model: "m", stale: true } } as LineRecord;
+    expect(lineText(l, "bilingual", { to: "en" })).toEqual(["風很大", "Strong wind"]);
+    expect(lineText(l, "bilingual", { to: "en", rows: ["ms"] })).toEqual(["Strong wind"]);
+    expect(lineText(l, "bilingual")).toEqual(["風很大", "angin kuat"]);
+  });
+
+  it("人改過中文再更新：照新的中文，不再硬換回講馬來文的原話", async () => {
+    const l = editZh({ ...lockNew([line(3, "我要去市場", { source: "saya nak pergi pasar", lang: "ms" })])[0], ms: { text: "Saya nak pergi pasar", model: "m" } } as LineRecord, "我要去吉隆坡");
+    const setup = { rules: [], register: "formal" as const, contLower: false, pairs: [], misheard: [], variants: [], people: [] };
+    const r = await translateLines([l], { apiKey: "k", provider: "OpenAI", model: "m", target: "bilingual", fromZh: true, setup: setup as never, ask: async () => ({ text: '{"items":[{"id":"l0003","ms":"Saya nak pergi Kuala Lumpur"}]}' }) });
+    expect(r.lines[0].ms!.text).toBe("Saya nak pergi Kuala Lumpur");
   });
 });

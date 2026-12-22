@@ -305,7 +305,7 @@ export default function SubtitlePreview({
   const [cutRun, setCutRun] = useState<{ progress: number; abort: AbortController } | null>(null);
   const [cutMsg, setCutMsg] = useState<string | null>(null);
   /** 自動對齊鏡頭的結果（一行說明；applied 時可以復原） */
-  const [auto, setAuto] = useState<{ phase: "waiting" | "applied" | "note"; text: string; before?: ProofCue[]; after?: ProofCue[] } | null>(null);
+  const [auto, setAuto] = useState<{ phase: "waiting" | "applied" | "note"; text: string; before?: ProofCue[]; after?: ProofCue[]; n?: number } | null>(null);
   const autoDone = useRef(false);
   /** 人自己調過時間 */
   const timesTouched = useRef(false);
@@ -480,6 +480,7 @@ export default function SubtitlePreview({
     if (!table) return;
     const r = snapWithTable(cuesRef.current, table, { maxMove: cutOpt.maxMove, minDuration });
     timesTouched.current = true;
+    onAligned?.(r.changed);
     if (r.changed) commit(r.cues);
     const undo = r.changed ? `按 ${keyOf("undo")} 可以復原。` : "";
     if (scanStatus === "done") {
@@ -524,12 +525,19 @@ export default function SubtitlePreview({
     }
   }
 
+  // 重新斷句之後是新的一份：可以再自動貼齊一次
+  useEffect(() => {
+    if (aligned) return;
+    autoDone.current = false;
+    timesTouched.current = false;
+  }, [aligned]);
   // 自動對齊鏡頭：等切點表涵蓋字幕的範圍，再把斷點貼到附近的切鏡頭。只動時間，不動字，所以改到一半也可以套用；
   // 一份字幕只做一次。人已經自己調過時間（設起點、終點、對齊鏡頭）就不套用，免得又移走。
   useEffect(() => {
     if (!autoAlign || !cutScan || aligned || !cues.length || autoDone.current) return;
     if (timesTouched.current) {
       autoDone.current = true;
+      onAligned?.(0); // 記在外面和存檔裡，去下載頁、重新打開也不再移
       setAuto({ phase: "note", text: "你已經自己調過時間，所以沒有自動貼齊鏡頭；要的話打開「對齊鏡頭」按一下。" });
       return;
     }
@@ -554,9 +562,13 @@ export default function SubtitlePreview({
     // 自動停住的那句時間可能動了，照新的時間認
     if (stopAt !== null && r.cues[stopAt]) stopStart.current = r.cues[stopAt].start;
     commit(r.cues);
-    setAuto({ phase: "applied", text: `已把 ${r.changed} 句貼齊鏡頭切換`, before: cues, after: r.cues });
+    setAuto({ phase: "applied", text: `已把 ${r.changed} 句貼齊鏡頭切換`, before: cues, after: r.cues, n: r.changed });
   }, [autoAlign, aligned, cues, scanStatus, table, typing]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** 整份換掉時間（復原、重做）：自動停住的那句照新的時間認，不要跳掉 */
+  function keepStop(next: ProofCue[]) {
+    if (stopAt !== null && next.length === cuesRef.current.length && next[stopAt]) stopStart.current = next[stopAt].start;
+  }
   /** 復原自動對齊：回到對齊前（只在之後還沒改過時可以按） */
   function undoAuto() {
     if (!auto?.before || cuesRef.current !== auto.after) return;
@@ -565,7 +577,9 @@ export default function SubtitlePreview({
       u.pop();
       history.current.redo.push(cuesRef.current);
     }
+    keepStop(auto.before);
     onChange(auto.before);
+    onAligned?.(0);
     setAuto({ phase: "note", text: "已復原，字幕回到自動對齊前。" });
   }
 
@@ -985,7 +999,9 @@ export default function SubtitlePreview({
         const prev = history.current.undo.pop();
         if (prev) {
           history.current.redo.push(cuesRef.current);
+          keepStop(prev);
           onChange(prev);
+          if (auto?.before && prev === auto.before) onAligned?.(0);
         }
         break;
       }
@@ -993,7 +1009,9 @@ export default function SubtitlePreview({
         const nxt = history.current.redo.pop();
         if (nxt) {
           history.current.undo.push(cuesRef.current);
+          keepStop(nxt);
           onChange(nxt);
+          if (auto?.after && nxt === auto.after) onAligned?.(auto.n ?? 0);
         }
         break;
       }
@@ -1127,7 +1145,10 @@ export default function SubtitlePreview({
       if (Date.now() - stoppedAt.current < 400) return;
       return watchOk(stopAt);
     }
-    if (dead) return watchNextStop(-1);
+    if (dead) {
+      if (!begun) watch?.names?.apply();
+      return watchNextStop(-1);
+    }
     if (el && !el.paused) {
       stopWatch.current?.();
       el.pause();
@@ -1165,8 +1186,11 @@ export default function SubtitlePreview({
     if (!t && !go) return;
     if (!t && cuesRef.current.length > 1) {
       remove(i);
+      cuesRef.current = cuesRef.current.filter((_, k) => k !== i);
       setStopAt(null);
-      if (go && !dead) watchPlay(c.end);
+      // 補看的時候刪掉一句：接著到下一句要看的（後面的編號少一），不要從這裡播到底
+      if (go && (dead || reviewing.current)) watchNextStop(i, -1);
+      else if (go) watchPlay(c.end);
       return;
     }
     if (t && t !== c.text) watchReplace(i, t);

@@ -82,9 +82,14 @@ export function syncLinesFromCues(lines: LineRecord[], cues: ProofCue[], o: { ne
   const used = new Set<string>();
   let maxN = lines.reduce((m, l) => Math.max(m, idNumber(l.id)), 0);
   const newBy = o.newBy ?? "human";
-  return cues.map((c) => {
+  return cues.map((c, i) => {
     let l = c.id && !used.has(c.id) ? byId.get(c.id) : undefined;
-    if (!l && !c.id) l = lines.find((x) => !used.has(x.id) && Math.abs(x.start - c.start) < 0.0015);
+    if (!l && !c.id) {
+      l = lines.find((x) => !used.has(x.id) && Math.abs(x.start - c.start) < 0.0015);
+      // 切出來的後半句沒有 id：整份貼齊鏡頭只移了時間，照位置和字認，翻譯才不會掉
+      const same = lines[i];
+      if (!l && same && lines.length === cues.length && !used.has(same.id) && shown(same, o.row) === c.text) l = same;
+    }
     if (l) used.add(l.id);
     else {
       const lang = c.lang ?? detectLang(c.text).lang;

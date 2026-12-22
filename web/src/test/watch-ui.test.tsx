@@ -5,6 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeyDrawer, openKeys } from "../components";
 import type { Issue } from "../lib/checks";
+import { CUT_TABLE_VERSION, type CutTable, type ScanState } from "../lib/cutscan";
+import type { CutScanView } from "../lib/useCutScan";
 import { clearKeys } from "../lib/keys";
 import { notify } from "../lib/notify";
 import { type ProofCue, needsCheck } from "../lib/proofread";
@@ -67,7 +69,8 @@ const cues: ProofCue[] = [
 const ISSUES: Issue[] = [{ i: 3, kind: "zhLong", msg: "16 字，最多 14 字" }];
 const video = new File([new Uint8Array(4)], "海邊.mp4", { type: "video/mp4" });
 
-function Host({ start = cues, issues = ISSUES, at = 0, intro, names }: { start?: ProofCue[]; issues?: Issue[]; at?: number; intro?: string; names?: { n: number; apply: () => void } }) {
+function Host({ start = cues, issues = ISSUES, at = 0, intro, names, scan }: { start?: ProofCue[]; issues?: Issue[]; at?: number; intro?: string; names?: { n: number; apply: () => void }; scan?: CutScanView }) {
+  const [done, setDone] = useState(false);
   const [list, setList] = useState(start);
   const [ok, setOk] = useState<ReadonlySet<string>>(new Set());
   last = list;
@@ -80,6 +83,10 @@ function Host({ start = cues, issues = ISSUES, at = 0, intro, names }: { start?:
       onLook={() => {}}
       kind="long"
       maxChars={14}
+      cutScan={scan}
+      autoAlign={!!scan}
+      aligned={done}
+      onAligned={() => setDone(true)}
       watch={{ issues, seen: at, onSeen: (t) => void seen.push(t), intro, names, ok, onOk: (k) => setOk((s) => new Set(s).add(k)), next: { label: "寫馬來文", icon: null, onClick: () => nexts++ } }}
     />
   );
@@ -286,6 +293,52 @@ describe("看一遍", () => {
     await click(container.querySelector(".watch-skip"));
     expect(last![0].text).toBe("今天我們去河邊");
     expect(nexts).toBe(1);
+  });
+
+  const four: ProofCue[] = [
+    { start: 1, end: 3, text: "一" },
+    { start: 3, end: 5, text: "二" },
+    { start: 100, end: 102, text: "三" },
+    { start: 1500, end: 1502, text: "四" },
+  ];
+  const issue = (i: number, msg: string): Issue => ({ i, kind: "zhLong", msg });
+
+  it("補看的時候：沒問題、改好、刪掉一句都是直接到下一句，全部看完就結束，不會從那裡播到底", async () => {
+    await show({ start: four, issues: [issue(0, "甲"), issue(1, "乙"), issue(3, "丙")], at: 1502 });
+    await click(main());
+    expect(now()).toBe("一");
+    await key("Enter");
+    await type("");
+    await key("Enter", box());
+    expect(last!.map((c) => c.text)).toEqual(["二", "三", "四"]);
+    // 檢查結果由外面重算；這裡的假資料沒有重算，只看有沒有留在補看、停在下一句
+    expect(now()).toBe("二");
+    expect(player.t).toBe(2);
+    expect(main().textContent!.trim()).toBe("沒問題");
+  });
+
+  it("自動停住時貼齊鏡頭、再按復原：還停在同一句問同一個問題", async () => {
+    const view = (x: Partial<ScanState>): CutScanView => ({ status: "scanning", progress: 0.3, etaSec: 0, table: null, pause: () => {}, resume: () => {}, ...x });
+    const table: CutTable = { fileKey: "k", duration: 30, cuts: [3.3], scanned: [[0, 30]], scannedUntil: 30, version: CUT_TABLE_VERSION };
+    await show({ scan: view({}) });
+    await click(main());
+    await playTo(9);
+    await show({ scan: view({ status: "done", table }) });
+    expect(last![1].start).toBe(3.3);
+    expect(text()).toContain("兩家聽到的不同");
+    await click(Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "復原"));
+    expect(last![1].start).toBe(3);
+    expect(text()).toContain("兩家聽到的不同");
+    expect(main().textContent!.trim()).toBe("沒問題");
+  });
+
+  it("影片和聲音都播不了：名字照樣一起改，再一句一句問", async () => {
+    const apply = vi.fn();
+    await show({ intro: "這集的名字寫對了嗎", names: { n: 2, apply } });
+    await act(async () => void media().dispatchEvent(new Event("error")));
+    await click(main());
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(now()).toBe("吃飯然後回去");
   });
 
   it("用 Tab 選到按鈕時，空白鍵是按那顆鈕，不會又被當成播放", async () => {

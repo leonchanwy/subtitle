@@ -13,9 +13,9 @@ import { notify } from "../lib/notify";
 import { exportIssues, lineText, lockNew, setTranslation } from "../lib/pipeline/lock";
 import { type ZhRowChoice, keepWords, msWritten, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import { translationSetup } from "../lib/pipeline/translateSetup";
-import type { LineRecord } from "../lib/pipeline/types";
+import type { Episode, LineRecord } from "../lib/pipeline/types";
 import { type OutLang, outLang } from "../lib/output";
-import { otherSystemPrompt, translateOther } from "../lib/pipeline/translateOther";
+import { lacksZh, otherSystemPrompt, translateOther } from "../lib/pipeline/translateOther";
 import { type PresetId, getPreset } from "../lib/presets";
 import { lockedSystemPrompt } from "../lib/zhms";
 
@@ -40,14 +40,36 @@ const zhRowOf = (id: PresetId, fromZh = false): ZhRowChoice => (fromZh || id ===
 const blank = (t: LineRecord["ms"]) => !!t?.unsure && !t.text?.trim() && !t.stale;
 
 /** 馬來文行寫好了沒有：還沒寫幾句、改過中文要更新幾句 */
-export function malayStatus(lines: LineRecord[], fromZh = false): { missing: number; stale: number } {
+/** needZh：上面那行要中文，外語句的中文意思也要寫好才算 */
+export function malayStatus(lines: LineRecord[], fromZh = false, needZh = false): { missing: number; stale: number } {
   const stale = staleLineIds(lines, "bilingual").length;
   if (!fromZh) return { missing: exportIssues(lines, "bilingual").missing, stale };
-  return { missing: lines.filter((l) => l.source.trim() && !l.ms?.stale && !(msWritten(l) && l.ms?.text?.trim())).length, stale };
+  return { missing: lines.filter((l) => l.source.trim() && !l.ms?.stale && !(msWritten(l) && l.ms?.text?.trim() && !(needZh && lacksZh(l)))).length, stale };
 }
 
-/** 第二行存的是另一種語言：當成還沒翻 */
-export const linesFor = (lines: LineRecord[], stored: OutLang | undefined, to: OutLang): LineRecord[] => ((stored ?? "ms") === to ? lines : lines.map((l) => (l.ms ? { ...l, ms: undefined } : l)));
+type Stored = Pick<Episode, "lines" | "to" | "other">;
+const seenText = (l: LineRecord) => l.zh?.text?.trim() || l.source;
+/** 第二行換成這種語言：以前翻過的拿回來（之後文字改過的標成要更新），沒翻過就是空的 */
+export function linesFor(ep: Stored, to: OutLang): LineRecord[] {
+  if ((ep.to ?? "ms") === to) return ep.lines;
+  const kept = ep.other?.[to];
+  return ep.lines.map((l) => {
+    const k = kept?.[l.id];
+    if (!k) return l.ms ? { ...l, ms: undefined } : l;
+    const { from, ...t } = k;
+    return { ...l, ms: from === seenText(l) ? t : { ...t, stale: true } };
+  });
+}
+/** 這種語言寫好的放回去；原本那種語言的收起來。一句都沒寫成（key 不對、按了停止）就什麼都不動 */
+export function withLines<T extends Stored>(ep: T, to: OutLang, lines: LineRecord[]): T {
+  const old = ep.to ?? "ms";
+  if (old === to) return { ...ep, lines };
+  if (!lines.some((l) => l.ms?.text?.trim())) return ep;
+  const keep = Object.fromEntries(ep.lines.filter((l) => l.ms?.text?.trim()).map((l) => [l.id, { ...l.ms!, from: l.ms!.stale ? "" : seenText(l) }]));
+  const other = { ...ep.other, ...(Object.keys(keep).length ? { [old]: keep } : {}) };
+  delete other[to];
+  return { ...ep, to: to === "ms" ? undefined : to, other, lines };
+}
 
 /** 接下來寫馬來文大約多少錢；不用寫就 0，沒有公布價格就 null */
 export function malayCost(lines: LineRecord[], o: { presetId: PresetId; glossary: Glossary; people: string[]; keys: Keys; model?: string; fromZh?: boolean; to?: OutLang }): number | null {
@@ -65,6 +87,7 @@ export default function MalayPanel({
   people,
   fromZh = false,
   to = "ms",
+  withZh = true,
   takeAuto,
   onBusy,
   onLeft,
@@ -79,6 +102,8 @@ export default function MalayPanel({
   fromZh?: boolean;
   /** 翻成什麼語言 */
   to?: OutLang;
+  /** 上面要不要一行中文 */
+  withZh?: boolean;
   /** 剛按「看完了，寫馬來文」過來：回傳 true 一次，就直接開始寫 */
   takeAuto?: () => boolean;
   onBusy?: (busy: boolean) => void;
@@ -103,8 +128,10 @@ export default function MalayPanel({
 
   const setup = useMemo(() => translationSetup(glossary, { preset: presetId, extraPeople: people }), [glossary, presetId, people]);
   const label = outLang(to).label;
+  /** 其他語言而且不是從中文定稿翻：外語句的中文意思要一起寫 */
+  const needZh = to !== "ms" && withZh && !fromZh;
   const malay = (getPreset(presetId).malay ?? getPreset("ccy-long").malay)!;
-  const { missing, stale } = malayStatus(lines, fromZh || to !== "ms");
+  const { missing, stale } = malayStatus(lines, fromZh || to !== "ms", needZh);
   const done = missing === 0 && stale === 0;
   const cost = useMemo(() => (done ? 0 : malayCost(lines, { presetId, glossary, people, keys, model, fromZh, to })), [done, lines, presetId, glossary, people, keys, model, fromZh, to]);
   const live = useMemo(() => lines.filter((l) => l.source.trim()), [lines]);
@@ -143,7 +170,7 @@ export default function MalayPanel({
         to === "ms"
           ? await (onlyStale ? retranslateStale(locked, opts) : translateLines(locked, opts)).then((x) => ({ ...x, n: x.asked.ms }))
           : // 其他語言：名單只給人名、品牌的拼法，馬來文的對照表用不上
-            await translateOther(locked, { ...opts, to, onlyStale, names: setup.people }).then((x) => ({ ...x, n: x.asked }));
+            await translateOther(locked, { ...opts, to, onlyStale, needZh, names: setup.people }).then((x) => ({ ...x, n: x.asked }));
       onLines(r.lines);
       const failed = r.failures.reduce((n, f) => n + f.ids.length, 0);
       if (r.fatalError) setError(`${r.fatalError} 已經寫好的部分有留著。`);
