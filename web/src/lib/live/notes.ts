@@ -382,7 +382,7 @@ export function editorNotes(s: Session): string {
 }
 
 /** 請訂閱的 Claude 寫剪輯腳本初稿。規則照研究 010：分段和精華它可以先做，刪哪裡只能提名 */
-export function editPrompt(s: Session, sheet: string, timed = true): string {
+export function editPrompt(s: Session, sheet: string, timed = true, heard = false): string {
   const placed = placedMarks(s);
   const missing = placed.filter((p) => p.full === null);
   const guessed = placed.some((p) => p.guess);
@@ -393,6 +393,7 @@ export function editPrompt(s: Session, sheet: string, timed = true): string {
 ✗ 可以不要：現場覺得冷、拖或離題。
 ✎ 評論：當場寫的話。
 ${timed ? "記號插在按下去那一刻的附近。人通常晚幾秒才按，所以記號講的多半是它前面那幾句；文字稿的時間是大約的，位置也會差一點，請看內容判斷是哪一段。" : "這份文字稿沒有寫時間，所以記號集中放在最後，不代表講的是最後幾句。請看記號的時間佔整集的哪裡、寫了什麼，再判斷是哪一段。"}${guessed ? "\n寫「大約」的記號是推算的，前後幾分鐘都要看。" : ""}
+${heard ? "\n這份文字稿是電腦聽的：有錯字、同音字，也不知道是誰講的；中文、英文會混在一起，馬來話多半聽錯。照前後文讀懂意思就好；真的看不懂就寫「聽不清楚，請看畫面」，不要猜。人名、數字、金額不確定的要標「請確認」。" : ""}
 
 怎麼做：
 1. 分段：一個題目一段，多人節目 6 到 9 段，專訪可以到 11 段。每段寫段名、1A 的開始和結束時間、建議幾分鐘。整集大約 25 到 30 分鐘。

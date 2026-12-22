@@ -6,6 +6,8 @@ import { type Session, goodId } from "./notes";
 import { dropTape } from "./tape";
 
 const PREFIX = "live.";
+/** 文字稿存在哪：和筆記分開，按星星的時候不用每次重寫一大份 */
+export const SHEET = "livesheet.";
 type Change = (s: Session) => Session;
 const cache = new Map<string, Session>();
 /** 還沒存進資料庫的修改，照順序。第一次存失敗也不會丟 */
@@ -151,6 +153,7 @@ export async function dropSession(id: string): Promise<void> {
   tell();
   await later(async () => {
     await kvDelete(PREFIX + id);
+    await kvDelete(SHEET + id);
     await dropTape(id);
     channel?.postMessage(id);
   });

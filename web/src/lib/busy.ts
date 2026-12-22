@@ -19,6 +19,24 @@ let recording = false;
 export const setRecording = (v: boolean) => void (recording = v);
 export const isRecording = () => recording;
 
+/** 電腦正在聽哪一場的 1A、聽到幾成。要好幾分鐘，網頁也不要自己重新整理 */
+export type Listening = { title: string; percent: number } | null;
+let listening: Listening = null;
+export function setListening(v: Listening) {
+  if (listening?.title === v?.title && listening?.percent === v?.percent) return;
+  listening = v;
+  listeners.forEach((f) => f());
+}
+export const isListening = () => listening !== null;
+export const useListening = () =>
+  useSyncExternalStore(
+    (f) => {
+      listeners.add(f);
+      return () => listeners.delete(f);
+    },
+    () => listening,
+  );
+
 export const useRunState = () =>
   useSyncExternalStore(
     (f) => {
