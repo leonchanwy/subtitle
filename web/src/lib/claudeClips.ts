@@ -17,7 +17,7 @@ function middles(h: Highlight): number[] {
   return all.length <= 4 ? all : [0, 1, 2, 3].map((i) => all[Math.round((i * (all.length - 1)) / 3)]);
 }
 
-export function clipsPrompt(clips: { h: Highlight; srt: string }[], video: { name: string; seconds: number | null }, now = new Date()): string {
+export function clipsPrompt(clips: { h: Highlight; srt: string }[], video: { name: string; seconds: number | null; sequence?: string }, now = new Date()): string {
   // 外掛用名字找時間軸：同一支改過再剪一次，名字要不一樣，不然會拿到舊的那條
   const two = (n: number) => String(n).padStart(2, "0");
   const stamp = `${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
@@ -30,7 +30,9 @@ export function clipsPrompt(clips: { h: Highlight; srt: string }[], video: { nam
     `長片：${video.name}${long}。ranges 是這條長片時間軸上的秒數。`,
     "",
     "1. premiere_status 確認連線。這件事不用綁定 Notion。",
-    `2. 找輸出這支影片的長片序列：list_sequences 先挑名字像長片的（例如有 full）${video.seconds ? "，再用 get_sequence_tracks（trackType video、trackIndex 0、startSeconds 0、endSeconds 1）看 durationSeconds，和上面的全長差 1 秒以內才是" : ""}。不只一條對得上就先問我。都對不上也先問我，說每條差幾秒：輸出之後在前面或中間剪過的話，ranges 會整個偏掉，要用輸出當時的那一版；我確認只差在結尾才照剪。`,
+    video.sequence
+      ? `2. 長片序列就是「${video.sequence}」，ranges 是照它的字幕挑的。list_sequences 看有沒有這條；沒有、或不只一條同名，先問我，不要猜。`
+      : `2. 找輸出這支影片的長片序列：list_sequences 先挑名字像長片的（例如有 full）${video.seconds ? "，再用 get_sequence_tracks（trackType video、trackIndex 0、startSeconds 0、endSeconds 1）看 durationSeconds，和上面的全長差 1 秒以內才是" : ""}。不只一條對得上就先問我。都對不上也先問我，說每條差幾秒：輸出之後在前面或中間剪過的話，ranges 會整個偏掉，要用輸出當時的那一版；我確認只差在結尾才照剪。`,
     "3. 每一支照這個順序做：",
     "   a. assemble_from_ranges：sequence 填長片序列，name、ranges 照抄，bin 填「AI 短片」，markers 填 false。所有鏡位都會一起帶過去。",
     "   b. auto_reframe：sequence 填剛組好的那條，aspect 填 9:16，newName 填原本的名字加「 直式」。",

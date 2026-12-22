@@ -3557,6 +3557,25 @@ button.watch-line:hover {
   margin: 0;
   accent-color: var(--accent);
 }
+.clip-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.clip-pick p {
+  width: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+.clip-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 /* 打開的那一支：左邊照拼好的順序播，右邊點句子 */
 .clip-cut {
   display: grid;

@@ -9,7 +9,6 @@ import { aboutUsd } from "../lib/cost";
 import { friendlyError } from "../lib/llm";
 import { type Highlight, findHighlights, cutsOf, highlighterFor, highlightsText, lengthOf, settle, timecode } from "../lib/pipeline/highlights";
 import { formatClock } from "../lib/ranges";
-import { saveHighlights } from "../lib/work";
 import { type ZipEntry, makeZip } from "../lib/zip";
 import ClipCut from "./ClipCut";
 
@@ -31,13 +30,12 @@ const watch = (f: () => void) => {
 };
 
 /** 同一支影片重新做：上一份字幕挑的不算，還在路上的也不要 */
-export const dropHighlightJob = (f: File) => {
-  jobs.delete(fileKey(f));
+export const dropHighlightJob = (id: string) => {
+  jobs.delete(id);
   watchers.forEach((x) => x());
 };
 /** 放在整頁：不管人在哪一步，挑好就收下來 */
-export function useHighlightJob(f: File | null, onFound: (h: Highlight[]) => void) {
-  const id = f ? fileKey(f) : "";
+export function useHighlightJob(id: string, onFound: (h: Highlight[]) => void) {
   const found = useSyncExternalStore(watch, () => jobs.get(id)?.found ?? null);
   useEffect(() => {
     if (!found) return;
@@ -49,6 +47,7 @@ export function useHighlightJob(f: File | null, onFound: (h: Highlight[]) => voi
 const safeName = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40);
 
 export default function HighlightsPanel({
+  id,
   name,
   file,
   cues,
@@ -57,12 +56,16 @@ export default function HighlightsPanel({
   found: saved,
   wait,
   note,
-  seconds,
+  video,
   srtOf,
   onChange,
+  save,
 }: {
+  /** 哪一份字幕：挑到一半換頁，回來靠它認 */
+  id: string;
   name: string;
-  file: File;
+  /** 沒有影片也能挑，只是不能預覽 */
+  file: File | null;
   cues: Cue[];
   ccy: boolean;
   keys: { openai?: string; google?: string };
@@ -71,14 +74,15 @@ export default function HighlightsPanel({
   wait: string | null;
   /** 可以交，但要先知道的（例如馬來文還沒跟著更新） */
   note: string | null;
-  /** 影片全長（秒）：給 Claude 認出是哪一條長片時間軸 */
-  seconds: number | null;
+  /** 給 Claude 認出是哪一條長片時間軸：全長（秒），知道時間軸名字更好 */
+  video: { name: string; seconds: number | null; sequence?: string };
   /** 這一支的 SRT，時間從 0 開始。whole：照清單上的整秒剪 */
   srtOf: (h: Highlight, whole: boolean) => string;
   /** 改了留哪幾句 */
   onChange: (list: Highlight[]) => void;
+  /** 挑好、改過就存；人可能已經換頁了 */
+  save: (list: Highlight[]) => void;
 }) {
-  const id = fileKey(file);
   const job = useSyncExternalStore(watch, () => jobs.get(id) ?? IDLE);
   const finder = highlighterFor(keys);
   // 挑完之後字幕可能又改過：照現在的句子重新對一次
@@ -103,7 +107,7 @@ export default function HighlightsPanel({
     try {
       const list = await findHighlights(cues, { ask: finder.ask(), ccy });
       if (!done({ ...IDLE, found: list })) return;
-      saveHighlights(file, list);
+      save(list);
     } catch (e) {
       done({ ...IDLE, error: friendlyError(e) });
     }
@@ -124,7 +128,7 @@ export default function HighlightsPanel({
     if (!found) return;
     const list = found.map((x, i) => (i === k ? h : x));
     onChange(list);
-    saveHighlights(file, list);
+    save(list);
     setSent(null);
   }
 
@@ -132,7 +136,7 @@ export default function HighlightsPanel({
   async function handOver() {
     if (!found) return;
     const clips = picked.map((h) => ({ h, srt: srtOf(h, false) }));
-    const prompt = clipsPrompt(clips, { name: file.name, seconds });
+    const prompt = clipsPrompt(clips, video);
     const { href, filled } = claudeLink(prompt, /Windows/.test(navigator.userAgent));
     const copied = await Promise.resolve(navigator.clipboard?.writeText(prompt)).then(() => !!navigator.clipboard, () => false);
     openApp(href);
