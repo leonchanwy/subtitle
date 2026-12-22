@@ -110,3 +110,19 @@ export async function loadPendings(now = Date.now()): Promise<PendingRun[]> {
   }
   return good.sort((a, b) => b.savedAt - a.savedAt);
 }
+
+export class BusyElsewhereError extends Error {
+  constructor() {
+    super("這支影片正在另一個分頁做。請到那個分頁看，或先把它關掉再接著做（兩邊一起做會重複付錢）。");
+    this.name = "BusyElsewhere";
+  }
+}
+/** 做這支影片的時候占住：另一個分頁要做同一支就丟 BusyElsewhereError。瀏覽器不支援就照跑 */
+export async function withRunLock<T>(f: { name: string; size: number; lastModified: number }, run: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks) return run();
+  return (await locks.request(`atsub.run.${hashId("f", f.name, String(f.size), String(f.lastModified))}`, { ifAvailable: true }, (lock) => {
+    if (!lock) throw new BusyElsewhereError();
+    return run();
+  })) as T;
+}

@@ -292,6 +292,59 @@ describe("省錢：快取、半價慢速通道、補寫", () => {
       expect(c.log.filter((x) => x === "送原價")).toEqual([]);
       expect(no.failures.map((f) => f.message).join()).toContain("超過你設的費用上限");
     });
+    it("忙線、斷線：一直等到通，不偷偷改成原價；同時最多傳 3 批", async () => {
+      let at = 0;
+      let open = 0;
+      let most = 0;
+      const b = backend((id) => ({ status: "completed", text: `${id.slice(3)}|好\n完` }), () => (at < 20_000 ? Response.json({ error: { message: "rate limit" } }, { status: 429 }) : null));
+      const f = (async (u: unknown, init?: RequestInit) => {
+        const post = init?.method === "POST" && String(u).endsWith("/responses");
+        if (post) most = Math.max(most, ++open);
+        await Promise.resolve();
+        const r = await b.f(u as string, init);
+        if (post) open--;
+        return r;
+      }) as typeof fetch;
+      const r = await go({ f }, {}, { sleep: async (ms) => void (at += ms) }, Array.from({ length: 5 }, (_, i) => line(1 + i * 130, ["一"])));
+      expect(b.log).not.toContain("送原價");
+      expect(r.fullPrice).toBe(0);
+      expect(most).toBeLessThanOrEqual(3);
+    });
+    it("送到一半按停止：畫面馬上停，傳完的那批照樣取消，不會白付", async () => {
+      const ctrl = new AbortController();
+      const b = backend(() => ({ status: "in_progress" }));
+      const f = (async (u: unknown, init?: RequestInit) => {
+        const r = await b.f(u as string, init);
+        if (init?.method === "POST" && String(u).endsWith("/responses")) await new Promise((x) => setTimeout(x, 40));
+        return r;
+      }) as typeof fetch;
+      setTimeout(() => ctrl.abort(), 10);
+      await expect(go({ f }, {}, { signal: ctrl.signal }, [line(1, ["一"])])).rejects.toMatchObject({ name: "AbortError" });
+      setClientOverridesForTests({ fetch: f });
+      await new Promise((x) => setTimeout(x, 60));
+      setClientOverridesForTests({});
+      expect(b.log).toEqual(["送折扣", "取消 job1"]);
+    });
+    it("模型不願意寫：錢照算、最多問兩次、不用原價再問；別的地方取消的不重送", async () => {
+      const b = backend(() => 404);
+      const f = (async (u: unknown, init?: RequestInit) => (!init?.method && String(u).includes("job") ? Response.json({ status: "completed", output: [{ type: "message", content: [{ refusal: "不行" }] }], usage: { input_tokens: 1000, output_tokens: 100 } }) : b.f(u as string, init))) as typeof fetch;
+      const r = await go({ f }, {}, {}, [line(1, ["一"])]);
+      expect(b.log.filter((x) => x.startsWith("送"))).toEqual(["送折扣", "送折扣"]);
+      expect(r.failures[0].message).toContain("不願意寫");
+      expect(r.usage.costUsd).toBeCloseTo(2 * full * 0.7);
+      const c = backend(() => ({ status: "cancelled" }));
+      await expect(go(c, {}, {}, [line(1, ["一"])])).rejects.toMatchObject({ name: "AbortError" });
+      expect(c.log.filter((x) => x.startsWith("送"))).toEqual(["送折扣"]);
+    });
+    it("補問的也存下來：接著做的時候不用再問一次", async () => {
+      const jobs: Record<string, SavedJob> = {};
+      const L = [line(1, ["一"]), line(2, ["二"])];
+      const first = backend(() => ({ status: "completed", text: "1|一樓\n完" }));
+      expect(zh(await go(first, jobs, { lean: false }, L))).toEqual(["一樓", "原價寫的"]);
+      const again = backend(() => 404);
+      expect(zh(await go(again, jobs, { lean: false }, L))).toEqual(["一樓", "原價寫的"]);
+      expect(again.log).toEqual([]);
+    });
     it("額度用完：直接說，不試別的通道", async () => {
       const b = backend(() => 404, () => Response.json({ error: { message: "insufficient_quota" } }, { status: 429 }));
       const r = await go(b, {}, {}, [line(1, ["一"])]);
@@ -327,6 +380,8 @@ describe("省錢：快取、半價慢速通道、補寫", () => {
       const read = (t: string) => readLean(t, new Set([1, 2, 3]));
       for (const t of ["1 S1|攻勢\n完", "1 [00:01.0]|攻勢\n完", "1. |攻勢\n完", "**1**|攻勢\n完", "1｜攻勢\n**完**"]) expect([...read(t).rows]).toEqual([[1, { text: "攻勢", unsure: false }]]);
       expect([...read("2?\n完").rows]).toEqual([[2, { text: null, unsure: true }]]);
+      expect([...read("2?|\n完").rows]).toEqual([[2, { text: null, unsure: true }]]);
+      expect([...read("2|\n完").broken]).toEqual([2]);
       expect([...read("2 攻勢\n完").broken]).toEqual([2]);
       expect(read("1|-\n完").rows.get(1)!.text).toBe("");
       // 中途斷掉：最後那行可能只寫了一半，也要重問

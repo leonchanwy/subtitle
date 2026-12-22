@@ -4,7 +4,7 @@ import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen
 import Home from "./pages/Home";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
-import { useTranscribing } from "./lib/busy";
+import { setRunState, useRunState } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
@@ -60,7 +60,11 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const keyCount = useKeyCount();
   const history = useHistoryStatus();
-  const transcribing = useTranscribing();
+  const runState = useRunState();
+  // 做完、沒做完的標示，回去看過就拿掉
+  useEffect(() => {
+    if (path === "transcribe" && (runState === "done" || runState === "failed")) setRunState("off");
+  }, [path, runState]);
   useEffect(() => {
     const on = () => {
       setPath(currentPath());
@@ -73,8 +77,10 @@ export default function App() {
 
   const route = ROUTES.find((r) => r.path === path);
   useEffect(() => {
+    // 做字幕的時候標題顯示進度；人在別的分頁時顯示「好了」，回來再換
+    if (runState === "running" || (runState !== "off" && document.hidden)) return;
     document.title = route ? `${route.label} · Audit 網頁版` : "Audit 網頁版 · 影片轉字幕、雙語翻譯";
-  }, [route]);
+  }, [route, runState]);
 
   let content;
   switch (path) {
@@ -134,7 +140,7 @@ export default function App() {
                     {r.icon}
                   </span>
                   {r.label}
-                  {r.path === "transcribe" && transcribing && path !== "transcribe" && <span className="pill accent">製作中</span>}
+                  {r.path === "transcribe" && path !== "transcribe" && runState !== "off" && <span className={`pill ${runState === "failed" ? "warn" : "accent"}`}>{{ running: "製作中", failed: "沒做完", done: "好了" }[runState]}</span>}
                   {r.path === "history" && history && history.count > 0 && (
                     <span className={`pill ${history.over || history.diskNear ? "warn" : ""}`} title={history.over ? "超過保留上限，請清理" : undefined}>
                       {history.over ? `${history.count} 筆・請清理` : history.count}
@@ -158,7 +164,7 @@ export default function App() {
       </aside>
       <main className="content">
         {/* 字幕做到一半切到別頁：那一頁留在背景跑完，付過錢的結果才不會不見 */}
-        {(path === "transcribe" || transcribing) && (
+        {(path === "transcribe" || runState === "running" || runState === "failed") && (
           <div hidden={path !== "transcribe"}>
             <ErrorBoundary>
               <Suspense fallback={<div className="loading">載入中…</div>}>

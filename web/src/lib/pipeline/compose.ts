@@ -3,7 +3,7 @@
 // 時間碼照主稿的斷句，模型只能一行對一行地寫，不能改時間；程式負責切聲音、編號、檢查漏行、標點和用字表。
 import { getClientOverrides } from "../llm";
 import { composeCostFor, composeModelCost } from "../cost";
-import { backgroundJobs } from "./background";
+import { type Sent, backgroundJobs } from "./background";
 import { finishZhMeaning, ZH_WORDS } from "../zhms";
 import { cjkNumber, compareTokens, normalizeForCompare } from "./normalize";
 import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, LABEL, type Label, clock } from "./judge";
@@ -315,6 +315,13 @@ function readGemini(raw: unknown) {
   };
 }
 
+/** 模型拒絕回答時的說明 */
+function refusalOf(raw: unknown): string {
+  const d = raw as { output?: { content?: { refusal?: string }[] }[] };
+  const why = (d.output ?? []).flatMap((x) => x.content ?? []).find((c) => c.refusal)?.refusal;
+  return why ? `OpenAI 不願意寫這一段：${why.slice(0, 160)}` : "";
+}
+
 function readOpenAi(raw: unknown) {
   const d = raw as { output?: { type?: string; content?: { text?: string }[] }[]; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } } };
   return {
@@ -496,8 +503,13 @@ export function readLean(raw: string, wanted: Set<number>): { rows: Map<number, 
     const m = line.match(/^[*_>#\-\s]*\d+[*_\s]*[.、)）]?[*_\s]*([?？])?[*_\s]*(?:\[[^\]]*\])?\s*(?:S\d+|speaker_?\w+)?\s*([?？])?\s*[|｜]\s*(.*)$/i);
     if (m) {
       const t = m[3].replace(/^\*+|\*+$/g, "").trim();
-      rows.set(n, { text: /^[-—–]$/.test(t) ? "" : t, unsure: !!(m[1] || m[2]) });
-      broken.delete(n);
+      const unsure = !!(m[1] || m[2]);
+      // 直線後面空的：只有寫「-」才是不上字幕，不然字幕會悄悄不見。有「?」就照 A 請人聽，沒有就補問
+      if (!t && !unsure) broken.add(n);
+      else {
+        rows.set(n, { text: /^[-—–]$/.test(t) ? "" : t || null, unsure });
+        broken.delete(n);
+      }
     } else if (/^[*_>#\-\s]*\d+[*_\s]*[?？][*_\s]*$/.test(line)) rows.set(n, { text: null, unsure: true });
     else broken.add(n);
   }
@@ -530,6 +542,8 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
   let window0 = providerOf(o.model) === "openai" && !o.ask ? o.window : undefined;
   let fullPrice = 0;
   const saved = Object.entries(o.jobs ?? {});
+  /** 這次跑完各批最新的紀錄 */
+  const latest = new Map<string, SavedJob>(saved.filter(([, j]) => j.text !== undefined));
   const bg = window0 || saved.length ? backgroundJobs({ apiKey: o.apiKey, fetchImpl: () => getClientOverrides().fetch ?? fetch, signal: o.signal, sleep: o.sleep }) : null;
   const account = (r: Reply, rate: number): Reply => {
     const cost = composeModelCost(o.model, r);
@@ -572,6 +586,25 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     }
   };
 
+  const busy = (status: number) => status === 0 || status === 429 || status >= 500;
+  let posting = 0;
+  const line: (() => void)[] = [];
+  /** 送一批到折扣通道：同時最多傳 3 批；忙線、斷線就越等越久再試，最多約 15 分鐘 */
+  const submit = async (body: unknown): Promise<Sent> => {
+    if (posting >= 3) await new Promise<void>((go) => line.push(go));
+    posting++;
+    try {
+      for (let wait = 5000, total = 0; ; wait = Math.min(wait * 2, 60_000)) {
+        const sent = await bg!.send(body);
+        if (sent.id !== undefined || !busy(sent.status) || /insufficient_quota|exceeded your current quota/i.test(sent.message) || total >= 900_000) return sent;
+        await bg!.pause(wait);
+        total += wait;
+      }
+    } finally {
+      posting--;
+      line.shift()?.();
+    }
+  };
   /** 走折扣通道。回傳 null 是通道不能用（沒有送成、沒有花錢），由呼叫的人改走原價 */
   const later = async (q: Request, mark: string, window: ComposeWindow): Promise<Reply | null> => {
     const saved = o.jobs?.[mark];
@@ -581,29 +614,17 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       return account({ text: saved.text, inputTokens: saved.inputTokens ?? 0, outputTokens: saved.outputTokens ?? 0, cachedTokens: 0 }, WINDOW_RATE[window]);
     }
     let id = saved?.id;
+    let empty = "";
     // 對方沒做成的再送一次；還是不行就算通道不能用
     for (let tries = 0; tries < 2; tries++) {
       const fresh = !id;
       if (!id) {
-        const sent = await withRetry(
-          async () => {
-            const x = await bg!.send(openAiBody(q, { model: o.model, effort: o.effort, background: window })).catch((e) => {
-              if (o.signal?.aborted) throw new DOMException("已停止", "AbortError");
-              throw new ComposeError(`連不到 OpenAI：${String((e as Error)?.message ?? e).slice(0, 160)}`, false, true);
-            });
-            if (x.id === undefined && (x.status === 429 || x.status >= 500) && !/insufficient_quota|exceeded your current quota/i.test(x.message)) throw httpError("openai", x.status, x.message);
-            return x;
-          },
-          o,
-          (e) => e instanceof ComposeError && e.busy,
-        ).catch((e) => {
-          if ((e as Error)?.name === "AbortError") throw e;
-          return null;
-        });
-        if (!sent) return null;
+        const sent = await submit(openAiBody(q, { model: o.model, effort: o.effort, background: window }));
         if (sent.id === undefined) {
           // key 不對、額度用完：照原價送也一樣失敗，直接說
           if (sent.status === 401 || sent.status === 403 || sent.status === 429) throw httpError("openai", sent.status, sent.message);
+          // 忙太久、連不到：使用者說好可以等，不要自己改成原價
+          if (busy(sent.status)) throw new ComposeError(sent.status ? httpError("openai", sent.status, sent.message).message : sent.message, false);
           return null;
         }
         id = sent.id;
@@ -617,19 +638,26 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       });
       if (got.state === "denied") throw new UnreadableJobsError(got.status);
       const out = got.state === "done" ? readOpenAi(got.raw) : null;
+      // 有做就有收錢，沒有字也要算
+      if (out) account(out, WINDOW_RATE[window]);
       if (out?.text.trim()) {
-        o.onJob?.(mark, { id, window, text: out.text, inputTokens: out.inputTokens, outputTokens: out.outputTokens });
+        const job = { id, window, text: out.text, inputTokens: out.inputTokens, outputTokens: out.outputTokens };
+        latest.set(mark, job);
+        o.onJob?.(mark, job);
         void bg!.remove(id);
-        account(out, WINDOW_RATE[window]);
         if (o.signal?.aborted) throw new DOMException("已停止", "AbortError");
         return out;
       }
       o.onJob?.(mark, null);
       safe.delete(mark);
       park();
-      if (got.state === "gone" && !fresh) throw new ComposeError("上次請 AI 寫的結果放太久，OpenAI 已經刪掉了", false);
+      if (got.state === "cancelled") throw new DOMException("已停止", "AbortError");
+      if (got.state === "gone" && got.seen) throw new ComposeError("上次請 AI 寫的結果放太久，OpenAI 已經刪掉了", false);
+      if (out) empty = refusalOf((got as { raw: unknown }).raw) || "OpenAI 沒有回傳內容";
       id = undefined;
     }
+    // 做了兩次都沒有字：再用原價問也一樣，不要多付
+    if (empty) throw new ComposeError(empty, false);
     return null;
   };
   const ask = async (q: Request, mark: string): Promise<Reply> => {
@@ -703,7 +731,14 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       try {
         const left = read(idx, (await ask(ready ?? (await build(idx)), marks.get(idx)!)).text);
         // 漏掉的行補問一次：量很少，不走折扣通道再等一輪
-        if (left.length) read(left, (await now(await build(left))).text).forEach((i) => missing.push(live[i].id));
+        if (left.length) {
+          const still = read(left, (await now(await build(left))).text);
+          still.forEach((i) => missing.push(live[i].id));
+          // 補問的也付過錢了：和這批的回覆存在一起，接著做的時候不用再問一次
+          const mark = marks.get(idx)!;
+          const job = latest.get(mark);
+          if (job && !still.length) o.onJob?.(mark, { ...job, text: [...idx.map((i) => `${i + 1}${done.get(i + 1)!.unsure ? "?" : ""}|${done.get(i + 1)!.text || "-"}`), LEAN_END].join("\n") });
+        }
       } catch (e) {
         if (stops(e) || o.signal?.aborted) throw e;
         const message = String((e as Error)?.message ?? e).slice(0, 300);

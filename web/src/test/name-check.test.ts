@@ -1,7 +1,7 @@
 // 這集的名字：同一個名字寫法不一致、名單裡沒有的，列出來一次改好；結尾的靜音不送去轉錄
 import { describe, expect, it } from "vitest";
 import { namesIn, renameLines, renameText, similarName } from "../lib/nameCheck";
-import { trimTail } from "../lib/pipeline/run";
+import { fixTerms, trimTail } from "../lib/pipeline/run";
 import { trimParticles } from "../lib/zhms";
 import type { LineRecord } from "../lib/pipeline/types";
 
@@ -48,9 +48,17 @@ describe("這集的名字", () => {
   });
 });
 
+describe("記住的名字用在下一集", () => {
+  it("英文名換成中文名的規則，不套到馬來文、英文的句子；全小寫的一般字不換", () => {
+    const l = (lang: "zh" | "ms", source: string): LineRecord => ({ id: "1", start: 0, end: 1, lang, candidates: [], source, flags: [], status: "auto" });
+    const rules: [string, string][] = [["Kayden", "阿凱"], ["Mark", "Marc"]];
+    expect(fixTerms([l("ms", "Kayden nak makan"), l("zh", "Kayden 要吃"), l("zh", "你 mark 一下 Mark 來了")], rules, "ccy").map((x) => x.source)).toEqual(["Kayden nak makan", "阿凱 要吃", "你 mark 一下 Marc 來了"]);
+  });
+});
+
 describe("語助詞", () => {
   it("只拿掉不會改變意思的；有意思的字一個都不能少", () => {
-    for (const t of ["你不要吼我", "老師一直吼他", "他是喇嘛", "今晚我們去嘛嘛", "那你媽媽呢", "你在做嘛", "他大吼一聲", "哎唷 好痛", "哎呀 不是啦", "那你朋友的呢", "你要吃什麼的呢"]) expect(trimParticles(t)).toBe(t);
+    for (const t of ["你不要吼我", "老師一直吼他", "他是喇嘛", "今晚我們去嘛嘛", "那你媽媽呢", "你在做嘛", "他大吼一聲", "哎唷 好痛", "哎呀 不是啦", "那你朋友的呢", "你要吃什麼的呢", "他痛得哎哎叫", "要是下雨了呢", "假如你輸了呢"]) expect(trimParticles(t)).toBe(t);
     expect(["因為我覺得吼 你們都不會準時", "很喜歡半夜去海邊的呢", "全部給完的嘛", "哎 也不錯"].map(trimParticles)).toEqual(["因為我覺得 你們都不會準時", "很喜歡半夜去海邊的", "全部給完的", "欸 也不錯"]);
   });
 });

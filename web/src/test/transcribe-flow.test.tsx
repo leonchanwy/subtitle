@@ -596,6 +596,58 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
       await wait(() => !!container.querySelector(".cue-list"));
     }, 40000);
 
+    it("回來後設定不一樣又按「開始做字幕」：先問；選接著拿就不重付，選重新做就取消舊的", async () => {
+      const calls = waiting();
+      await sendIt();
+      await reopen();
+      await pick('.drop input[type=file], input[type=file]:not([aria-label])', ep());
+      await wait(() => !!button("開始做字幕") && !button("開始做字幕")!.disabled);
+      ready = true;
+      const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
+      await clickText("開始做字幕");
+      await wait(() => !!container.querySelector(".cue-list"), 15000);
+      expect(ask.mock.calls[0][0]).toContain("上次已經送去給 AI 寫了");
+      expect([calls.eleven.length, posts]).toEqual([1, 1]);
+    }, 40000);
+
+    it("送出去之後按停止：卡片不能再說「不用再付錢」", async () => {
+      waiting();
+      await sendIt();
+      await clickText("停止");
+      await wait(() => container.textContent!.includes("已停止。"));
+      const [p] = await loadPendings();
+      expect([p.parked, p.jobs]).toEqual([false, {}]);
+      await reopen();
+      expect(container.querySelector(".resume-card")!.textContent).toContain("接著做不用再付轉錄的錢");
+    }, 40000);
+
+    it("只重寫字幕的時候停在準備頁，不能回校對頁改字", async () => {
+      waiting();
+      localStorage.setItem("atsub.wait", "now");
+      ready = true;
+      const real = globalThis.fetch;
+      globalThis.fetch = (async (u: RequestInfo | URL, init?: RequestInit) =>
+        init?.method === "POST" && String(u).endsWith("/v1/responses") && !String(init.body).includes('"background":true')
+          ? Response.json({ output: [{ type: "message", content: [{ text: "1|大家好\n2|你要吃什麼？\n3|今天我們去夜市\n完" }] }], usage: {} })
+          : real(u, init)) as typeof fetch;
+      await toStep3();
+      await clickText("開始做字幕");
+      await wait(() => !!container.querySelector(".cue-list"), 15000);
+      await clickText("回到準備");
+      await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="什麼時候要"] button')).find((b) => b.textContent!.includes("等一下"))!.click());
+      ready = false;
+      await clickText("只重寫字幕");
+      await wait(() => container.textContent!.includes("也可以關掉分頁"), 15000);
+      await act(async () => {
+        window.location.hash = "#/transcribe/2";
+        await new Promise((r) => later(r, 50));
+      });
+      expect(container.querySelector(".cue-list")).toBeNull();
+      ready = true;
+      await wait(() => !!container.querySelector(".cue-list"), 15000);
+      expect(cueTexts().length + container.querySelectorAll(".view-tab").length).toBeGreaterThan(0);
+    }, 40000);
+
     it("中間做了別支影片：原本那支還在；「不用了」要先問，並取消還在排隊的", async () => {
       waiting();
       await sendIt();

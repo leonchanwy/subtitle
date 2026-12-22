@@ -5,10 +5,10 @@ import { AudioReadError, decodeToMono16k, encodeWav } from "../lib/audio";
 import { formatClock, parseRanges, rangesSeconds } from "../lib/ranges";
 import { GPT_TRANSCRIBE_MODEL } from "../lib/thirdListen";
 import { MIXED, cleanForLang, labelLangs } from "../lib/lang";
-import { type PendingRun, type RunSetup, type RunSummary, type WaitChoice, clearPending, loadPendings, sameSetup, savePending, transcriptKey } from "../lib/pending";
-import { setTranscribing } from "../lib/busy";
+import { type PendingRun, type RunSetup, type RunSummary, type WaitChoice, clearPending, loadPendings, sameSetup, savePending, transcriptKey, withRunLock } from "../lib/pending";
+import { getRunState, setRunState } from "../lib/busy";
 import { backgroundJobs } from "../lib/pipeline/background";
-import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName, workSaved } from "../lib/work";
+import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
 import { LINES_PER_MINUTE, PRICES_CHECKED, PRICE_NOTES, aboutUsd, composeCostFor, estimate, formatUsd, judgeCost, listenCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalConverter } from "../lib/exactsub";
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
@@ -83,7 +83,7 @@ import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
 import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
 import MalayPanel, { malayStatus } from "./MalayPanel";
 import NamesPanel from "./NamesPanel";
-import { type NameGroup, namesIn, renameLines, renameText } from "../lib/nameCheck";
+import { type NameGroup, isChineseName, namesIn, renameLines, renameText } from "../lib/nameCheck";
 import { CCY_COLOR } from "../lib/translator";
 
 const PROVIDER_KEY = "atsub.transcribeProvider";
@@ -354,6 +354,8 @@ export default function Transcribe() {
   /** 做完的那支影片：等字幕存進自動存檔，才清掉做到一半的紀錄 */
   const finished = useRef<File | null>(null);
   const gone = useRef(false);
+  /** 整份重寫的時候停在準備頁：這時候校對改的字，寫好時會被整份換掉 */
+  const rewriting = useRef(false);
   useEffect(() => {
     gone.current = false;
     return () => {
@@ -502,6 +504,10 @@ export default function Transcribe() {
   useEffect(() => {
     const on = () => {
       if (!onThisPage()) return;
+      if (rewriting.current) {
+        window.history.replaceState(null, "", "#/transcribe");
+        return;
+      }
       const n = stepFromHash();
       if (n <= reachableRef.current) setStep(n);
       else window.history.replaceState(null, "", n > 1 ? `#/transcribe/${Math.min(n, reachableRef.current)}` : "#/transcribe");
@@ -512,6 +518,8 @@ export default function Transcribe() {
 
   /** 接著上次的工作：影片要重新選同一個檔案（同一個分頁裡切換頁面回來就不用） */
   function restore(w: SavedWork, f: File, at = PROOF) {
+    if (abort.current && running) return;
+    clearRename();
     setFile(f);
     keepFile(f);
     const pid = normalizePresetId(w.presetId);
@@ -719,9 +727,12 @@ export default function Transcribe() {
     const jobs = { ...now.jobs };
     if (patch.job) {
       if (patch.job[1]) jobs[patch.job[0]] = patch.job[1];
-      else delete jobs[patch.job[0]];
+      else {
+        delete jobs[patch.job[0]];
+        setParked(false);
+      }
     }
-    paid.current = { ...now, got: { ...now.got, ...patch.got }, jobs, parked: patch.parked ?? now.parked, savedAt: Date.now() };
+    paid.current = { ...now, got: { ...now.got, ...patch.got }, jobs, parked: patch.job && !patch.job[1] ? false : (patch.parked ?? now.parked), savedAt: Date.now() };
     void savePending(paid.current).then(setKept);
   }
   /**
@@ -737,7 +748,7 @@ export default function Transcribe() {
     paid.current = { v: 2, key, fileName: f.name, fileSize: f.size, fileModified: f.lastModified, savedAt: Date.now(), setup: s, summary, script: scriptForSave(script && { ...script, summary: summary.text, summaryBy: summary.by }) ?? prior?.script ?? null, got, jobs: same ? same.jobs : {}, parked: false };
     setParked(false);
     if (Object.keys(got).length) keepPaid({});
-    const again = { ...(got.main ? { main: got.main } : {}), ...(got.second && s.second ? { second: got.second } : {}), ...(got.heard && s.third ? { heard: got.heard } : {}) };
+    const again = { ...(got.main ? { main: got.main } : {}), ...(got.second && s.second ? { second: got.second } : {}), ...(got.heard && s.third ? { heard: got.heard, thirdDone: got.thirdDone } : {}) };
     let tt: ((t: string) => string) | undefined;
     try {
       // 和依停頓斷句一樣用台灣用詞的詞組轉換（「然后」→「然後」）
@@ -834,6 +845,7 @@ export default function Transcribe() {
     setEpisode(ep);
     setRunMeta(meta);
     setEdits(null);
+    clearRename();
     oldSave.current = false;
     return true;
   }
@@ -856,6 +868,7 @@ export default function Transcribe() {
 
   /** 選回同一支影片：照當時的設定接著做 */
   function resumePending(p: PendingRun, f: File) {
+    if (running) return;
     if (!sameFile(f, p)) {
       setError(`這支檔案和上次的「${p.fileName}」不一樣，接不上。請選同一支影片。`);
       return;
@@ -871,7 +884,7 @@ export default function Transcribe() {
       openKeys(need);
       return;
     }
-    if (resume && sameFile(f, resume) && !window.confirm("這支影片已經有一份校對過的字幕，接著做會換成新的，要繼續嗎？")) return;
+    if (((resume && sameFile(f, resume)) || (result && file && sameFile(file, p))) && !window.confirm("這支影片已經有一份校對過的字幕，接著做會換成新的，要繼續嗎？")) return;
     // 畫面上的設定也放回去，校對、重寫時才會一樣
     if (s.presetId !== presetId) {
       setPresetId(s.presetId);
@@ -900,14 +913,22 @@ export default function Transcribe() {
     keepFile(f);
     void start(f, s, p);
   }
-  /** 不要這份做到一半的：還在 OpenAI 排隊的一起取消，不要白付 */
-  function dropPending(p: PendingRun) {
+  /** 不要這份做到一半的：還在 OpenAI 排隊的一起取消，不要白付。別的分頁正在做就不動 */
+  async function discard(p: PendingRun) {
+    if (keys.openai) {
+      const bg = backgroundJobs({ apiKey: keys.openai, fetchImpl: () => getClientOverrides().fetch ?? fetch });
+      await Promise.all(Object.values(p.jobs).map((j) => (j.text === undefined ? bg.cancel(j.id) : undefined)));
+    }
+    await clearPending(p.key);
+  }
+  async function dropPending(p: PendingRun) {
     if (!window.confirm(`確定不要「${p.fileName}」做到一半的字幕了嗎？已經付過錢的轉錄和 AI 寫好的都會刪掉。`)) return;
-    setHalfway((all) => all.filter((x) => x.key !== p.key));
-    void clearPending(p.key);
-    if (!keys.openai) return;
-    const bg = backgroundJobs({ apiKey: keys.openai, fetchImpl: () => getClientOverrides().fetch ?? fetch });
-    for (const j of Object.values(p.jobs)) if (j.text === undefined) void bg.cancel(j.id);
+    try {
+      await withRunLock({ name: p.fileName, size: p.fileSize, lastModified: p.fileModified }, () => discard(p));
+      setHalfway((all) => all.filter((x) => x.key !== p.key));
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
 
   /** 上次有幾句沒寫成（額度用完、連線斷掉）：只補那幾句，其他句和轉錄都不重做 */
@@ -958,6 +979,7 @@ export default function Transcribe() {
         },
       );
       setEdits(null);
+      clearRename();
       if (left) setError(`還有 ${left} 句沒寫成${why ? `：${why}` : "。"}`);
     } catch (e) {
       setError((e as Error)?.name === "AbortError" ? "已停止，原本的字幕沒有變。" : friendlyError(e));
@@ -1011,6 +1033,7 @@ export default function Transcribe() {
     setEpisode(null);
     setRunMeta(null);
     setEdits(null);
+    clearRename();
     const ctrl = new AbortController();
     abort.current = ctrl;
     try {
@@ -1019,7 +1042,7 @@ export default function Transcribe() {
       setProgress(0);
       if (s) {
         // 主稿、對照、第三家、Opus 一次跑完；只跑幾段（測試模式）也是按一次就跑到校對
-        if (await runNew(f, pcm, ctrl, s, prior)) go(PROOF);
+        if (await withRunLock(f, () => runNew(f, pcm, ctrl, s, prior))) go(PROOF);
         return;
       }
       setRunStage("transcribe");
@@ -1034,17 +1057,27 @@ export default function Transcribe() {
     } finally {
       setParked(false);
       setStage(null);
+      refreshHalfway();
     }
   }
   async function run() {
     if (!file || !ready) return;
     if (edits && !window.confirm("重新做一次會蓋掉你校對過的字幕，要繼續嗎？")) return;
     const s = effectiveMode === "opus" ? makeSetup() : null;
-    const key = s && transcriptKey(file, s);
-    // 這個分頁剛停下來的，或上次關掉分頁前的：轉錄用到的設定一樣就接著用
-    const prior = paid.current?.key === key ? paid.current : (halfway.find((p) => p.key === key) ?? null);
-    await start(file, s, prior);
+    if (!s) return start(file, null, null);
+    // 這支影片之前付過錢的：按停止、關掉分頁前、換去做別支之前留下來的
+    const all = (await loadPendings()).filter((p) => sameFile(file, p));
+    const key = transcriptKey(file, s);
+    const prior = all.find((p) => p.key === key) ?? (paid.current?.key === key ? paid.current : null);
+    // 已經送給 AI 寫、但設定和現在不一樣：先問，不要悄悄整份重付
+    const sent = all.find((p) => Object.keys(p.jobs).length && !(p.key === key && sameSetup(p.setup, s)));
+    if (sent) {
+      if (window.confirm("這支影片上次已經送去給 AI 寫了，但現在的設定和上次不一樣。\n\n按「確定」：照上次的設定接著拿，不用再付這部分的錢。\n按「取消」：照現在的設定重新做，要重新付錢。")) return resumePending(sent, file);
+      await withRunLock(file, () => discard(sent)).catch(() => {});
+    }
+    await start(file, s, prior && prior.key === sent?.key ? { key: prior.key, got: prior.got } : prior);
   }
+  const refreshHalfway = () => void loadPendings().then((p) => !gone.current && setHalfway(p));
 
   /** 校對步驟按「重新交給 AI」：用已經轉錄好的結果，照現在的斷句設定重新對齊、重聽、判斷（不再轉錄） */
   async function rerunClaude(): Promise<void> {
@@ -1053,6 +1086,10 @@ export default function Transcribe() {
     const ctrl = new AbortController();
     abort.current = ctrl;
     setError(null);
+    // 重寫可能要等很久：停在準備頁，校對頁先不能改（改了也會被新的蓋掉）
+    go(1);
+    rewriting.current = true;
+    let ok = false;
     try {
       const pcm = await decode();
       const s = makeSetup();
@@ -1067,12 +1104,16 @@ export default function Transcribe() {
           : hasRaw
             ? { key, got: { main: result, ...(second ? { second } : {}), ...(episode ? { heard: episode.lines } : {}) } }
             : null;
-      if (file && (await runNew(file, pcm, ctrl, s, prior))) go(PROOF);
+      if (file) ok = await withRunLock(file, () => runNew(file, pcm, ctrl, s, prior));
     } catch (e) {
       if ((e as Error)?.name === "AbortError") setError("已停止。");
       else setError(friendlyError(e));
     } finally {
+      rewriting.current = false;
+      setParked(false);
       setStage(null);
+      refreshHalfway();
+      if (ok) go(PROOF);
     }
   }
 
@@ -1088,6 +1129,14 @@ export default function Transcribe() {
   const cues: ProofCue[] = edits ?? autoCues;
   /** 校對頁改了字幕：存下來，新流程同時寫回 LineRecord（改字記成人改的、標記、說話者名字、切開合併） */
   function onCues(next: ProofCue[]) {
+    const n = rename.current;
+    // 按 Ctrl+Z 退回到改名字之前、或再重做：中文行、原話、馬來文行、名詞表要一起換，不能只換畫面上這一行
+    if (n && next === n.before.cues) return undoRename();
+    if (n && next === n.after.cues) {
+      setEdits(next);
+      setEpisode(n.after.episode);
+      return;
+    }
     setEdits(next);
     if (newFlow) setEpisode((ep) => (ep ? { ...ep, lines: syncLinesFromCues(ep.lines, next, { row }) } : ep));
   }
@@ -1102,34 +1151,48 @@ export default function Transcribe() {
     }, 400);
     return () => clearTimeout(t);
   }, [step, running, cues, names, glossary]);
-  /** 名字整集改寫之前的樣子（復原用） */
-  const beforeRename = useRef<{ episode: Episode | null; edits: ProofCue[] | null; glossary: Glossary } | null>(null);
+  /** 名字整集改寫前後的樣子（復原用）。之後又改了別的就不能整份復原，免得把後來改的一起弄丟 */
+  type Snap = { cues: ProofCue[]; edits: ProofCue[] | null; episode: Episode | null; glossary: Glossary };
+  const rename = useRef<{ before: Snap; after: Snap } | null>(null);
   const [renamed, setRenamed] = useState<{ cues: ProofCue[] } | undefined>(undefined);
+  function clearRename() {
+    rename.current = null;
+    setRenamed(undefined);
+  }
   /** 名字整集換成正確寫法（不花錢）；要記的話順便加進這個風格的名詞表 */
   function renameEverywhere(from: string[], to: string, remember: boolean): number {
-    beforeRename.current = { episode, edits, glossary };
     const known = glossaryEntries(glossary).find((e) => e.zh === to);
-    const next = cues.map((c) => ({ ...c, text: renameText(c.text, from, to) }));
-    if (newFlow && episode) setEpisode({ ...episode, lines: renameLines(episode.lines, from, to, known?.ms || undefined).lines });
-    // 人改過的字、角色、對齊過的時間都在 edits 裡，要留著
-    setEdits(next);
-    setRenamed({ cues });
+    // 換成中文名：馬來文、英文的句子用馬來文寫法，沒有就照原本的
+    const ms = known?.ms || undefined;
+    const next = cues.map((c) => {
+      const name = row === "source" && (c.lang ?? "zh") !== "zh" && isChineseName(to) ? ms : to;
+      return name ? { ...c, text: renameText(c.text, from, name) } : c;
+    });
+    const lines = newFlow && episode ? { ...episode, lines: renameLines(episode.lines, from, to, ms).lines } : episode;
+    let g = glossary;
     if (remember) {
-      const g = mergeEntries(glossary, [{ group: known?.group ?? "people", zh: to, ms: "", misheard: from }], "merge").glossary;
+      g = mergeEntries(glossary, [{ group: known?.group ?? "people", zh: to, ms: isChineseName(to) && !ms ? from[0] : "", misheard: from }], "merge").glossary;
       setGlossaryState(g);
       saveGlossary(presetId, g);
     }
+    rename.current = { before: { cues, edits, episode, glossary }, after: { cues: next, edits: next, episode: lines, glossary: g } };
+    setEpisode(lines);
+    // 人改過的字、角色、對齊過的時間都在 edits 裡，要留著
+    setEdits(next);
+    setRenamed({ cues });
     return next.filter((c, i) => c.text !== cues[i].text).length;
   }
+  const canUndoRename = !!rename.current && edits === rename.current.after.cues;
   function undoRename() {
-    const b = beforeRename.current;
-    if (!b) return;
-    beforeRename.current = null;
-    setRenamed({ cues });
-    setEpisode(b.episode);
-    setEdits(b.edits);
-    setGlossaryState(b.glossary);
-    saveGlossary(presetId, b.glossary);
+    const n = rename.current;
+    if (!n) return;
+    setEpisode(n.before.episode);
+    setEdits(n.before.edits ?? n.before.cues);
+    // 名詞表後來又加了別的就不動，只留給人自己改
+    if (glossary === n.after.glossary && glossary !== n.before.glossary) {
+      setGlossaryState(n.before.glossary);
+      saveGlossary(presetId, n.before.glossary);
+    }
   }
   // 輸出用的每句一筆：新流程就是 episode；依停頓斷句從校對頁的句子轉過來（沒有混講時每句都算華文）
   const exportLines = useMemo<LineRecord[]>(
@@ -1166,12 +1229,12 @@ export default function Transcribe() {
       // 做好的字幕存進去了，才清掉這支影片做到一半的紀錄
       if (finished.current && sameFile(finished.current, { fileName: file.name, fileSize: file.size, fileModified: file.lastModified })) {
         finished.current = null;
-        void workSaved()
-          .then(() => loadPendings())
-          .then(async (all) => {
-            for (const p of all) if (sameFile(file, p)) await clearPending(p.key);
-            setHalfway(await loadPendings());
-          });
+        void workStoredFor(file).then(async (ok) => {
+          // 沒真的存進去（空間滿了）：做到一半的紀錄留著，轉錄和 AI 寫好的才不會不見
+          if (!ok) return setError("字幕做好了，但瀏覽器存不下（空間可能滿了）。請先下載，再到「紀錄」刪掉用不到的。");
+          for (const p of await loadPendings()) if (sameFile(file, p)) await discard(p);
+          refreshHalfway();
+        });
       }
     }, 500);
     return () => clearTimeout(t);
@@ -1192,13 +1255,25 @@ export default function Transcribe() {
   ) : running && parked && !kept ? (
     <Alert kind="warn">已經送出去了，但這個瀏覽器存不下進度（可能是無痕模式或空間滿了）：請不要關掉分頁，關掉就接不回來。</Alert>
   ) : null;
-  // 切到別頁：這一頁要留著跑完、存好，才不會付了錢卻沒拿到
+  // 切到別頁：這一頁要留著跑完、存好，才不會付了錢卻沒拿到。沒做完也留著，回來才看得到為什麼
   useEffect(() => {
-    if (running) return setTranscribing(true);
-    const t = setTimeout(() => void workSaved().then(() => setTranscribing(false)), 1500);
+    if (running) return setRunState("running");
+    if (getRunState() !== "running") return;
+    if (error && !onThisPage()) return setRunState("failed");
+    const t = setTimeout(() => void workSaved().then(() => getRunState() === "running" && setRunState(onThisPage() ? "off" : "done")), 1500);
     return () => clearTimeout(t);
-  }, [running]);
-  useEffect(() => () => setTranscribing(false), []);
+  }, [running, error]);
+  useEffect(() => () => {
+    if (getRunState() === "running") setRunState("off");
+  }, []);
+  // 切到別頁：影片停下來，不要在看不到的地方播
+  useEffect(() => {
+    const on = () => {
+      if (!onThisPage()) top.current?.parentElement?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((m) => m.pause());
+    };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
   useLeaveWarning((running && !canLeave) || (!!result && cues.length > 0 && !downloaded));
   useRunSignals(running, stage ? progress : 0, stage, !!error);
   const name = file ? baseName(file.name) : "subtitle";
@@ -1371,14 +1446,14 @@ export default function Transcribe() {
                           />
                         </label>
                       )}
-                      <button className="btn" onClick={() => dropPending(p)}>
+                      <button className="btn" onClick={() => void dropPending(p)}>
                         不用了
                       </button>
                     </div>
                   </div>
                 );
               })}
-          {resume && (
+          {resume && !running && (
             <div className="resume-card" role="status">
               <p>
                 <strong>要接著上次的工作嗎？</strong>
@@ -1872,10 +1947,10 @@ export default function Transcribe() {
           </Advanced>
 
           <NeedKeys
-            ids={[
+            ids={[...new Set([
               ...(provider.needsEndpoint ? [provider.keyId, "azureEndpoint" as const] : [provider.keyId]),
               ...(lackAi ? [planKey(wantPlan)] : []),
-            ]}
+            ])]}
           />
           {fallbackNotes.map((n) => (
             <p key={n} className="fallback-note">
@@ -1973,7 +2048,7 @@ export default function Transcribe() {
               </button>
             </Alert>
           )}
-          <NamesPanel groups={nameGroups} onRename={renameEverywhere} onUndo={undoRename} disabled={running} />
+          <NamesPanel groups={nameGroups} onRename={renameEverywhere} canUndo={canUndoRename} onUndo={undoRename} disabled={running} />
           {running && (
             <div className="rerun-progress">
               <Progress value={progress} label={stage ?? ""} />

@@ -6,7 +6,7 @@ import type { CandidateSource, ClipTranscript, Episode, LineRecord, RunResult, S
 import { attachClip, attachHeard, attachTranscript, buildLines } from "./align";
 import { type ClipOptions as PickOptions, type ThirdClip, coverWindows, markDivergence, pickThirdClips } from "./diverge";
 import { computeFlags, isHighRisk } from "./flags";
-import { applyGlossary, replaceTerms } from "./glossaryLayer";
+import { applyGlossary, replaceTerms, rulesFor } from "./glossaryLayer";
 import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
 import type { NormalizeOptions } from "./normalize";
 import { collapseRepeats, collapseWords, convertWords, tidyWords } from "./words";
@@ -148,6 +148,7 @@ export type PipelineOptions = {
     second?: ChunkResult | null;
     /** 上次跑完的句子：斷句完全一樣時，沿用裡面第三家和重聽的候選，只重新判斷 */
     heard?: LineRecord[] | null;
+    thirdDone?: boolean;
   };
   /** 花錢轉錄好一家就回報一次：之後失敗或按停止，下次可以放進 reuse 接著做，不用再付轉錄費 */
   onCheckpoint?: (c: PipelineCheckpoint) => void;
@@ -160,7 +161,7 @@ export type PipelineOptions = {
 };
 
 /** 已經付過錢的結果（main、second 是轉繁體前的原始結果，直接放進 reuse 就好） */
-export type PipelineCheckpoint = { main?: ChunkResult; second?: ChunkResult; heard?: LineRecord[] };
+export type PipelineCheckpoint = { main?: ChunkResult; second?: ChunkResult; heard?: LineRecord[]; /** 第三家已經聽過（就算有幾段失敗也不再聽，字一變就接不上送出去的工作） */ thirdDone?: boolean };
 
 export type PipelineRun = {
   /** 結果檔（不含任何 key） */
@@ -238,12 +239,12 @@ export function fixTerms(lines: LineRecord[], replacements: [string, string][], 
   return lines.map((l) => {
     if (l.decision?.by === "human") return l;
     // 換過的字再清一次，中文和英文之間的空格才會對
-    const fix = (t: string, clean: (x: string) => string) => {
-      const r = replaceTerms(t, replacements);
+    const fix = (t: string, rules: [string, string][], clean: (x: string) => string) => {
+      const r = replaceTerms(t, rules);
       return r.used.length ? clean(r.text) : t;
     };
-    const zh = l.zh ? fix(l.zh.text, (x) => cleanText(x, "ccy")) : null;
-    const source = fix(l.source, (x) => cleanForLang(x, punct, l.lang));
+    const zh = l.zh ? fix(l.zh.text, replacements, (x) => cleanText(x, "ccy")) : null;
+    const source = fix(l.source, rulesFor(l.lang, replacements), (x) => cleanForLang(x, punct, l.lang));
     return zh === (l.zh?.text ?? null) && source === l.source ? l : { ...l, source, ...(l.zh ? { zh: { ...l.zh, text: zh! } } : {}) };
   });
 }
@@ -432,7 +433,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
 
   // ---------- 3. 第三家 ----------
   const thirdClips: { start: number; end: number; targetIds: string[]; text?: string; error?: string }[] = [];
-  const hadThird = sameCut && lines.some((l) => l.candidates.some((c) => c.source === "third"));
+  const hadThird = sameCut && (!!opts.reuse?.thirdDone || lines.some((l) => l.candidates.some((c) => c.source === "third")));
   if (deps.third && !hadThird) {
     check();
     const single = !secondRaw;
@@ -484,7 +485,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         lines = computeFlags(lines, flagCtx());
         usage.push({ provider: deps.third.provider, model: deps.third.model, stage: "relisten", seconds: Math.round(out.seconds * 10) / 10, costUsd: out.costUsd });
         // 有幾段沒聽到也留：整段重聽要再付一次，而且字一變，送去給 AI 寫的那幾批就接不上、也要重付
-        opts.onCheckpoint?.({ heard: lines });
+        opts.onCheckpoint?.({ heard: lines, thirdDone: true });
         done("relisten");
       }
     }

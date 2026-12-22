@@ -284,8 +284,11 @@ export default function SubtitlePreview({
   );
 
   // 別的地方改了整份字幕（名字一次改好）：也算一步，復原只退回那一步
+  const seenChange = useRef(changed);
   useEffect(() => {
-    if (!changed) return;
+    // 剛打開這一頁時不算：那是之前改的，放進去的話一按復原會把後來改的全部退掉
+    if (!changed || changed === seenChange.current) return;
+    seenChange.current = changed;
     history.current.undo.push(changed.cues);
     history.current.redo = [];
   }, [changed]);
@@ -937,6 +940,7 @@ export default function SubtitlePreview({
       const typingNow = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
       if (typingNow) return; // 打字中：每一句的輸入框自己處理按鍵
       if (document.querySelector(".drawer")) return; // API key 面板開著
+      if (document.querySelector(".cue-list")?.closest("[hidden]")) return; // 人在別頁，這一頁只是在背景跑
       const a = actionFor(e, bindings);
       if (!a) return;
       e.preventDefault();

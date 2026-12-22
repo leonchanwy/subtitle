@@ -8,15 +8,17 @@ export type Sent = { id: string } | { id?: undefined; status: number; message: s
 
 /**
  * done：做好了（raw 是 OpenAI 的回應，被截斷的也算，裡面有寫到一半的字）。failed：對方沒做成。
- * gone：編號不見了。denied：這把 key 不能讀結果。
+ * cancelled：被取消了（別的地方按了停止）。gone：編號不見了；seen 是之前查得到過。denied：這把 key 不能讀結果。
  */
-export type JobResult = { state: "done"; raw: unknown } | { state: "failed"; why: string } | { state: "gone" } | { state: "denied"; status: number };
+export type JobResult = { state: "done"; raw: unknown } | { state: "failed"; why: string } | { state: "cancelled" } | { state: "gone"; seen: boolean } | { state: "denied"; status: number };
 
 const URL0 = "https://api.openai.com/v1/responses";
 /** 多久問一次做完沒 */
 export const POLL_MS = 10_000;
 /** 剛送出去就查不到，可能只是對方還沒準備好：連續這麼多次才當成不見了 */
 const GONE_AFTER = 6;
+
+const stopped = () => new DOMException("已停止", "AbortError");
 
 export type BackgroundOptions = { apiKey: string; fetchImpl: () => typeof fetch; signal?: AbortSignal; sleep?: (ms: number) => Promise<void> };
 
@@ -40,7 +42,7 @@ export function backgroundJobs(o: BackgroundOptions) {
   async function look(id: string): Promise<JobResult | "wait" | null> {
     const res = await o.fetchImpl()(url(id), { headers: auth }).catch(() => null);
     if (!res) return null;
-    if (res.status === 404) return { state: "gone" };
+    if (res.status === 404) return { state: "gone", seen: false };
     if (res.status === 401 || res.status === 403) return { state: "denied", status: res.status };
     if (!res.ok) return null;
     const raw = (await res.json().catch(() => null)) as { status?: string; error?: { message?: string } | null; incomplete_details?: { reason?: string } | null } | null;
@@ -48,6 +50,7 @@ export function backgroundJobs(o: BackgroundOptions) {
     if (raw.status === "queued" || raw.status === "in_progress") return "wait";
     // incomplete：寫到一半被截斷，錢已經付了，寫到的照用
     if (raw.status === "completed" || raw.status === "incomplete") return { state: "done", raw };
+    if (raw.status === "cancelled") return { state: "cancelled" };
     return { state: "failed", why: raw.error?.message ?? raw.status };
   }
 
@@ -55,11 +58,23 @@ export function backgroundJobs(o: BackgroundOptions) {
   const cancel = async (id: string) => void (await o.fetchImpl()(`${url(id)}/cancel`, { method: "POST", headers: auth }).catch(() => null));
 
   return {
-    /** 送出去。對方不收就回傳狀態和說明，不丟錯 */
+    pause,
+    /**
+     * 送出去。對方不收就回傳狀態和說明，不丟錯；連不到是 status 0。
+     * 按停止：畫面馬上停，但已經在傳的不能中斷（對方可能收到了，中斷就不知道編號、會白付），傳完再取消。
+     */
     async send(body: unknown): Promise<Sent> {
-      const res = await o.fetchImpl()(URL0, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: o.signal });
-      const raw = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
-      return res.ok && raw.id ? { id: raw.id } : { status: res.status, message: raw.error?.message ?? "沒有說明" };
+      if (o.signal?.aborted) throw stopped();
+      const sending = (async (): Promise<Sent> => {
+        const res = await o.fetchImpl()(URL0, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const raw = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } };
+        return res.ok && raw.id ? { id: raw.id } : { status: res.status, message: raw.error?.message ?? "沒有說明" };
+      })().catch((e): Sent => ({ status: 0, message: `連不到 OpenAI：${String((e as Error)?.message ?? e).slice(0, 160)}` }));
+      const halt = new Promise<null>((done) => o.signal?.addEventListener("abort", () => done(null), { once: true }));
+      const got = await Promise.race([sending, halt]);
+      if (got && !o.signal?.aborted) return got;
+      void sending.then((x) => x.id !== undefined && cancel(x.id));
+      throw stopped();
     },
 
     /**
@@ -68,15 +83,17 @@ export function backgroundJobs(o: BackgroundOptions) {
      */
     async wait(id: string, hours: number, fresh: boolean): Promise<JobResult> {
       let missed = 0;
+      let seen = !fresh;
       // 對方保證的時間再多給半小時
       for (let waited = 0; waited <= (hours + 0.5) * 3_600_000; waited += POLL_MS) {
         const now = await look(id);
         if (now && now !== "wait") {
-          if (now.state !== "gone" || !fresh || ++missed >= GONE_AFTER) return now;
-        } else if (now === "wait") missed = 0;
+          if (now.state !== "gone") return now;
+          if (seen || ++missed >= GONE_AFTER) return { state: "gone", seen };
+        } else if (now === "wait") seen = true;
         if (o.signal?.aborted) {
           await cancel(id);
-          throw new DOMException("已停止", "AbortError");
+          throw stopped();
         }
         await pause(POLL_MS);
       }

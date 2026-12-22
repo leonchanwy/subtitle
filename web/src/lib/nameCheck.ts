@@ -22,6 +22,7 @@ const NOT_NAMES = new Set(
   ),
 );
 const MAX_GROUPS = 8;
+export const isChineseName = (s: string) => CJK.test(s);
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const common = (w: string) => COMMON_CAPITALIZED.has(w.toLowerCase()) || NOT_NAMES.has(w.toLowerCase());
 

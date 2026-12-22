@@ -135,6 +135,11 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
   if (!w.cues.length) return false;
   // 同一支影片延用原來的編號；換了影片就是新的一份工作
   const same = cache && cache.fileName === w.fileName && cache.fileSize === w.fileSize && cache.fileModified === w.fileModified;
+  // 只有一格：上一支影片的字幕還沒下載就先放進「紀錄」，連續做好幾支才不會被蓋掉
+  if (cache && !same && !cache.downloaded && cache.id !== w.id) {
+    const old = cache;
+    queue(() => recordTranscribe(old));
+  }
   const id = w.id ?? (same ? cache?.id : undefined) ?? newId();
   let full: SavedWork = { ...w, id, v: 1, savedAt: Date.now() };
   // 原始結果太大就只存字幕
@@ -153,6 +158,13 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
 
 export function loadWork(): SavedWork | null {
   return cache;
+}
+
+/** 這支影片的字幕真的存進瀏覽器了嗎（空間滿了會存不進去） */
+export async function workStoredFor(f: File): Promise<boolean> {
+  await chain;
+  const w = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+  return !!w && sameFile(f, w);
 }
 
 export function clearWork() {

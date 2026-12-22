@@ -7,10 +7,12 @@ type Props = {
   /** 回傳改了幾句 */
   onRename: (from: string[], to: string, remember: boolean) => number;
   onUndo: () => void;
+  /** 改完名字之後還沒動過別的，才能整份復原 */
+  canUndo: boolean;
   disabled?: boolean;
 };
 
-export default function NamesPanel({ groups, onRename, onUndo, disabled }: Props) {
+export default function NamesPanel({ groups, onRename, onUndo, canUndo, disabled }: Props) {
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
   const [remember, setRemember] = useState(true);
@@ -26,17 +28,19 @@ export default function NamesPanel({ groups, onRename, onUndo, disabled }: Props
       {done && (
         <p className="names-done" role="status">
           {done}
-          <button
-            type="button"
-            className="btn small"
-            disabled={disabled}
-            onClick={() => {
-              onUndo();
-              setDone(null);
-            }}
-          >
-            復原
-          </button>
+          {canUndo && (
+            <button
+              type="button"
+              className="btn small"
+              disabled={disabled}
+              onClick={() => {
+                onUndo();
+                setDone(null);
+              }}
+            >
+              復原
+            </button>
+          )}
         </p>
       )}
       {groups.length > 0 && (
