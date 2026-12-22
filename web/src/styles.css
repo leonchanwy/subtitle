@@ -3959,9 +3959,12 @@ button.watch-line:hover {
 }
 .live-new {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) 158px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1.4fr) 158px minmax(0, 1fr) auto;
   gap: 12px;
   align-items: end;
+}
+.live-new .field:first-child {
+  grid-column: 1 / -1;
 }
 .live-new .field {
   margin: 0;
@@ -4274,4 +4277,10 @@ button.watch-line:hover {
   .live-dot.on {
     animation: none;
   }
+}
+.live-or {
+  margin: 22px 0 10px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
 }
