@@ -167,12 +167,22 @@ describe("省錢：快取、半價慢速通道、補寫", () => {
   it("寫進快取的 token 算 1.25 倍", () => {
     expect(composeModelCost("gpt-6.3-astra", { inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 1_000_000 })).toBeCloseTo(10);
   });
+  it("半價慢速只是一時太忙：等一下再試慢速，不馬上改走原價", async () => {
+    const tries: boolean[] = [];
+    const ask = async (q: { flex?: boolean }) => {
+      tries.push(!!q.flex);
+      if (tries.length === 1) throw new ComposeError("太忙", false, true);
+      return { text: "1|一", inputTokens: 1000, outputTokens: 100, cachedTokens: 0, flex: q.flex };
+    };
+    await composeLines([line(1, ["一"])], { ...opts, model: "gemini-helium", flex: true, ask, sleep: noSleep });
+    expect(tries).toEqual([true, true]);
+  });
   it("Gemini 半價慢速：送 service_tier，對方說是 flex 才算半價", async () => {
     let tier = "flex";
     const sent: Record<string, unknown>[] = [];
     const f = (async (_u: unknown, init?: RequestInit) => {
       sent.push(JSON.parse(String(init!.body)));
-      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "1|一" }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 100 }, serviceTier: tier }), { status: 200 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "1|一" }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 100, serviceTier: tier } }), { status: 200 });
     }) as typeof fetch;
     setClientOverridesForTests({ fetch: f });
     try {

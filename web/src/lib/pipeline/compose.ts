@@ -106,9 +106,12 @@ export type ComposeAsk = (req: { system: string; user: string; wav?: string; cac
 export class ComposeError extends Error {
   /** 重試也不會好（key 不對、格式不收、額度用完）：整集都停，不再一批一批試 */
   readonly fatal: boolean;
-  constructor(message: string, fatal: boolean) {
+  /** 對方太忙（429、5xx）：等一下再試可能就好 */
+  readonly busy: boolean;
+  constructor(message: string, fatal: boolean, busy = false) {
     super(message);
     this.fatal = fatal;
+    this.busy = busy;
   }
 }
 
@@ -123,7 +126,7 @@ function httpError(provider: ComposeProvider, status: number, message: string): 
   if (status === 401 || status === 403 || (status === 400 && /api key/i.test(message))) return new ComposeError(`${NAME[provider]} 的 key 不能用：${why}`, true);
   if (/insufficient_quota|exceeded your current quota/i.test(message)) return new ComposeError(`${NAME[provider]} 的額度用完了：${why}`, true);
   // 429（太快）和 5xx 等一下再試；其他 4xx 是請求本身不收
-  return new ComposeError(`${NAME[provider]} 回傳錯誤（${status}）：${why}`, status >= 400 && status < 500 && status !== 429 && status !== 408);
+  return new ComposeError(`${NAME[provider]} 回傳錯誤（${status}）：${why}`, status >= 400 && status < 500 && status !== 429 && status !== 408, status === 429 || status >= 500);
 }
 
 /** 呼叫能聽聲音的模型：OpenAI 走 Responses API（GPT-6.3 Astra），Google 走 generateContent */
@@ -197,14 +200,15 @@ export function composeAsk(o: { apiKey: string; model: string; effort?: ComposeE
 }
 
 function readGemini(raw: unknown) {
-  const d = raw as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; cachedContentTokenCount?: number }; serviceTier?: string };
+  const d = raw as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; cachedContentTokenCount?: number; serviceTier?: string } };
   const u = d.usageMetadata;
   return {
     text: (d.candidates?.[0]?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join(""),
     inputTokens: u?.promptTokenCount ?? 0,
     outputTokens: (u?.candidatesTokenCount ?? 0) + (u?.thoughtsTokenCount ?? 0),
     cachedTokens: u?.cachedContentTokenCount ?? 0,
-    flex: /flex/i.test(d.serviceTier ?? ""),
+    // 實際走的通道寫在 usageMetadata 裡（2026-12-22 用真的 key 看過）
+    flex: /flex/i.test(u?.serviceTier ?? ""),
   };
 }
 
@@ -268,13 +272,13 @@ async function wavOf(pcm: Float32Array, start: number, end: number, sampleRate?:
 }
 
 /** 暫時的錯誤（太快、連線斷掉、對方出錯）再試兩次 */
-async function withRetry<T>(fn: () => Promise<T>, o: Pick<ComposeOptions, "signal" | "sleep">): Promise<T> {
+async function withRetry<T>(fn: () => Promise<T>, o: Pick<ComposeOptions, "signal" | "sleep">, again: (e: unknown) => boolean = () => true): Promise<T> {
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   for (let attempt = 1; ; attempt++) {
     try {
       return await fn();
     } catch (e) {
-      if (attempt >= 3 || o.signal?.aborted || (e as Error)?.name === "AbortError" || (e instanceof ComposeError && e.fatal)) throw e;
+      if (attempt >= 3 || o.signal?.aborted || (e as Error)?.name === "AbortError" || (e instanceof ComposeError && e.fatal) || !again(e)) throw e;
       await sleep(4000 * attempt);
     }
   }
@@ -354,9 +358,10 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     let r: Awaited<ReturnType<ComposeAsk>> | null = null;
     if (flex)
       try {
-        r = await ask0({ ...q, flex: true });
+        // 太忙常常只是一下子，等一下再試兩次；其他錯誤（等太久、額度）不重試
+        r = await withRetry(() => ask0({ ...q, flex: true }), o, (e) => e instanceof ComposeError && e.busy);
       } catch (e) {
-        // 通道滿了、免費額度不能用、等太久：這批起改走原價。按停止就停
+        // 一直太忙、免費額度不能用、等太久：這批起改走原價。按停止就停
         if (o.signal?.aborted || (e as Error)?.name === "AbortError") throw e;
         flex = false;
       }
