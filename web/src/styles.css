@@ -4245,6 +4245,13 @@ button.watch-line:hover {
   display: grid;
   gap: 14px;
 }
+.live-nolaugh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .live-laughs {
   margin-bottom: 16px;
 }

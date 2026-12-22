@@ -103,8 +103,9 @@ describe("ExactSub 和 Python 版逐字相同", () => {
     expect(r2.usage).toEqual(v.usage2);
   });
 
-  it("OpenCC 簡轉台灣繁體", async () => {
-    expect(await convertLinesToTraditional(G.opencc_in)).toEqual(G.opencc_out);
+  // 這一項故意和 Python 版不一樣：那邊會連用詞一起換（軟件→軟體、對象→物件、支持→支援），把本來就對的字幕改壞
+  it("簡轉繁只轉字形，不換用詞", async () => {
+    expect(await convertLinesToTraditional(G.opencc_in)).toEqual(["這是一個軟件測試", "我們在網絡上下載程序", "頭髮和麵條"]);
   });
 });
 

@@ -1,5 +1,6 @@
 // ExactSub 精準字幕：ElevenLabs Scribe 的逐字時間戳 + OpenAI 語意斷句，再把兩者對齊。
 // 純邏輯部分逐行照 exactsub_generator.py 搬過來，測試用 Python 版的輸出逐字比對（test/exactsub.test.ts）。
+import { loadTranscriptTraditional } from "./zhConvert";
 import { openaiClient } from "./llm";
 
 // ---------- 常數（和 Python 版相同） ----------
@@ -426,21 +427,17 @@ export function generateSrtString(items: SrtItem[], clean = true): string {
   return parts.length ? parts.join("\n") + "\n" : "";
 }
 
-let converter: ((s: string) => string) | null = null;
-/** 和 Python 版一樣用 OpenCC s2twp（簡體轉台灣繁體，含常用詞） */
+/** 簡體轉繁體，只轉字形、不換用詞 */
 export async function convertLinesToTraditional(lines: string[]): Promise<string[]> {
   const conv = await loadTraditionalConverter();
   return lines.map((l) => conv(l));
 }
 
-/** 簡轉繁（台灣用詞，含詞組，例如「然后」→「然後」）的同步函式：第一次呼叫時載入 OpenCC */
-export async function loadTraditionalConverter(): Promise<(s: string) => string> {
-  if (!converter) {
-    const OpenCC = await import("opencc-js/cn2t");
-    converter = OpenCC.Converter({ from: "cn", to: "twp" });
-  }
-  return converter;
-}
+/**
+ * 簡轉繁的同步函式：第一次呼叫時載入。全站都用看前後文的那一個（zhConvert.ts）。
+ * 不要改回 OpenCC 的 twp（台灣電腦用詞）：它連本來就是繁體的字幕也改，「曖昧對象」變「曖昧物件」、「大家的支持」變「支援」、「發表聲明」變「發表宣告」（2026-12-23 用定稿驗出來的）。
+ */
+export const loadTraditionalConverter = loadTranscriptTraditional;
 
 // ---------- 費用 ----------
 

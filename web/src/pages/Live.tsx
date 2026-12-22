@@ -232,7 +232,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       const sync = await alignSession(s, f, (value, label) => me === run.current && setJob({ value, label }));
       if (me !== run.current) return;
       await patchSession(s.id, (x) => ({ ...x, sync }));
-      void findSessionLaughs(s.id, f);
+      findSessionLaughs(s.id, f);
     } catch (e) {
       if (me === run.current) setAlignError(String((e as Error)?.message ?? e));
     } finally {
@@ -616,13 +616,25 @@ function Align({ s, file, job, error, onFile }: { s: Session; file: File | null;
 
 /** 對好之後的清單：時間是 1A 的，按一下從前 10 秒開始聽 */
 /** 電腦聽到的笑聲：給人抽聽幾個，看準不準 */
-function Laughs({ s, play }: { s: Session; play: ((at: number) => void) | null }) {
+function Laughs({ s, file, play }: { s: Session; file: File | null; play: ((at: number) => void) | null }) {
   const { progress, failed } = useLaughing(s.id);
   const all = s.sync?.laughs;
   const top = useMemo(() => biggest(all ?? [], 12), [all]);
-  if (progress !== null) return <Progress value={progress} label="在找大家笑的地方" />;
-  if (failed) return <p className="hint">這次沒辦法找大家笑的地方，其他都不受影響。想再試，重新放一次 1A。</p>;
-  if (!all) return null;
+  if (progress !== null) return <Progress value={progress} label="在找大家笑的地方（可以先做別的事，這個分頁不要關）" />;
+  // 找到一半重新整理過、或以前就對好的場次，都還沒有笑聲：要說出來，不然人以為現場沒人笑
+  if (!all)
+    return (
+      <p className="live-nolaugh">
+        {failed ? "這次沒辦法找大家笑的地方，其他都不受影響。" : "還沒找大家笑的地方。"}
+        {file ? (
+          <button className="btn small" onClick={() => findSessionLaughs(s.id, file)}>
+            {failed ? "再試一次" : "現在找"}
+          </button>
+        ) : (
+          "再放一次 1A 就會找。"
+        )}
+      </p>
+    );
   if (!all.length) return <p className="hint">電腦沒有聽到笑聲。</p>;
   return (
     <div className="live-laughs">
@@ -663,7 +675,7 @@ function Marks({ s, file }: { s: Session; file: File | null }) {
   return (
     <Section title={s.marks.length ? summary(s) : "大家在笑的地方"} aside={<small>時間是 1A 的時間</small>}>
       {src && <audio ref={player} src={src} controls className="live-player" />}
-      <Laughs s={s} play={src ? play : null} />
+      <Laughs s={s} file={file} play={src ? play : null} />
       <ul className="live-marks">
         {placed.map(({ mark, full, guess }) => (
           <MarkRow key={mark.id} s={s} m={mark} when={full === null ? "不在 1A" : `${guess ? "約 " : ""}${hms(full)}`} onPlay={src && full !== null ? () => play(full) : undefined} />
