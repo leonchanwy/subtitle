@@ -6,6 +6,7 @@ import { glossaryEntries, glossaryRules, loadGlossary, mergeEntries, saveGlossar
 import { type HistoryEntry, setFinalSrt } from "../lib/history";
 import { type LearnPair, type Learned, isSafe, learnFrom, learnedGroup } from "../lib/learn";
 import { type PresetId, getPreset, normalizePresetId, variantPairs } from "../lib/presets";
+import { type PrSequence, ProjectError, matchSequences, readProject, sequenceSrt } from "../lib/prproj";
 import { formatClock } from "../lib/ranges";
 import { parseCues } from "../lib/score";
 
@@ -20,35 +21,78 @@ const readText = async (f: File): Promise<string | null> => {
   }
 };
 
+/** 放這一集剪完的定稿：Premiere 專案檔（.prproj）直接讀字幕軌，或匯出的 SRT。都在瀏覽器裡讀，不上傳 */
 export function FinalButton({ entry: e }: { entry: HistoryEntry }) {
   const [error, setError] = useState<string | null>(null);
+  const [reading, setReading] = useState<number | null>(null);
+  // 專案裡同一集有好幾個版本：讓人選一個
+  const [choices, setChoices] = useState<PrSequence[]>([]);
+
+  async function pick(f: File) {
+    setError(null);
+    setChoices([]);
+    if (/\.prproj$/i.test(f.name)) {
+      setReading(0);
+      try {
+        const all = await readProject(f, { onProgress: (p) => setReading(Math.floor(p * 100)) });
+        if (!all.length) return setError("這個專案裡沒有字幕軌。字幕如果是用圖形做的，請匯出 SRT 再放。");
+        const same = matchSequences(all, parseCues(e.aiSrt ?? e.editedSrt ?? "").map((c) => c.text).join(""));
+        if (!same.length) return setError("這個專案裡沒有和這一集一樣的字幕，看看是不是放錯專案。");
+        if (same.length > 1) return setChoices(same);
+        await setFinalSrt(e.id, sequenceSrt(same[0]));
+      } catch (x) {
+        setError(x instanceof ProjectError ? x.message : "讀不了這個專案檔，請匯出 SRT 再放。");
+      } finally {
+        setReading(null);
+      }
+      return;
+    }
+    const text = await readText(f);
+    if (text === null) return setError("這個檔案的文字編碼讀不出來，請另存成 UTF-8 的 SRT 再放。");
+    if (!parseCues(text).length) return setError("這個檔案讀不到字幕，請放 Premiere 專案檔或 SRT 檔。");
+    await setFinalSrt(e.id, text);
+  }
+
   return (
     <>
-      <label className="btn small">
-        {e.finalSrt ? "換一份定稿" : "放剪完的定稿"}
+      <label className={`btn small${reading !== null ? " disabled" : ""}`}>
+        {reading !== null ? `讀專案檔 ${reading}%` : e.finalSrt ? "換一份定稿" : "放剪完的定稿"}
         <input
           type="file"
           hidden
-          accept=".srt"
+          accept=".prproj,.srt"
+          disabled={reading !== null}
           aria-label={`${e.title} 的定稿`}
-          onChange={async (ev) => {
+          onChange={(ev) => {
             const f = ev.target.files?.[0];
             ev.target.value = "";
-            if (!f) return;
-            const text = await readText(f);
-            if (text === null) return setError("這個檔案的文字編碼讀不出來，請另存成 UTF-8 的 SRT 再放。");
-            if (!parseCues(text).length) return setError("這個檔案讀不到字幕，請放 SRT 檔。");
-            setError(null);
-            await setFinalSrt(e.id, text);
+            if (f) void pick(f);
           }}
         />
       </label>
-      {e.finalSrt && (
+      {e.finalSrt && !choices.length && (
         <button className="btn small" onClick={() => void setFinalSrt(e.id, null)}>
           拿掉定稿
         </button>
       )}
-      {e.finalSrt && <span className="pill accent">有定稿</span>}
+      {e.finalSrt && !choices.length && <span className="pill accent">有定稿</span>}
+      {!!choices.length && (
+        <span className="final-pick" role="group" aria-label="選一個版本">
+          專案裡有 {choices.length} 個版本，用哪一個？
+          {choices.map((s, i) => (
+            <button
+              key={i}
+              className="btn small"
+              onClick={async () => {
+                setChoices([]);
+                await setFinalSrt(e.id, sequenceSrt(s));
+              }}
+            >
+              {s.name || `版本 ${i + 1}`}（{s.cues.length} 句）
+            </button>
+          ))}
+        </span>
+      )}
       {error && <span role="alert">{error}</span>}
     </>
   );
@@ -74,7 +118,7 @@ export function LearnSection({ entries }: { entries: HistoryEntry[] }) {
   return (
     <Section title="從定稿學">
       <p className="hint">
-        在上面每一集按「放剪完的定稿」，放 Premiere 匯出的 SRT。這裡會比對 AI 寫的和定稿，列出一直重複改的詞；加進名詞表後，下一集就會照著寫。預設只勾英文人名和品牌，其他請自己看過再勾。在瀏覽器裡算，不上傳、不花錢。
+        在上面每一集按「放剪完的定稿」，放 Premiere 專案檔（.prproj）或 SRT，不會上傳。這裡會比對 AI 寫的和定稿，列出一直重複改的詞；加進名詞表後，下一集就會照著寫。預設只勾英文人名和品牌，其他請自己看過再勾。在瀏覽器裡算，不上傳、不花錢。
       </p>
       {!styles.length ? <p className="hint">還沒有可以比的。先放一集定稿。</p> : styles.map(([id, pairs]) => <StyleLearn key={id} id={id} pairs={pairs} />)}
     </Section>

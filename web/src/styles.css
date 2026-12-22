@@ -2589,6 +2589,18 @@ button.check-item:hover {
 .history-item .preview {
   margin-top: 8px;
 }
+.history-item .btn.disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.final-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-basis: 100%;
+  font-size: 13px;
+}
 .history-head {
   display: flex;
   align-items: center;

@@ -187,7 +187,7 @@ describe("CCY 長影片的馬來文規則、用字表、語助詞", () => {
   it("用字表一行一組「錯=對」，格式不對的行略過", async () => {
     const { applyVariants, getPreset, variantPairs } = await import("../lib/presets");
     const house = variantPairs(getPreset("ccy-long").variants);
-    expect(applyVariants("她說它很好吃喔 那個叁巴咧", house)).toBe("他說他很好吃哦 那個參巴呢");
+    expect(applyVariants("她說它很好吃喔 那個叁巴咧", house)).toBe("她說它很好吃哦 那個參巴呢"); // 她、它照原樣，不換成他
     const pairs = variantPairs("什麽=什麼\n沒有等號\n=空的\n禮劵 = 禮券");
     expect(pairs).toEqual([
       ["什麽", "什麼"],

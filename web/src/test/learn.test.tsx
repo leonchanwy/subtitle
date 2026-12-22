@@ -6,6 +6,7 @@ import App from "../App";
 import { glossaryRules, loadGlossary } from "../lib/glossary";
 import { clearHistory, exportAll, getEntry, importAll, learnTexts, recordHistory, recordTranscribe, setFinalSrt } from "../lib/history";
 import { learnPairOf } from "../pages/LearnSection";
+import { projectFile } from "./helpers/prprojKit";
 import { mergeEntries } from "../lib/glossary";
 import { replaceTerms } from "../lib/pipeline/glossaryLayer";
 import type { SavedWork } from "../lib/work";
@@ -150,6 +151,42 @@ describe("從定稿學", () => {
       expect(box.querySelector(".learn-list")!.textContent).not.toContain("Diana → Dayana");
       await recordHistory(entry);
       expect((await getEntry("transcribe-a"))!.finalSrt).toBe(srt(fin));
+      act(() => root.unmount());
+    });
+    it("直接放 Premiere 專案檔：一個版本就直接用；有兩個版本讓人選；放錯專案會說", async () => {
+      await recordHistory({ id: "transcribe-b", tool: "transcribe" as const, sourceName: "ep2.mp4", preset: "ccy-long", lines: 6, files: [{ label: "SRT", name: "ep2.srt", content: srt(ai) }], aiSrt: srt(ai) });
+      const root = createRoot(box);
+      window.location.hash = "#/history";
+      await act(async () => root.render(<App />));
+      const wait = async (f: () => boolean) => {
+        for (let i = 0; i < 150 && !f(); i++) await act(async () => new Promise((r) => setTimeout(r, 20)));
+        expect(f()).toBe(true);
+      };
+      await wait(() => !!box.querySelector('[aria-label="ep2 的定稿"]'));
+      const drop = async (f: File) => {
+        const input = box.querySelector<HTMLInputElement>('[aria-label="ep2 的定稿"]')!;
+        await act(async () => {
+          Object.defineProperty(input, "files", { value: [f], configurable: true });
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      };
+      const cues = parseCues(srt(fin)).map((c) => [c.start, c.end, c.text] as [number, number, string]);
+      const other: [number, number, string][] = [[0, 1, "這是另一個節目"], [1, 2, "內容完全不同"]];
+      await drop(projectFile({ 別的節目: [{ cues: other }] }));
+      await wait(() => !!box.textContent?.includes("沒有和這一集一樣的字幕"));
+      expect((await getEntry("transcribe-b"))!.finalSrt).toBeUndefined();
+
+      await drop(projectFile({ 別的節目: [{ cues: other }], 定稿: [{ cues }] }));
+      await wait(() => !!box.textContent?.includes("Diana → Dayana"));
+      expect(parseCues((await getEntry("transcribe-b"))!.finalSrt!).map((c) => c.text)).toEqual(cues.map((c) => c[2]));
+
+      await drop(projectFile({ 第一版: [{ cues: cues.slice(0, -1) }], 第二版: [{ cues }] }));
+      await wait(() => !!box.querySelector('[aria-label="選一個版本"]'));
+      const pick = Array.from(box.querySelectorAll<HTMLButtonElement>('[aria-label="選一個版本"] button')).find((b) => b.textContent!.includes("第一版"))!;
+      expect(pick.textContent).toContain(`${cues.length - 1} 句`);
+      await act(async () => pick.click());
+      await wait(() => !box.querySelector('[aria-label="選一個版本"]'));
+      expect(parseCues((await getEntry("transcribe-b"))!.finalSrt!)).toHaveLength(cues.length - 1);
       act(() => root.unmount());
     });
   });

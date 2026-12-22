@@ -33,8 +33,8 @@ describe("字幕要什麼語言", () => {
   it("一般風格的中文寫法：全部寫成中文，但不帶 CCY 的用詞規則", () => {
     const zh = composeSystemPrompt({ writing: "zh", terms: [], punct: "basic" } as never);
     expect(zh).toContain("全部寫成中文");
-    expect(zh).not.toMatch(/都寫「他」|RM8|巴剎/);
+    expect(zh).not.toMatch(/人寫「他」|RM8|巴剎/);
     expect(composeSystemPrompt({ writing: "general", terms: [], punct: "basic" } as never)).toContain("講什麼語言就寫什麼語言");
-    expect(composeSystemPrompt({ writing: "ccy", terms: [] } as never)).toContain("都寫「他」");
+    expect(composeSystemPrompt({ writing: "ccy", terms: [] } as never)).toContain("人寫「他」");
   });
 });
