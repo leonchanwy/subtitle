@@ -88,8 +88,10 @@ async function open() {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await wait(() => !!container.querySelector(".drop.has-file"));
-  // 片種和其他設定都在準備這一步：選創作短片
-  const short = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="片種"] button')).find((b) => b.textContent === "創作短片")!;
+  // 先選短片，再選風格：創作短片
+  const kind = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="片種"] button')).find((b) => b.textContent === "短片")!;
+  await act(async () => kind.click());
+  const short = Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="風格"] button')).find((b) => b.textContent === "創作短片")!;
   await act(async () => short.click());
 }
 
@@ -153,7 +155,7 @@ describe("短影片的兩個風格", () => {
     setKey("anthropic", "sk-ant-test");
     await open();
     // 預設是創作短片
-    expect(container.querySelector('[aria-label="片種"] [aria-checked="true"]')!.textContent).toBe("創作短片");
+    expect(container.querySelector('[aria-label="風格"] [aria-checked="true"]')!.textContent).toBe("創作短片");
     const pause = Array.from(container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("依停頓"))!;
     await act(async () => pause.click());
     await clickText("開始做字幕");

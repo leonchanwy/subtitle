@@ -3,7 +3,7 @@ import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Prog
 import { correctCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
-import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, DEFAULT_TERMS, buildSrt, correctAll, loadTerms, saveTerms, systemPrompt, validateSrt } from "../lib/corrector";
+import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, buildSrt, correctAll, defaultTerms, loadTerms, saveTerms, systemPrompt, validateSrt } from "../lib/corrector";
 import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
 import { recordCorrect, takePendingOpen } from "../lib/history";
 
@@ -80,7 +80,7 @@ export default function Correct() {
             <button className="btn small" onClick={() => (saveTerms(termList()), setSaved(true))}>
               儲存在這台電腦
             </button>
-            <button className="btn small" onClick={() => (setTerms(DEFAULT_TERMS.join("\n")), setSaved(false))}>
+            <button className="btn small" onClick={() => (setTerms(defaultTerms().join("\n")), setSaved(false))}>
               還原預設
             </button>
             {saved && <span className="pill ok">已儲存</span>}

@@ -7,7 +7,7 @@ import { attachClip, attachHeard, attachTranscript, buildLines } from "./align";
 import { type ClipOptions as PickOptions, type ThirdClip, coverWindows, markDivergence, pickThirdClips } from "./diverge";
 import { computeFlags, isHighRisk } from "./flags";
 import { applyGlossary } from "./glossaryLayer";
-import { DEFAULT_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
+import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
 import type { NormalizeOptions } from "./normalize";
 import { collapseRepeats, collapseWords, convertWords, tidyWords } from "./words";
 import type { PipelineListener } from "./listen";
@@ -20,7 +20,7 @@ import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, t
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
 import { judgeCostFor, readCostFor, sttCost } from "../cost";
 import { readThrough } from "./readthrough";
-import type { PipelineComposer } from "./compose";
+import type { PipelineComposer, Writing } from "./compose";
 import { TARGET_SAMPLE_RATE } from "../audio";
 
 // ---------- 注入的服務 ----------
@@ -103,6 +103,8 @@ export type PipelineInput = {
   variants?: [string, string][];
   /** 給 Opus 的字幕寫法規則（Preset.judgeRules） */
   style?: string[];
+  /** 照哪一套寫法（Preset.writing）；沒給就是 CCY */
+  writing?: Writing;
   /** 收尾時把連講兩三次的詞留一次（Preset.collapseRepeats） */
   collapseRepeats?: boolean;
   /** 腳本摘要（只放摘要，不放整份腳本） */
@@ -231,8 +233,8 @@ const tidy = (t: ChunkResult): ChunkResult => ({ ...t, words: tidyWords(t.words)
 const once = (t: ChunkResult): ChunkResult => ({ ...t, words: collapseWords(t.words) });
 
 /** 節目背景：預設背景加上節目名、這集在講什麼、使用者的額外說明 */
-export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt">): string {
-  return [DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
+export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt" | "writing">): string {
+  return [i.writing === "general" ? GENERAL_BACKGROUND : DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
     .filter(Boolean)
     .join("");
 }
@@ -506,8 +508,9 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         terms: input.terms,
         scriptSummary: input.scriptSummary,
         background,
-        // 中文行一律轉繁體，和全中文版翻譯一樣
-        toTraditional: deps.toTraditional,
+        // CCY 的中文行一律轉繁體，和全中文版翻譯一樣；一般寫法照「轉成繁體」的設定
+        toTraditional: input.writing !== "general" || toTrad ? deps.toTraditional : undefined,
+        ...(input.writing === "general" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
         variants: input.variants,
         signal,
         onProgress: (d, t) => progress("judge", label, t ? d / t : 1),

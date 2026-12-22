@@ -37,7 +37,7 @@ beforeEach(() => {
     return "blob:test";
   }) as typeof URL.createObjectURL;
   URL.revokeObjectURL = () => {};
-  localStorage.removeItem("atsub.preset");
+  localStorage.setItem("atsub.preset", "ccy-long");
   localStorage.removeItem("atsub.transcribeProvider");
   localStorage.removeItem("atsub.thirdListen");
   localStorage.removeItem("atsub.plan");

@@ -122,7 +122,7 @@ describe("這集的腳本", () => {
     });
     setKey("elevenlabs", "el-test");
     setKey("anthropic", "sk-ant-test");
-    localStorage.removeItem("atsub.preset");
+    localStorage.setItem("atsub.preset", "ccy-long");
     await toStep3();
     // 只用一家，不要第二家
     const dual = container.querySelector<HTMLInputElement>('input[aria-label="再請一家轉錄當參考"]');

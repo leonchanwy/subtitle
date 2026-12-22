@@ -19,6 +19,8 @@ export const LABEL: Record<CandidateSource, Label> = { main: "A", second: "B", t
 const SOURCE_OF: Record<Label, CandidateSource> = { A: "main", B: "second", C: "third", D: "fourth" };
 
 export const DEFAULT_BACKGROUND = "這是馬來西亞的華語節目，主持人和來賓以華語為主，常夾雜馬來文和英文，偶爾有福建話、廣東話的用語。";
+/** 不是特定節目時用的背景：只說可能夾雜哪些語言 */
+export const GENERAL_BACKGROUND = "以聽到的語言為準；可能夾雜其他語言（例如中文裡夾英文、馬來文、福建話、廣東話）。";
 
 // ---------- 挑句 ----------
 

@@ -17,7 +17,7 @@ import { type TranslateTarget, keepWords, planTranslation, translateLines } from
 import { translationSetup } from "../lib/pipeline/translateSetup";
 import { malayBudget } from "../lib/checks";
 import { lockedSystemPrompt } from "../lib/zhms";
-import { type PresetId, PRESET_IDS, basePreset, getPreset, optionsFromPreset, variantPairs, applyVariants } from "../lib/presets";
+import { type PresetId, PRESET_IDS, basePreset, writingOf, getPreset, optionsFromPreset, variantPairs, applyVariants } from "../lib/presets";
 import { type TimeRange, formatClock, parseRanges } from "../lib/ranges";
 import { runSummary } from "../lib/pipeline/runResult";
 import { runReportMarkdown } from "../lib/runScore";
@@ -711,9 +711,10 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     for (const n of scriptNotes) say(n);
 
     // 各家服務（缺 key 照網站退回）
-    const picked = pickPlan(keys, { ccyLong: basePreset(a.preset).id === "ccy-long", want: a.plan });
+    const picked = pickPlan(keys, { want: a.plan });
     if (picked.note) say(picked.note);
-    const composing = picked.plan !== "steps";
+    // CCY 的寫法寫好就是全中文版；一般寫法寫的是原文，要全中文版還是得翻
+    const composing = picked.plan !== "steps" && writingOf(basePreset(a.preset)) === "ccy";
     const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.flex ? { flex: true } : {}), ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
     let deps: RunDeps;
     try {
@@ -887,6 +888,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       replacements: ctx.replacements,
       variants: variantPairs(preset.variants),
       ...(preset.judgeRules ? { style: preset.judgeRules } : {}),
+      writing: writingOf(preset),
       collapseRepeats: !!preset.collapseRepeats,
       ...(ctx.scriptSummary ? { scriptSummary: ctx.scriptSummary } : {}),
       limits: { msMaxChars: preset.malay?.maxChars },

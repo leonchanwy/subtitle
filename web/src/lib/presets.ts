@@ -23,6 +23,31 @@ export const PRESET_IDS: PresetId[] = ["ccy-long", "long", "short-creative", "sh
  */
 export const LEGACY_PRESET_IDS: Record<string, PresetId> = { short: "short-show" };
 
+/** 沒選過風格的人用的：這個網站開放給所有人，預設不套任何節目的規則 */
+export const DEFAULT_PRESET: PresetId = "long";
+export const PRESET_KEY = "atsub.preset";
+/** 長片、短片各記上次用的風格 */
+export const kindKey = (k: VideoKind) => `atsub.preset.${k}`;
+
+/**
+ * 打開網站時跑一次（main.tsx）。以前沒選過風格就是 CCY 長影片，現在預設是一般長影片；
+ * 以前用過這個網站的人（瀏覽器裡已經有我們存的東西）維持 CCY，不會突然變成別的風格。
+ */
+export function settlePreset(): void {
+  try {
+    const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? "");
+    const before = keys.some((k) => k.startsWith("atsub."));
+    const long: PresetId = before ? "ccy-long" : DEFAULT_PRESET;
+    if (localStorage.getItem(kindKey("long")) === null) {
+      const now = normalizePresetId(localStorage.getItem(PRESET_KEY));
+      localStorage.setItem(kindKey("long"), now === "long" || now === "ccy-long" ? now : long);
+    }
+    if (localStorage.getItem(PRESET_KEY) === null) localStorage.setItem(PRESET_KEY, localStorage.getItem(kindKey("long"))!);
+  } catch {
+    // 瀏覽器不給存就用預設
+  }
+}
+
 /** 從存檔讀到的 id：新的照用，舊的換成新的，認不得的回傳 null */
 export function normalizePresetId(v: unknown): PresetId | null {
   if (typeof v !== "string") return null;
@@ -76,6 +101,11 @@ export type Preset = {
   malay?: MalayRules;
   /** 用字表：一行一組「錯的寫法=對的寫法」，例如 什麽=什麼 */
   variants?: string;
+  /**
+   * 一次寫定稿（compose.ts）照哪一套寫法：ccy 是 CCY 定稿（全部寫成中文、價錢寫 RM、中文數字的規則）；
+   * 沒給就是一般寫法：照講的語言寫，不翻譯、不套任何節目的規則。
+   */
+  writing?: "ccy";
   /** 只有這些語助詞的短句會在交片前檢查裡列出來（沒有反應作用就刪掉） */
   fillers?: string[];
   /** 第 2 步「斷句風格」切換鈕上的短名稱 */
@@ -137,6 +167,7 @@ export const CCY_MALAY_RULES: string[] = [
 export const PRESETS: Preset[] = [
   {
     id: "ccy-long",
+    writing: "ccy",
     kind: "long",
     label: "CCY 長影片",
     desc: "中文在上、馬來文在下；中文最多 14 字、停頓用空格、問句用全形？",
@@ -203,7 +234,7 @@ export const PRESETS: Preset[] = [
     label: "創作短片",
     pickLabel: "創作短片",
     desc: "小字寫對白加黃色大字打重點；小字一行最多 12 字、不加標點、中英文之間不空格",
-    source: "照 Leon 的《短影片字幕標準》（2026-12-20）。小字 54 px（畫面寬 5%）、中心 y 1400；大字 120–170 px 先取 140 px、中心 y 1250。全部可以改。",
+    source: "照《短影片字幕標準》（2026-12-20）。小字 54 px（畫面寬 5%）、中心 y 1400；大字 120–170 px 先取 140 px、中心 y 1250。全部可以改。",
     maxChars: 12,
     idealChars: 7,
     maxDuration: 3,
@@ -264,7 +295,7 @@ export const PRESETS: Preset[] = [
 
 /** 內建的預設值（沒有使用者的修改） */
 export function basePreset(id: PresetId): Preset {
-  const nid = normalizePresetId(id) ?? "ccy-long";
+  const nid = normalizePresetId(id) ?? DEFAULT_PRESET;
   return PRESETS.find((p) => p.id === nid) ?? PRESETS[0];
 }
 
@@ -333,6 +364,9 @@ const PUNCT_RULE: Record<PunctMode, string> = {
   basic: "拿掉句尾標點",
   keep: "保留標點",
 };
+
+/** 一次寫定稿照哪一套寫法 */
+export const writingOf = (p: Pick<Preset, "writing">) => p.writing ?? ("general" as const);
 
 export const presetsFor = (kind: VideoKind) => PRESETS.filter((p) => p.kind === kind);
 

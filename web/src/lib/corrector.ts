@@ -1,12 +1,14 @@
 // 字幕錯字修正：依詞彙表找錯字（對應 SubtitleX 的 subtitle_corrector）。
 // 每 40 條送一次，模型只回傳要改的行，比逐條送便宜很多。
 import { convertLinesToTraditional } from "./exactsub";
+import { PRESET_KEY } from "./presets";
 import { type ApiProvider, claudeText, geminiText, openaiClient } from "./llm";
 
 // gpt-4o 2027/1/14 停用，改用 OpenAI 目前的便宜模型
 export const DEFAULT_CORRECTOR_MODEL = "gpt-6-luna";
 export { DEFAULT_CORRECT_MODEL } from "./llm";
-export const DEFAULT_TERMS = [
+/** CCY 的詞彙表：上次用的風格是 CCY 才帶，其他人預設是空的 */
+export const CCY_TERMS = [
   "Bidayuh", "Iban", "Melanau", "Kayan", "Kenyah", "Lun Bawang", "Long Sukang",
   "Dusun", "Rungus", "Orang Sungai", "Bajau", "Sarawak", "Kuching", "Sibu",
   "Bintulu", "Niah", "Miri", "Limbang", "Long San", "Sarikei", "Telok Melano",
@@ -15,6 +17,14 @@ export const DEFAULT_TERMS = [
 ];
 const TERMS_KEY = "atsub.correctionTerms";
 const MAX_WORKERS = 5;
+
+export function defaultTerms(): string[] {
+  try {
+    return localStorage.getItem(PRESET_KEY) === "ccy-long" ? CCY_TERMS : [];
+  } catch {
+    return [];
+  }
+}
 
 export function loadTerms(): string[] {
   try {
@@ -26,7 +36,7 @@ export function loadTerms(): string[] {
   } catch {
     // 用預設值
   }
-  return DEFAULT_TERMS;
+  return defaultTerms();
 }
 
 export function saveTerms(terms: string[]) {

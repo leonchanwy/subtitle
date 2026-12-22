@@ -31,7 +31,7 @@ if (typeof window !== "undefined") {
 export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" | "mine" };
 
 export const ROUTES: Route[] = [
-  { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "長片、短片、CCY 風格斷句，在影片上預覽", group: "make" },
+  { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "長片、短片都可以，選好風格，在影片上預覽", group: "make" },
   { path: "translate", icon: "🌐", label: "雙語字幕翻譯", desc: "一次翻成兩種語言，五種下載格式", group: "edit" },
   { path: "correct", icon: "📝", label: "錯字修正", desc: "依詞彙表修正人名、地名和錯字", group: "edit" },
   { path: "sync", icon: "⏱️", label: "時間軸同步", desc: "字幕對齊到剪接 XML 的剪接點", group: "edit" },

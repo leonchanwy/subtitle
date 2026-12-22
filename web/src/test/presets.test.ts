@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import * as presetsModule from "../lib/presets";
+import { afterEach, describe, expect, it } from "vitest";
 import { cleanText, displayLength, finishTimes, getPreset, mergeCues, optionsFromPreset, presetAiPrompt, segmentWords, splitCue, wordsFromSegments } from "../lib/presets";
 import { formatSrt, handOff, takeHandoff } from "../lib/srt";
 import { downloadFormats } from "../lib/translator";
@@ -198,5 +199,30 @@ describe("CCY 長影片的馬來文規則、用字表、語助詞", () => {
   it("CCY 標點：RM 和數字之間不空格，中文和數字之間空一格", () => {
     expect(cleanText("一杯RM 5而已", "ccy")).toBe("一杯 RM5 而已");
     expect(cleanText("RM5到RM8", "ccy")).toBe("RM5 到 RM8");
+  });
+});
+
+describe("第一次打開和以前用過的人", () => {
+  const { settlePreset } = presetsModule;
+  afterEach(() => localStorage.clear());
+  it("第一次用：一般長影片", () => {
+    localStorage.clear();
+    settlePreset();
+    expect(localStorage.getItem("atsub.preset")).toBe("long");
+    // 第二次打開不會變成 CCY
+    settlePreset();
+    expect(localStorage.getItem("atsub.preset")).toBe("long");
+    expect(localStorage.getItem("atsub.preset.long")).toBe("long");
+  });
+  it("以前用過、沒選過風格的：維持 CCY；選過的不動", () => {
+    localStorage.clear();
+    localStorage.setItem("atsub.rememberKeys", "1");
+    settlePreset();
+    expect(localStorage.getItem("atsub.preset")).toBe("ccy-long");
+    localStorage.clear();
+    localStorage.setItem("atsub.preset", "short-show");
+    settlePreset();
+    expect(localStorage.getItem("atsub.preset")).toBe("short-show");
+    expect(localStorage.getItem("atsub.preset.long")).toBe("ccy-long");
   });
 });
