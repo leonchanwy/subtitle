@@ -146,7 +146,7 @@ export type UsageStage = StageName | "script" | "breaks";
 // ---------- 轉錄結果交給核心模組的格式 ----------
 
 /** 一個字（或一個英文、馬來文單字）和它的時間 */
-export type TimedWord = { text: string; start: number; end: number; speaker?: string };
+export type TimedWord = { text: string; start: number; end: number; speaker?: string; /** 轉錄自己分的一句從這裡開始（見 transcribe.ts 的 Word） */ lineStart?: true };
 /** 一段話和它的時間（沒有逐字時間的服務） */
 export type TimedSegment = { text: string; start: number; end: number; speaker?: string };
 

@@ -502,7 +502,9 @@ export default function Transcribe() {
   const runMinutes = minutes == null ? null : ranges ? Math.min(minutes, rangesSeconds(ranges) / 60) : minutes;
   const fallbackNotes = [
     canTranscribe && mainId !== providerId
-      ? `${chosenProvider.short} 還沒填 key，這次改用 ${provider.short} 轉錄${providerId === "elevenlabs" ? "，錯字會多一些；填了 ElevenLabs 的 key 最準" : ""}。`
+      ? mainId === "openai" && plan === "best" && composing
+        ? "只有 OpenAI 的 key 也可以：這次轉錄、斷句、校對都用它。"
+        : `${chosenProvider.short} 還沒填 key，這次改用 ${provider.short} 轉錄${providerId === "elevenlabs" ? "，錯字會多一些；填了 ElevenLabs 的 key 最準" : ""}。`
       : null,
     mode === "opus" && !lackAi ? (picked.note ?? null) : null,
     lackAi && canTranscribe ? "先不填也可以開始：這次只轉錄、依停頓斷句，沒有 AI 幫你校對。" : null,

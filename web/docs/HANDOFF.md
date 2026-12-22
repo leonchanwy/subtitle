@@ -274,6 +274,11 @@ CCY 長影片改成「邊聽邊寫」（`pipeline/compose.ts`）：把聲音（�
 缺 key 時不用剪輯自己選，程式自動換用有 key 的服務，並用一句話說明：
 - 主稿：選的那家（預設 ElevenLabs）沒有 key，就照 ElevenLabs → Gemini Transcribe → Microsoft → Grok → Groq → OpenAI whisper-1 的順序找有 key 的。
 - OpenAI 的 key 已經用來請 GPT Transcribe 整段聽時，不會再拿 whisper-1 當第二家。
+- **只有 OpenAI 的 key 也可以從頭做到尾**（2026-12-22）：whisper-1 給時間，GPT Transcribe＋GPT-6.3 Astra 聽寫和校對。
+  - whisper-1 的逐字時間中間沒有停頓，原本會黏成長句。現在用它自己分的句子（`Word.lineStart`，`transcribe.ts` 的 `markLineStarts`）：CCY 照它切，一般影片只當加分（`presets.ts` 的 `OWN_LINE`）。
+  - 兩集整集和定稿比（只看斷句，沒有請 AI 寫）：斷點 F 56.2／52.2 → 76.2／77.7。六段一分鐘的節目短片走完整流程：斷點 58.5 → 76.0（ElevenLabs＋OpenAI 是 76.2），字差 10.2%（ElevenLabs＋OpenAI 是 11.4%，六分鐘的樣本，當作一樣準）。
+  - 少了什麼：分不出是誰在講話、沒有笑聲這類聲音事件。
+  - **whisper-1 在 2027-02-26 停用**。到時 OpenAI 如果還沒有會給逐字時間的模型，只有 OpenAI 的 key 就不能轉錄，要再填一把 ElevenLabs 或 Gemini 的 key。
 - 一把轉錄的 key 都沒有，才不能開始。
 
 和分步流程比，同一段 5 分鐘（分步沒有跑過整集，照 5 分鐘實測換算一集約 US$4.2）：
