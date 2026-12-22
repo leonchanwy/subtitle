@@ -168,7 +168,8 @@ describe("幾個一起聽", () => {
     fake(() => false, () => false, () => true);
     const b = new AbortController();
     const q = run(2, b.signal);
-    setTimeout(() => b.abort(), 30);
+    // 等兩個都開好、卡住了再按停（不要算死時間，機器忙的時候會不準）
+    const busy = setInterval(() => all.length === 2 && (clearInterval(busy), setTimeout(() => b.abort(), 20)), 2);
     await expect(q).rejects.toMatchObject({ name: "AbortError" });
     expect(all.length).toBe(2);
     expect(all.every((w) => w.dead)).toBe(true);

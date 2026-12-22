@@ -5,7 +5,7 @@ import Home, { SLOGAN } from "./pages/Home";
 import { IconClapper, IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
-import { setRunState, useListening, useRunState } from "./lib/busy";
+import { setRunState, useBusy, useListening, useRunState } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
 import { useRecording } from "./lib/live/recorder";
 
@@ -71,7 +71,8 @@ export default function App() {
   const recording = useRecording();
   const listening = useListening();
   // 放在最外層：錄到一半切到別頁，關分頁一樣要問
-  useLeaveWarning(!!recording || !!listening);
+  const busy = useBusy();
+  useLeaveWarning(!!recording || !!listening || busy);
   // 做完、沒做完的標示，回去看過就拿掉
   useEffect(() => {
     if (path === "transcribe" && (runState === "done" || runState === "failed")) setRunState("off");

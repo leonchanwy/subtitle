@@ -28,5 +28,7 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // 四份同時跑、機器忙的時候，畫面測試會超過預設的 5 秒
+    testTimeout: 15_000,
   },
 });

@@ -9,10 +9,12 @@ import type { Manifest } from "../sense/store";
 import { kvDelete, kvGet, kvSet } from "../store";
 import { loadTranscriptTraditional } from "../zhConvert";
 import { type Session, hms } from "./notes";
+import { dropAligning } from "./aligning";
+import { stopLaughing } from "./laughing";
 import { SHEET } from "./sessions";
 
-/** 文字稿；heard 是電腦聽的（會有錯字，要跟 Claude 說） */
-export type Sheeted = { text: string; heard: boolean };
+/** 文字稿；heard 是電腦聽的（會有錯字，要跟 Claude 說）；of 是那時候對好的 1A */
+export type Sheeted = { text: string; heard: boolean; of?: { name: string; sec: number } };
 const EMPTY: Sheeted = { text: "", heard: false };
 
 const sheets = new Map<string, Sheeted>();
@@ -58,9 +60,11 @@ export function saveSheet(id: string, v: Sheeted): Promise<void> {
   return kvSet(SHEET + id, v);
 }
 
-/** 那一場刪掉了：停下來，文字稿一起刪 */
+/** 那一場刪掉了：讀 1A、聽寫、找笑聲都停下來，文字稿一起刪 */
 export function dropHearing(id: string) {
   stopHearing(id);
+  dropAligning(id);
+  stopLaughing(id);
   sheets.delete(id);
   errors.delete(id);
   tell();
@@ -105,7 +109,7 @@ export async function startHearing(s: Session, file: File, model: Manifest): Pro
     if (!cues.length) throw new Error("沒有聽到有人講話。請確認放的是 1A 的聲音。");
     const said: string[] = [];
     if (missed.length) said.push(`其他都聽好了，但有 ${missed.length} 小段沒聽到：${missed.map((m) => `${hms(m.from)} 到 ${hms(m.to)}`).join("、")}。這幾段請自己補，或關掉其他程式再聽一遍。`);
-    await saveSheet(s.id, { text: cuesToText(cues.map((c) => ({ ...c, text: tw(c.text) }))), heard: true }).catch(() => said.push("文字稿存不進這台電腦，關掉分頁就會不見。請先按下面的「有星星的文字稿」下載。"));
+    await saveSheet(s.id, { text: cuesToText(cues.map((c) => ({ ...c, text: tw(c.text) }))), heard: true, ...(s.sync && { of: { name: s.sync.fullName, sec: s.sync.fullSec } }) }).catch(() => said.push("文字稿存不進這台電腦，關掉分頁就會不見。請先按下面的「有星星的文字稿」下載。"));
     if (said.length) errors.set(s.id, said.join(""));
   } catch (e) {
     if (now === me) errors.set(s.id, `聽寫沒有完成：${(e as Error)?.message ?? e}`);

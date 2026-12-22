@@ -1,4 +1,5 @@
 // 交片前檢查：照長影片字幕標準把可以自動檢查的項目列出來；要人來做的列成提醒，不假裝檢查過。
+import { loadTranscriptTraditional } from "./zhConvert";
 import { type Preset, displayLength, variantPairs, HABIT_VARIANTS } from "./presets";
 import { introPairs } from "./similar";
 
@@ -160,8 +161,8 @@ let toTraditional: ((s: string) => string) | null = null;
 /** 載入簡體轉繁體（台灣用字）的轉換器，載入一次後可以同步呼叫 */
 export async function loadToTraditional(): Promise<(s: string) => string> {
   if (!toTraditional) {
-    const OpenCC = await import("opencc-js/cn2t");
-    toTraditional = simplifiedFixer(OpenCC.Converter({ from: "cn", to: "tw" }));
+    // 看前後文轉（zhConvert.ts）：直接用 OpenCC 會說「就是只有」有簡體字，要改成「就是隻有」
+    toTraditional = simplifiedFixer(await loadTranscriptTraditional());
   }
   return toTraditional;
 }

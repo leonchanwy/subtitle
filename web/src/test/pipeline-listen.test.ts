@@ -2,6 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { collapseRepeats, collapseWords, convertWords, tidyWords } from "../lib/pipeline/words";
 import { alignUnits, assignWords } from "../lib/pipeline/textAlign";
+import { loadToTraditional } from "../lib/checks";
+import { loadTraditionalConverter } from "../lib/exactsub";
 import { loadTranscriptTraditional } from "../lib/zhConvert";
 import { coverWindows } from "../lib/pipeline/diverge";
 import { audioListener, listenEstimate, listenSegments, listenerFor } from "../lib/pipeline/listen";
@@ -58,6 +60,16 @@ describe("簡轉繁看前後文", () => {
     const words = convertWords([w("然", 0, 0.1), w("后", 0.1, 0.2), w("走", 0.2, 0.3)], conv);
     expect(words.map((x) => x.text)).toEqual(["然", "後", "走"]);
     expect(words[1].start).toBe(0.1);
+  });
+  it("本來就對的繁體，再轉一次一個字都不變（寫好的字幕最後都會經過這裡）", async () => {
+    const all = [await loadTranscriptTraditional(), await loadTraditionalConverter(), await loadToTraditional()];
+    const fine = ["就是只有辣的那種", "但是只要女生", "他最多只會講", "那只能說", "大家的支持", "曖昧對象", "發表聲明", "投資這個項目", "你看數據", "先讓你去台灣", "更了解彼此", "嘗試一下", "發布在網上", "回去念書", "按讚跟訂閱", "冠名贊助", "不贊成", "精神小伙", "天天沖涼", "一起乾杯", "從嘴巴裡講出來", "參巴裡面", "吃麵也可以", "做面膜", "吃面前這個", "一隻有病的狗", "三隻", "我就一直發", "頭髮", "理髮", "衝突", "幹什麼", "公里"];
+    for (const conv of all) for (const s of fine) expect(conv(s)).toBe(s);
+  });
+  it("簡體照前後文轉對", async () => {
+    const conv = await loadTranscriptTraditional();
+    const pairs = [["就是只有辣的", "就是只有辣的"], ["一只鸡", "一隻雞"], ["按赞订阅", "按讚訂閱"], ["赞助商", "贊助商"], ["一起干杯", "一起乾杯"], ["天天冲凉", "天天沖涼"], ["从嘴巴里讲", "從嘴巴裡講"], ["巴里岛", "巴里島"], ["我来尝试", "我來嘗試"], ["头发", "頭髮"], ["一直发", "一直發"]];
+    for (const [a, b] of pairs) expect(conv(a)).toBe(b);
   });
 });
 
