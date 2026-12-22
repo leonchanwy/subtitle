@@ -1163,7 +1163,8 @@ export default function Transcribe() {
       setResult(r);
       go(PROOF);
     } catch (e) {
-      setError((e as Error)?.name === "AbortError" ? "已停止。" : ((e as Error)?.message ?? String(e)));
+      // 各家套件停下來時丟的錯不一樣（有的不叫 AbortError），看是不是自己按的停止
+      setError(ctrl.signal.aborted || (e as Error)?.name === "AbortError" ? "已停止。" : ((e as Error)?.message ?? String(e)));
       setPaidNote(!!s && !!paid.current?.got.main);
     } finally {
       setParked(false);
@@ -1245,7 +1246,7 @@ export default function Transcribe() {
   // 一次寫定稿的結果：校對、下載都以全中文版為主
   const composedBy = newFlow ? (runMeta?.settings.services as { composer?: { model: string } } | undefined)?.composer : undefined;
   // CCY 寫的是全中文版；一般寫法寫的就是原文
-  const zhMain = !!composedBy && (episode!.zhMain ?? (runMeta?.settings.writing ? runMeta.settings.writing !== "general" : writingOf(getPreset(normalizePresetId(runMeta?.settings.preset) ?? presetId)) === "ccy"));
+  const zhMain = !!composedBy && (episode!.zhMain ?? (runMeta?.settings.writing ? runMeta.settings.writing !== "general" : (normalizePresetId(runMeta?.settings.preset) ?? presetId) === "ccy-long"));
   const row: CueRow = zhMain ? "zh" : "source";
   const autoCues = useMemo<ProofCue[]>(() => (newFlow ? linesToCues(episode!.lines, { mixed, row }) : result ? buildCues(result, segOpt) : []), [newFlow, episode, mixed, row, result, segOpt, rules, preset]); // eslint-disable-line react-hooks/exhaustive-deps
   const cues: ProofCue[] = edits ?? autoCues;
@@ -1516,6 +1517,11 @@ export default function Transcribe() {
   const oldNames = Array.isArray(runMeta?.settings.names) ? (runMeta!.settings.names as string[]) : null;
   const newNames = newFlow && oldNames ? episodeNames(names).filter((n) => !oldNames.includes(n)) : [];
   const canRewrite = newFlow && effectiveMode === "opus" && !!result && (result.words.length > 0 || result.segments.length > 0);
+  /** 重寫時句子會切得不一樣（換了風格、改了每行字數、上次還沒有 AI 斷句）：第三家聽過的對不上，要再聽一次。最多多付多少 */
+  const recut =
+    useThird && newFlow && runMeta && (runMeta.settings.preset !== presetId || runSeg?.maxChars !== segOpt.maxChars || (!!preset.aiBreaks && result?.breaks?.max !== segOpt.maxChars))
+      ? (sttCost("openai", GPT_TRANSCRIBE_MODEL, runMinutes ?? 0) ?? 0)
+      : 0;
   const rewriteUsd = composing && composeWith && newFlow ? composeCostFor(episode!.lines.length, runMinutes ?? 0, composeWith.model, { flex: useFlex, window: useWait ?? undefined }) : null;
   const judged = newFlow ? episode!.lines.filter((l) => l.decision?.by === "opus").length : 0;
   const runWarnings = newFlow ? [...metaWarnings(runMeta), ...(metaStopped(runMeta) ? [metaStopped(runMeta)!] : [])] : [];
@@ -1740,7 +1746,8 @@ export default function Transcribe() {
                       disabled={running}
                       onClick={() => {
                         pickPreset(c.id === "long" ? lastPresetOf("long") : c.id);
-                        store(SHORT_PICKED_KEY, "on");
+                        // 「不是短片」只說明這一支，下次真的放短片還是要問
+                        if (c.id !== "long") store(SHORT_PICKED_KEY, "on");
                       }}
                     >
                       {c.icon}
@@ -2254,7 +2261,10 @@ export default function Transcribe() {
             <div className="rewrite-card">
               <span>
                 <strong>{outStale ? `輸出語言改成「${outputName(out)}」了？` : newNames.length ? `補了人名「${newNames.join("、")}」？` : "只想改人名或字幕寫法？"}</strong>
-                <small>用已經轉錄好的結果重寫就好，不再付轉錄費{rewriteUsd != null ? `，${aboutUsd(rewriteUsd)}` : ""}。</small>
+                <small>
+                  {recut ? "用已經轉錄好的結果重寫；斷句的方式和上次不同，第三家可能要再聽一次" : "用已經轉錄好的結果重寫就好，不再付轉錄費"}
+                  {rewriteUsd != null ? `，${recut ? "最多" : ""}${aboutUsd(rewriteUsd + recut).trim()}` : ""}。
+                </small>
               </span>
               <button className={newNames.length || outStale ? "btn primary" : "btn"} onClick={rerunClaude}>
                 只重寫字幕
@@ -2672,7 +2682,7 @@ export default function Transcribe() {
             <Advanced title="字卡（Beta）" summary={extras.length ? `已加 ${extras.length} 張` : "黃色大字、人名標籤，匯出給 Premiere"}>
             <div className="premiere-export">
               <div className="actions">
-                <button className="btn" onClick={() => go(cardsStep)}>
+                <button className="btn" onClick={() => go(cardsStep)} disabled={translating}>
                   <IconSparkle size={18} />
                   {extras.length ? "改字卡" : "加字卡"}
                 </button>

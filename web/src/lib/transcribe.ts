@@ -9,8 +9,11 @@ export type Word = { text: string; start: number; end: number; speaker?: string 
 export type Segment = { text: string; start: number; end: number; speaker?: string };
 /** 笑聲、掌聲、音樂這類聲音事件：只留在結果裡給後面參考，不寫進字幕文字 */
 export type SoundEvent = { type: string; text: string; start: number; end: number };
-/** breaks：AI 建議的斷點（照每行最多幾個字問的），存起來重寫時不用再問、句子也不會變 */
-export type ChunkResult = { words: Word[]; segments: Segment[]; text: string; events?: SoundEvent[]; breaks?: { max: number; at: number[] } };
+/**
+ * breaks：AI 建議的斷點（照每行最多幾個字問的），存起來重寫時不用再問、句子也不會變。
+ * off 是那次沒問成、照停頓斷的：接回來也要照停頓斷，不然句子變了，已經送出去的工作會對不上、要重新付錢。
+ */
+export type ChunkResult = { words: Word[]; segments: Segment[]; text: string; events?: SoundEvent[]; breaks?: { max: number; at: number[]; off?: true } };
 export type Cue = { start: number; end: number; text: string; lang?: "zh" | "ms" | "en"; langUnsure?: boolean };
 
 export type TranscribeOptions = {

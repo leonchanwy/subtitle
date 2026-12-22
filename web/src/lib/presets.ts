@@ -241,6 +241,7 @@ export const PRESETS: Preset[] = [
     hardGap: 0.8,
     fillGap: 0.3,
     punct: "keep",
+    aiBreaks: true,
     aiStyle: "youtube",
     aiRules: ["每行字幕不超過 16 個中文字。", "請依照語氣和語意進行換行。"],
     aiExample: {

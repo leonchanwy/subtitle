@@ -80,9 +80,13 @@ export function transcriptKey(file: { name: string; size: number; lastModified: 
   return JSON.stringify([file.name, file.size, file.lastModified, s.main, s.second, s.third, s.language, s.prompt, s.diarize, s.terms, s.people, s.show, s.topic, s.ranges, s.presetId]);
 }
 
+/** 欄位照名字排好（裡層的也排）：網站更新後，同樣的設定欄位先後會變，不能因為這樣就說不一樣 */
+const sorted = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, x]) => [k, sorted(x)])) : v;
+
 /** 除了等多久和費用上限，其他都一樣：送出去、寫好的才能接著用 */
 export function sameSetup(a: RunSetup, b: RunSetup): boolean {
-  const core = (s: RunSetup) => JSON.stringify(Object.entries({ ...s, output: null, wait: null, flex: null, budget: null }).sort(([x], [y]) => (x < y ? -1 : 1)));
+  const core = (s: RunSetup) => JSON.stringify(sorted({ ...s, output: null, wait: null, flex: null, budget: null }));
   return core(a) === core(b);
 }
 

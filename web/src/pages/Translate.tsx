@@ -251,7 +251,9 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     }
   }
 
-  const lay = layout ?? (result ? defaultRows(result.lang1, result.lang2, result.mixed, result.standard) : null);
+  // 深藍字是 CCY 長片的格式；節目短片寫法一樣，但字是白的
+  const lay =
+    layout ?? (result ? { ...defaultRows(result.lang1, result.lang2, result.mixed, result.standard), ...(handoff?.preset === "short-show" ? { ccy: false } : {}) } : null);
   const choices = result ? rowChoices(result.lang1, result.lang2, result.standard).map((v) => ({ value: v, label: v === ORIGINAL_ROW ? "原文（上傳的字幕）" : v })) : [];
   // CCY 深藍字只在有馬來文時才給選
   const canColor = !!result && [result.lang1, result.lang2].includes(MS);

@@ -37,6 +37,10 @@ describe("對回逐字稿", () => {
     expect(alignBreaks(ws, ["我們明天，", "去夜市買東西吃", "好不好？"])).toEqual([4, 11]);
     expect(alignBreaks(ws, ["我們明天", "去夜市場買東西吃", "好不好"])).toEqual([4, 11]);
     expect(alignBreaks(ws, ["完全不一樣的話", "別的句子"])).toEqual([]);
+    // 漏抄、多抄一整行：只有那一行沒有建議，後面的照樣對得上
+    const long = say("今天我們來到這間咖啡館老闆說他們開了十年招牌是椰漿飯配炸雞我先試一口真的好香");
+    expect(alignBreaks(long, ["今天我們來到這間咖啡館", "招牌是椰漿飯配炸雞", "我先試一口", "真的好香"])).toEqual([11, 29, 34]);
+    expect(alignBreaks(long, ["今天我們來到這間咖啡館", "今天我們來到這間咖啡館", "老闆說他們開了十年", "招牌是椰漿飯配炸雞", "我先試一口", "真的好香"])).toEqual(expect.arrayContaining([20, 29, 34]));
     // 斷在英文單字中間的不算
     expect(alignBreaks(say("我很喜歡Malaysia"), ["我很喜歡Mal", "aysia"])).toEqual([]);
   });
@@ -71,6 +75,13 @@ describe("問模型", () => {
       },
     });
     expect(r.at).toEqual(starts(ws, [6]));
+  });
+
+  it("模型回空的、亂寫：當作沒問成，不能當成都不用斷", async () => {
+    const ws = say("今天天氣很好我覺得這個地方真的是非常適合帶小朋友來玩");
+    for (const l of [[], ["完全不相干的一段文字"]]) await expect(suggestBreaks(ws, { maxChars: 12, ask: async () => lines(...l) })).rejects.toThrow("斷句");
+    // 本來就只有一行的不用斷
+    expect((await suggestBreaks(say("好啊"), { maxChars: 12, ask: async () => lines("好啊") })).at).toEqual([]);
   });
 
   it("長片切成幾段問，斷點接得回去；提示裡的長度照風格", async () => {
@@ -130,6 +141,24 @@ describe("接在整條流程裡", () => {
     expect(b.result.episode.lines.map((l) => [l.id, l.start, l.source])).toEqual(a.result.episode.lines.map((l) => [l.id, l.start, l.source]));
     await runPipeline(input("long"), deps, { reuse: { main: kept } });
     expect(calls).toEqual([12, 16]);
+  });
+
+  it("第一次沒問成：接回來也照停頓斷，不再問，已經送出去的工作才對得上", async () => {
+    const saved: ChunkResult[] = [];
+    const bad = { ...breaker([]), run: async () => Promise.reject(new Error("對方出錯")) };
+    const a = await runPipeline(input(), { main: main(), breaker: bad }, { onCheckpoint: (c) => void (c.main && saved.push(c.main)) });
+    const kept = saved[saved.length - 1];
+    expect(kept.breaks).toEqual({ max: 12, at: [], off: true });
+    const calls: number[] = [];
+    const again = expandTranscript(JSON.parse(JSON.stringify(a.result)).settings.transcripts.main)!;
+    for (const m of [kept, again]) {
+      const b = await runPipeline(input(), { main: main(), breaker: breaker(starts(ws, [10, 18, 24]), calls) }, { reuse: { main: m } });
+      expect(b.result.episode.lines.map((l) => [l.id, l.start, l.source])).toEqual(a.result.episode.lines.map((l) => [l.id, l.start, l.source]));
+    }
+    expect(calls).toEqual([]);
+    // 和完全沒有這個服務時切得一樣
+    const plain = await runPipeline(input(), { main: main() });
+    expect(a.result.episode.lines.map((l) => l.source)).toEqual(plain.result.episode.lines.map((l) => l.source));
   });
 
   it("問不到就照停頓和字數斷句，說一聲；不是中文的影片不問", async () => {

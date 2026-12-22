@@ -1,9 +1,15 @@
 // 照使用者會走的路，整頁從頭走到下載：重放同一支影片、連做兩支、刪了再復原、切過再重寫、重寫失敗、換語言。句子都是編的。
 import { act, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
+import App from "../App";
 import { CUT_TABLE_VERSION, type CutTable, type ScanState } from "../lib/cutscan";
 import { listHistory } from "../lib/history";
-import { loadWork, workSaved } from "../lib/work";
+import { getClientOverrides, setClientOverridesForTests } from "../lib/llm";
+import { loadPendings, sameSetup, savePending } from "../lib/pending";
+import { type Preset, basePreset } from "../lib/presets";
+import { handOff } from "../lib/srt";
+import { loadWork, saveWork, workSaved } from "../lib/work";
 import { LONG, S, type Said, api, box, btn, click, install, key, lastText, names, nap, now, open, output, pickFile, player, playTo, reopen, setVal, step, text, useKeys, vid, wait, wmain } from "./helpers/journeyKit";
 
 vi.mock("../lib/audio", async (io) => ({ ...(await io<typeof import("../lib/audio")>()), decodeToMono16k: async () => new Float32Array(16000 * 20) }));
@@ -195,6 +201,30 @@ describe("短片", () => {
     expect([localStorage.getItem("atsub.wait"), localStorage.getItem("atsub.wait.short")]).toEqual(["8h", null]);
   }, 40000);
 
+  it("聲音檔選過「不是短片」，下次放真的短片還是會問", async () => {
+    begin({ preset: "long" });
+    const size = { d: 60, w: 0, h: 0 };
+    const make = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string, o?: ElementCreationOptions) => {
+      const el = make(tag, o);
+      if (tag === "audio" || tag === "video") {
+        for (const [k, v] of [["duration", "d"], ["videoWidth", "w"], ["videoHeight", "h"]] as const) Object.defineProperty(el, k, { get: () => size[v] });
+        setTimeout(() => act(() => void (el as HTMLVideoElement).onloadedmetadata?.(new Event("loadedmetadata"))), 20);
+      }
+      return el;
+    }) as typeof document.createElement);
+    await open();
+    await pickFile(".drop input[type=file]", new File(["x"], "訪問.mp3", { type: "audio/mpeg", lastModified: 5 }));
+    await wait(() => !!card("不是短片"), "聲音檔也問");
+    await act(async () => card("不是短片")!.click());
+    expect(localStorage.getItem("atsub.shortPicked")).toBeNull();
+    await reopen();
+    Object.assign(size, { w: 1080, h: 1920 });
+    await pickFile(".drop input[type=file]", vid("reel.mp4"));
+    await wait(() => !!card("創作短片"), "真的短片還是問");
+    expect(card("不是短片")).toBeUndefined();
+  }, 40000);
+
   it("第一次做短片會問是節目剪出來的還是原創的，選過就記住、不再問", async () => {
     begin({ preset: "short-show" });
     await open();
@@ -213,6 +243,148 @@ describe("短片", () => {
     await nap(100);
     expect(card("創作短片")).toBeUndefined();
     expect(S.container.querySelector(".setup-line")!.textContent).toContain("創作短片");
+  }, 40000);
+});
+
+/** 接在假服務前面：先看是不是要攔的 */
+function intercept(f: (body: string, next: () => Promise<Response>, init?: RequestInit) => Promise<Response>) {
+  const old = getClientOverrides();
+  setClientOverridesForTests({ ...old, fetch: (u, i) => f(String(i?.body ?? ""), () => old.fetch!(u, i), i) });
+}
+const isBreaks = (body: string) => body.includes("只決定在哪裡換行");
+
+describe("不會多付錢", () => {
+  it("正在寫馬來文的時候不能跑去加字卡：回來會忘記正在寫，按了會再付一次", async () => {
+    begin({ preset: "short-show" });
+    let go = () => {};
+    const gate = new Promise<void>((r) => (go = r));
+    let sent = 0;
+    intercept(async (body, next) => {
+      if (body.includes("翻譯以下字幕 (JSON)")) {
+        sent++;
+        await gate;
+      }
+      return next();
+    });
+    await open();
+    await make();
+    await act(async () => S.container.querySelector<HTMLButtonElement>(".watch-skip")!.click());
+    await wait(() => sent > 0, "開始翻");
+    expect([btn("加字卡")!.disabled, btn("回去看字幕")!.disabled]).toEqual([true, true]);
+    go();
+    await wait(() => !!btn("下載雙語 SRT") && !btn("下載雙語 SRT")!.disabled, "翻好");
+    expect(btn("加字卡")!.disabled).toBe(false);
+    expect(sent).toBe(1);
+  }, 40000);
+
+  it("AI 斷句那一步剛好壞掉、送去背景寫：關掉分頁再接回來，不會因為斷句變了又付一次", async () => {
+    const c = begin({ preset: "short-creative", said: [["就是我們會找五個同學跟五個老師一起來參加這個活動你們覺得怎麼樣", 0, 8, "speaker_0"], ["我覺得這個地方真的是非常適合帶小朋友來玩", 9, 14, "speaker_0"]] });
+    localStorage.setItem("atsub.wait.short", "2h");
+    S.ready = false;
+    let broken = true;
+    intercept(async (body, next) => (broken && isBreaks(body) ? Response.json({ error: { message: "bad", type: "invalid_request_error" } }, { status: 400 }) : next()));
+    const st = globalThis.setTimeout;
+    vi.stubGlobal("setTimeout", ((f: () => void, ms?: number) => st(f, ms && ms >= 1000 ? 10 : ms)) as typeof setTimeout);
+    await open();
+    await pickFile(".drop input[type=file]", vid());
+    await click("開始做字幕");
+    await wait(() => text().includes("已經全部送出去了"), "送出", 15000);
+    const saved = (await loadPendings())[0];
+    expect(saved.got.main!.breaks).toMatchObject({ off: true });
+    act(() => S.root.unmount());
+    await nap(200);
+    await savePending(saved);
+    [broken, S.ready] = [false, true];
+    const n = c.compose.length;
+    S.root = createRoot(S.container);
+    await open();
+    await pickFile(".drop input[type=file]", vid());
+    await click("接著做");
+    await wait(() => !!S.container.querySelector(".watch"), "接回來", 15000);
+    expect([c.compose.length - n, c.eleven, c.breaks]).toEqual([0, 1, 0]);
+  }, 60000);
+
+  it("AI 斷句時按停止：說「已停止」，不是英文；轉錄好的留著", async () => {
+    begin({ preset: "short-creative" });
+    let asking = false;
+    intercept((body, next, init) =>
+      isBreaks(body)
+        ? new Promise<Response>((_, no) => {
+            asking = true;
+            init?.signal?.addEventListener("abort", () => no(new DOMException("aborted", "AbortError")));
+          })
+        : next(),
+    );
+    await open();
+    await pickFile(".drop input[type=file]", vid());
+    await click("開始做字幕");
+    await wait(() => asking, "斷句");
+    await click("停止");
+    await nap(200);
+    expect(text()).toContain("已停止。");
+    expect(text()).not.toContain("aborted");
+    expect((await loadPendings())[0].got.main).toBeTruthy();
+  }, 40000);
+
+  it("換了風格再「只重寫字幕」：句子會切得不一樣，先說第三家可能要再聽一次、最多多少", async () => {
+    begin({ preset: "short-creative" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await open();
+    await make();
+    await step("準備");
+    await output("中文");
+    expect(S.container.querySelector(".rewrite-card")!.textContent).toContain("不再付轉錄費");
+    await act(async () => (S.container.querySelector<HTMLButtonElement>("button.setup-line") ?? btn(/改設定$/)!).click());
+    await click("節目短片");
+    expect(S.container.querySelector(".rewrite-card")!.textContent).toMatch(/第三家可能要再聽一次，最多/);
+  }, 40000);
+});
+
+describe("以前存的", () => {
+  it("昨晚送出去的：網站更新後設定裡的欄位先後變了，內容一樣就算同一份", () => {
+    const p = basePreset("ccy-long");
+    const setup = (preset: Preset) => ({ presetId: "ccy-long", preset, names: "Amira", wait: "2h", budget: 3 }) as unknown as Parameters<typeof sameSetup>[0];
+    const other = Object.fromEntries(Object.entries({ ...p, malay: Object.fromEntries(Object.entries(p.malay!).reverse()) }).reverse()) as unknown as Preset;
+    expect(JSON.stringify(other)).not.toBe(JSON.stringify(p));
+    expect(sameSetup(setup(p), setup(other))).toBe(true);
+    expect(sameSetup(setup(p), setup({ ...other, maxChars: 12 }))).toBe(false);
+    // 陣列的先後有意義，不能排
+    expect(sameSetup(setup(p), setup({ ...other, aiRules: [...p.aiRules].reverse() }))).toBe(false);
+  });
+
+  it("以前做的節目短片（那時照原話寫、存檔沒記寫法）：不會把馬來文當成寫好的中文", async () => {
+    begin({ preset: "short-show" });
+    await open();
+    await output("原文");
+    await make();
+    await nap(700);
+    const w = loadWork()!;
+    const { zhMain: _, ...episode } = w.episode!;
+    const { writing: __, ...settings } = w.runMeta!.settings;
+    saveWork({ ...w, episode, runMeta: { ...w.runMeta!, settings } });
+    localStorage.setItem("atsub.output.short-show", JSON.stringify({ kind: "zh" }));
+    await reopen();
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await click("接著上次的字幕");
+    await wait(() => !!S.container.querySelector(".watch"), "接回來");
+    await step("下載");
+    expect(btn("下載中文 SRT")).toBeUndefined();
+    expect(text()).toContain("這份還是原文，沒有寫成中文");
+  }, 40000);
+
+  it("節目短片帶到翻譯頁：字是白的，不會預設包長片那個深藍色；CCY 長片照舊", async () => {
+    for (const [preset, blue] of [["short-show", false], ["ccy-long", true]] as const) {
+      begin({ preset, keys: ["anthropic"] });
+      handOff("a.srt", "1\n00:00:01,000 --> 00:00:03,000\n今天我們去夜市\n\n2\n00:00:04,000 --> 00:00:06,000\n這個真的很好吃\n", preset);
+      window.location.hash = "#/translate";
+      act(() => S.root.unmount());
+      S.root = createRoot(S.container);
+      await act(async () => S.root.render(<App />));
+      await click(/^(開始翻譯|翻譯)/);
+      await wait(() => !!btn(/^下載/) && !btn(/^下載/)!.disabled, "翻好");
+      await click(/^下載/);
+      expect((await lastText()).includes("<font"), preset).toBe(blue);
+    }
   }, 40000);
 });
 

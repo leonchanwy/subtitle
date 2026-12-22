@@ -26,6 +26,8 @@ describe("短影片的兩個 preset", () => {
     // 節目短片是從 CCY 長片剪出來的：寫法、斷句、用字、馬來文規則都和長片同一份，只有畫面不同
     const long = basePreset("ccy-long");
     for (const k of ["writing", "maxChars", "idealChars", "minDuration", "punct", "houseBreaks", "collapseRepeats", "variants", "malay", "judgeRules"] as const) expect(s[k]).toEqual(long[k]);
+    // AI 斷句：沒有節目定稿習慣可以照的兩種才開
+    expect((["ccy-long", "long", "short-creative", "short-show"] as const).map((id) => !!basePreset(id).aiBreaks)).toEqual([false, true, true, false]);
     expect(isCcy("short-show") && isCcy("ccy-long")).toBe(true);
     expect(isCcy("short-creative") || isCcy("long") || isCcy(undefined)).toBe(false);
     // 沒帶節目名，「種族奇事」常常聽錯

@@ -63,7 +63,37 @@ export function markedText(words: TimedWord[]): string {
   return out;
 }
 
-/** 模型回的每一行對回逐字稿，回傳每一行最後一個字的下一個位置；對不到的行跳過（那裡就沒有建議） */
+/**
+ * 模型寫的字對回逐字稿：模型的第 j 個字是逐字稿的第幾個字，對不到是 -1。
+ * 整段一起比（編輯距離），模型中間漏抄、多抄一整行，後面照樣對得上。
+ */
+function matchChars(a: string[], b: string[]): Int32Array {
+  const out = new Int32Array(b.length).fill(-1);
+  const w = b.length + 1;
+  const cost = new Uint16Array((a.length + 1) * w);
+  for (let j = 1; j < w; j++) cost[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    cost[i * w] = i;
+    for (let j = 1; j < w; j++) {
+      const same = cost[(i - 1) * w + j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1);
+      cost[i * w + j] = Math.min(same, cost[(i - 1) * w + j] + 1, cost[i * w + j - 1] + 1);
+    }
+  }
+  let i = a.length;
+  let j = b.length;
+  while (i && j) {
+    const now = cost[i * w + j];
+    if (a[i - 1] === b[j - 1] && now === cost[(i - 1) * w + j - 1]) out[--j] = --i;
+    else if (now === cost[(i - 1) * w + j - 1] + 1) {
+      i--;
+      j--;
+    } else if (now === cost[(i - 1) * w + j] + 1) i--;
+    else j--;
+  }
+  return out;
+}
+
+/** 模型回的每一行對回逐字稿，回傳每一行最後一個字的下一個位置；結尾對不到的行跳過（那裡就沒有建議） */
 export function alignBreaks(words: TimedWord[], lines: string[]): number[] {
   const chars: string[] = [];
   const owner: number[] = [];
@@ -73,27 +103,21 @@ export function alignBreaks(words: TimedWord[], lines: string[]): number[] {
       owner.push(i);
     }
   });
+  const rows = lines.map(norm).filter((l) => l.length);
+  const wrote = rows.flat();
+  // 亂寫一大堆的不用比
+  if (!wrote.length || wrote.length > chars.length * 3 + 50) return [];
+  const at = matchChars(chars, wrote);
   const out: number[] = [];
-  let pos = 0;
-  for (const line of lines) {
-    const l = norm(line);
-    if (!l.length) continue;
-    const tail = l.slice(-4).join("");
-    const k = Math.min(4, l.length);
-    let hit = -1;
-    // 模型偶爾多抄或漏抄幾個字：在前後六個字裡找一樣的結尾
-    for (let d = 0; d <= 12 && hit < 0; d++) {
-      const e = pos + l.length + (d % 2 ? (d + 1) / 2 : -d / 2);
-      if (e > pos && e <= chars.length && chars.slice(e - k, e).join("") === tail) hit = e;
-    }
-    if (hit < 0) {
-      pos = Math.min(chars.length, pos + l.length);
-      continue;
-    }
-    pos = hit;
-    const at = owner[hit - 1] + 1;
+  let end = 0;
+  for (const row of rows) {
+    end += row.length;
+    const hit = at[end - 1];
+    // 最後兩個字都要連著對上，才不會剛好碰到一樣的字
+    if (hit < 0 || (row.length > 1 && at[end - 2] !== hit - 1)) continue;
+    const next = owner[hit] + 1;
     // 斷在一個字（英文單字、黏在一起的詞）中間的不算
-    if (at < words.length && owner[hit] === at) out.push(at);
+    if (next < words.length && owner[hit + 1] === next) out.push(next);
   }
   return [...new Set(out)];
 }
@@ -143,6 +167,8 @@ export async function suggestBreaks(words: TimedWord[], o: { maxChars: number; i
   let next = 0;
   const one = async (chunk: TimedWord[]): Promise<number[]> => {
     const cuts = alignBreaks(chunk, await ask(breaksPrompt(o.maxChars, o.idealChars), markedText(chunk))).filter((i) => !hangs(chunk, i));
+    // 一個都對不上（回空的、亂寫）：不能當成「都不用斷」，那樣會比沒問還差
+    if (!cuts.length && chunk.reduce((n, w) => n + displayLength(w.text), 0) > o.maxChars * 1.5) throw new Error("模型沒有回傳看得懂的斷句");
     // 還是太長的行：該切成幾行由程式算，模型只決定切在哪裡
     const bounds = [0, ...cuts, chunk.length];
     const long = bounds.slice(0, -1).flatMap((a, i) => {

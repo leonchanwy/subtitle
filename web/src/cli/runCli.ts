@@ -781,7 +781,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       say(`評分報告寫到 ${reportPath}`);
     };
 
-    /** --srt：有馬來文行就雙語（CCY 包深藍字），有寫中文行就全中文，不然就是原話 */
+    /** --srt：有馬來文行就雙語（CCY 長影片包深藍字），有寫中文行就全中文，不然就是原話 */
     const writeSrt = (r: RunResult) => {
       if (!a.srt || !r.episode.lines.length) return;
       const lines = lockNew(r.episode.lines);
@@ -789,7 +789,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       const both = a.translate === "bilingual";
       const wrote = !!(r.settings.services as { composer?: unknown } | undefined)?.composer;
       const mode = both ? "bilingual" : a.translate === "zh" || (ccy && wrote) ? "zh" : "source";
-      io.write(a.srt, linesToSrt(lines, mode, both && ccy ? { color: CCY_COLOR } : {}));
+      io.write(a.srt, linesToSrt(lines, mode, both && ccy && a.preset === "ccy-long" ? { color: CCY_COLOR } : {}));
       const missing = mode === "source" ? 0 : exportIssues(lines, mode).missing;
       say(`字幕存到 ${a.srt}（${{ bilingual: "雙語", zh: "全中文", source: "原話" }[mode]}）。${missing ? `注意：有 ${missing} 句還沒翻，檔案裡寫「${MISSING}」。` : ""}`);
     };
@@ -841,7 +841,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       const n = kept.episode.lines.filter((l) => l.source.trim()).length;
       // 舊的結果檔沒有 zhMain：有 composer 又是 CCY 寫法，中文行就是定稿
       const wrote = kept.settings.writing as string | undefined;
-      const zhMain = kept.episode.zhMain ?? (!!(kept.settings.services as { composer?: unknown } | undefined)?.composer && (wrote ? wrote !== "general" : (a.writing ?? writingOf(basePreset(a.preset))) === "ccy"));
+      const zhMain = kept.episode.zhMain ?? (!!(kept.settings.services as { composer?: unknown } | undefined)?.composer && (wrote ? wrote !== "general" : a.preset === "ccy-long"));
       const usd = keepCost(kept.episode.lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset, false, zhMain);
       say(`只翻譯 ${n} 句，預估約 ${usdText(usd)}；花費上限：${budgetText(a.budget)}`);
       if (a.dryRun) return 0;
