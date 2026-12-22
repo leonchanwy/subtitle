@@ -4,12 +4,14 @@
 import { getClientOverrides } from "../llm";
 import { composeCostFor, composeModelCost } from "../cost";
 import { finishZhMeaning, ZH_WORDS } from "../zhms";
-import { compareTokens, normalizeForCompare } from "./normalize";
-import { DEFAULT_BACKGROUND, LABEL, type Label, clock } from "./judge";
+import { cjkNumber, compareTokens, normalizeForCompare } from "./normalize";
+import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, LABEL, type Label, clock } from "./judge";
 import { cutSegment } from "../relisten";
 import { editDistance } from "../score";
 import { foreignWords } from "./translate";
 import type { CandidateSource, LineRecord } from "./types";
+import { cleanForLang } from "../lang";
+import { type PunctMode, applyVariants, cleanText } from "../presets";
 
 export type ComposeProvider = "openai" | "google";
 export type ComposeEffort = "low" | "medium" | "high";
@@ -18,7 +20,15 @@ export type ComposeContext = {
   terms: string[];
   scriptSummary?: string;
   background?: string;
+  /** 照哪一套寫法（Preset.writing）；沒給就是 CCY 定稿 */
+  writing?: Writing;
+  /** 一般寫法：標點怎麼寫、這個風格的規則 */
+  punct?: PunctMode;
+  style?: string[];
 };
+
+/** ccy：全部寫成中文，寫進 zh；general：照講的語言寫，直接寫進原文，不套任何節目的規則 */
+export type Writing = "ccy" | "general";
 
 /** 一批最多這麼多句、這麼多秒的聲音；前面帶已經寫好的、後面帶還沒寫的幾句當前後文 */
 export const COMPOSE_BATCH = 200;
@@ -28,7 +38,39 @@ const AFTER = 8;
 
 const providerOf = (model: string): ComposeProvider => (model.startsWith("gemini") ? "google" : "openai");
 
+const PUNCT_RULE: Record<PunctMode, string> = {
+  keep: "照一般寫作加標點；一行只是半句話時，行尾不要硬加句號。",
+  basic: "句中可以用逗號和問號，行尾不要加逗號和句號。",
+  ccy: "問句用問號；不要逗號和句號，停頓用一個空格。",
+  none: "不加任何標點，停頓用一個空格。",
+};
+
+/** 一般寫法的系統提示：任何語言、任何節目都能用 */
+function generalPrompt(ctx: ComposeContext): string {
+  const out = [
+    "你是字幕定稿員。每一行字幕有一到三家語音辨識聽到的內容（代號 A、B、C，都可能聽錯）。你要寫出這一行實際講的話。",
+    `影片背景：${ctx.background?.trim() || GENERAL_BACKGROUND}`,
+    "",
+    "先決定實際講了什麼：",
+    "1. 這次附上這段聲音。每一行先聽聲音，以聲音為準；各家寫的只是參考，不一樣或講不通的地方要仔細聽。每一行前面的時間是在這段聲音裡的位置。",
+    "2. A 平均最準。幾家都一樣也可能是同一個同音字，放回前後文講不通時，改成發音相近、講得通的詞。",
+    "3. 人名、店名、品牌照名詞表寫；同一個人、同一樣東西整集寫法一致。",
+    "",
+    "再寫成字幕：",
+    "4. 講什麼語言就寫什麼語言，不要翻譯；一句話裡夾雜的外語也照原文寫。中文寫繁體還是簡體，照各家給的。",
+    "5. 照講的話寫，保留口語，不要改寫成書面語、不要潤飾、不要補沒講的話、不要摘要。",
+    "6. 口吃、講到一半重講的，只寫最後完整的那一次；有語氣的語助詞保留。",
+    `7. 標點：${PUNCT_RULE[ctx.punct ?? "basic"]}`,
+    "8. 數字和金額照各家的寫法，整集一致；不要換算，也不要自己加貨幣符號。",
+    ...(ctx.style?.length ? ["", "這個風格另外的規則：", ...ctx.style.map((s) => `- ${s}`)] : []),
+    "",
+    ...LINE_RULES,
+  ];
+  return withTerms(out, ctx);
+}
+
 export function composeSystemPrompt(ctx: ComposeContext): string {
+  if (ctx.writing === "general") return generalPrompt(ctx);
   const out = [
     "你是馬來西亞華語節目的字幕定稿員。每一行字幕有一到三家語音辨識聽到的內容（代號 A、B、C，都可能聽錯）。你要寫出觀眾看到的那一行中文字幕。",
     `節目背景：${ctx.background?.trim() || DEFAULT_BACKGROUND}`,
@@ -48,14 +90,23 @@ export function composeSystemPrompt(ctx: ComposeContext): string {
     "   用詞統一：丈夫寫老公、妻子寫老婆；form 1 到 form 5 寫中一到中五（獨中生講高一、高二就照寫）；眼鏡、頭巾、帽子、手錶用「戴」，隨身拿著用「帶」。",
     "8. 不管是人、動物還是東西都寫「他」。問句用全形？；不要逗號和句號，停頓用一個空格。中文和英文、數字之間空一格。",
     "",
-    "一行對一行：",
-    "9. 每個編號寫一行，順序和編號照輸入，不能合併、不能跳過。上一行結尾或下一行開頭的字放錯行時，可以移到對的那一行。",
-    "10. 只有雜音、沒有意思的單獨語助詞（嗯、呃），那一行寫「-」。",
-    "11. 沒把握的行（幾家都講不通、人名對不上、意思是猜的），編號後面加「?」。只標真的需要人聽一次的。",
-    "",
-    "輸入格式：編號、說話者，接著是各家聽到的。幾家一樣時代號寫在一起，例如「12 S1 AB我們去買菜 ┃ C我們去賣菜」。",
-    "輸出格式：一行一句「編號|字幕」，沒把握的寫「編號?|字幕」。只輸出這些行，不要解釋。",
+    ...LINE_RULES,
   ];
+  return withTerms(out, ctx);
+}
+
+/** 兩套寫法共用：一行對一行、輸入和輸出的格式 */
+const LINE_RULES = [
+  "一行對一行：",
+  "9. 每個編號寫一行，順序和編號照輸入，不能合併、不能跳過。上一行結尾或下一行開頭的字放錯行時，可以移到對的那一行。",
+  "10. 只有雜音、沒有意思的單獨語助詞（嗯、呃），那一行寫「-」。",
+  "11. 沒把握的行（幾家都講不通、人名對不上、意思是猜的），編號後面加「?」。只標真的需要人聽一次的。",
+  "",
+  "輸入格式：編號、說話者，接著是各家聽到的。幾家一樣時代號寫在一起，例如「12 S1 AB我們去買菜 ┃ C我們去賣菜」。",
+  "輸出格式：一行一句「編號|字幕」，沒把握的寫「編號?|字幕」。只輸出這些行，不要解釋。",
+];
+
+function withTerms(out: string[], ctx: ComposeContext): string {
   if (ctx.terms.length) out.push("", `名詞表（正確寫法）：${[...new Set(ctx.terms)].join("、")}`);
   if (ctx.scriptSummary?.trim()) out.push("", "腳本摘要（拍攝前的腳本濃縮，不是實際講的話，只用來確認名詞和主題）：", ctx.scriptSummary.trim());
   return out.join("\n");
@@ -284,14 +335,23 @@ async function withRetry<T>(fn: () => Promise<T>, o: Pick<ComposeOptions, "signa
   }
 }
 
+/** 簡體的單位字換成繁體，「30萬」「3千」這種數字加單位的寫法換成整個數字 */
+function plainUnits(raw: string): string {
+  const UNIT: Record<string, number> = { 百: 100, 千: 1000, 萬: 10000, 億: 100_000_000 };
+  let t = raw.replace(/[块两万亿点]/g, (c) => ({ 块: "塊", 两: "兩", 万: "萬", 亿: "億", 点: "點" })[c]!).replace(/(\d),(?=\d{3})/g, "$1");
+  for (let i = 0; i < 3; i++) t = t.replace(/(\d+(?:\.\d+)?)\s*([百千萬億])/g, (_, n: string, u: string) => String(Math.round(Number(n) * UNIT[u] * 1000) / 1000));
+  return t;
+}
+
 /** 句子裡的數字（已經統一寫法）：「三塊半」是 3.5、「一千五」可能是 1005 也可能是 1500，兩個都算 */
 function numbersIn(raw: string): Set<number> {
-  // 轉錄常常是簡體，先換成繁體的單位字，下面的規則才對得上
-  const text = raw.replace(/[块两万]/g, (c) => ({ 块: "塊", 两: "兩", 万: "萬" })[c]!);
+  const text = plainUnits(raw);
   const plain = normalizeForCompare(text);
   const money = plain.replace(/(\d+)\s*塊\s*半/g, "$1.5").replace(/(\d+)\s*塊\s*(\d)(?!\d)/g, "$1.$2");
   const out = new Set<number>((`${plain} ${money}`.match(/\d+(?:\.\d+)?/g) ?? []).map(Number));
   // 省略單位的講法：一千五是 1500、兩百八是 280、三萬二是 32000
+  // 「六點三十」也可能是時間：6 和 30
+  for (const m of text.matchAll(/([〇零一二兩三四五六七八九十\d]+)\s*點\s*([〇零一二三四五六七八九十\d]+)/g)) for (const p of [m[1], m[2]]) out.add(Number(/^\d+$/.test(p) ? p : (cjkNumber(p.replace("兩", "二")) ?? NaN)));
   for (const m of text.matchAll(/([一二兩三四五六七八九])([百千萬])([一二三四五六七八九])(?![十百千萬])/g)) {
     const unit = { 百: 100, 千: 1000, 萬: 10000 }[m[2]]!;
     out.add(("一二三四五六七八九".indexOf(m[1].replace("兩", "二")) + 1) * unit + ("一二三四五六七八九".indexOf(m[3]) + 1) * (unit / 10));
@@ -313,12 +373,14 @@ export function unheardNumber(l: Pick<LineRecord, "candidates" | "lang">, zh: st
   const mine = [...numbersIn(zh)];
   // 「一千五」的兩種讀法只要一種對上就算
   if (!mine.length || mine.some((n) => known.has(n))) {
-    const lost = zh.replace(/(\d),(?=\d{3})/g, "$1").match(/\d+(?:\.\d+)?/g)?.map(Number).find((n) => n >= 2 && !known.has(n));
+    const lost = plainUnits(zh).match(/\d+(?:\.\d+)?/g)?.map(Number).find((n) => n >= 2 && !known.has(n));
     return lost ?? null;
   }
   return mine.find((n) => n >= 2) ?? null;
 }
 
+const UNSURE = "模型沒把握，請聽一次";
+const oddReason = (n: number) => `轉錄沒聽到「${n}」這個數字，請聽一次`;
 /** 沒寫成的句子的說明；校對頁用它找出可以補寫的句子 */
 export const NOT_WRITTEN = "模型沒有寫這句";
 /** 上次沒寫成、人也還沒處理過的句子 */
@@ -347,6 +409,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
   const missing: string[] = [];
   const live = input.filter((l) => l.source.trim() || l.candidates.some((c) => c.text.trim()));
   const system = composeSystemPrompt(o);
+  const general = o.writing === "general";
   const ask0 = o.ask ?? composeAsk(o);
   // 補寫時只送沒寫成的句子；其他句已經有的寫法當前後文
   const only = o.only ? new Set(o.only) : null;
@@ -417,7 +480,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
 
   // 還留著外文的行補問一次，不附聲音（名詞表裡的詞、全大寫的縮寫不算）
   const keep = new Set(o.terms.flatMap((t) => t.match(/[A-Za-z][A-Za-z'’-]*/g) ?? []).map((w) => w.toLowerCase()));
-  const left = live.map((_, i) => i).filter((i) => foreignWords(done.get(i + 1)?.text ?? "", keep).length);
+  const left = general ? [] : live.map((_, i) => i).filter((i) => foreignWords(done.get(i + 1)?.text ?? "", keep).length);
   if (left.length && dead === null) {
     const user = [
       `下面 ${left.length} 行的字幕還留著外文。把外文寫成中文意思，其他字不動；真的是人名、店名、品牌的照原文。「寫好的」是現在的字幕，後面是各家聽到的。`,
@@ -434,6 +497,26 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
 
   const at = new Map(live.map((l, i) => [l.id, i + 1]));
   let unsure = 0;
+  /** 一般寫法：寫好的就是原文，不寫 zh；和主稿一樣的不算改過 */
+  const finishGeneral = (l: LineRecord, r: ComposedRow): LineRecord => {
+    const zhLine = (l.lang ?? "zh") === "zh";
+    const punct = o.punct ?? "basic";
+    const text = (zhLine ? cleanText(applyVariants(conv(r.text), o.variants ?? []), punct) : cleanForLang(r.text, punct, l.lang)) || l.source;
+    const odd = r.unsure ? null : unheardNumber(l, text);
+    const check = r.unsure || odd !== null;
+    if (check) unsure++;
+    const main = l.candidates.find((c) => c.source === "main")?.text ?? "";
+    const near = closestCandidate(l, text, sources)?.source ?? null;
+    const picked = key(main) === key(text) ? ("main" as const) : near === "main" ? null : near;
+    return {
+      ...l,
+      source: text,
+      // 下載過（鎖定）才回來補寫的句子：中文行、馬來文行是照舊的字，要重新產生
+      ...(l.locked && text !== l.source ? { locked: false, zh: null, ms: null } : {}),
+      status: check ? "needs_review" : "auto",
+      decision: { by: "opus", picked, confidence: check ? "low" : "high", ...(check ? { reason: odd !== null ? oddReason(odd) : UNSURE } : {}) },
+    };
+  };
   const lines = input.map((l) => {
     const n = at.get(l.id);
     if (n === undefined || (only && !only.has(l.id)) || l.decision?.by === "human" || l.status === "reviewed") return l;
@@ -441,6 +524,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     if (!r) return { ...l, status: "needs_review" as const, decision: { by: "main" as const, picked: "main" as const, confidence: "low" as const, reason: NOT_WRITTEN } };
     // 沒有內容的行（只有嗯、呃）：原話也清空，輸出時會跳過
     if (!r.text) return { ...l, source: "", zh: null, status: "auto" as const, decision: { by: "opus" as const, picked: null, confidence: "medium" as const, reason: "只有沒有意思的語助詞，不上字幕" } };
+    if (general) return finishGeneral(l, r);
     const zh = finishZhMeaning(conv(r.text), l.source, o.variants);
     const odd = r.unsure ? null : unheardNumber(l, zh);
     const check = r.unsure || odd !== null;
@@ -455,7 +539,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       locked: true,
       zh: { text: zh, model: o.model },
       status: check ? ("needs_review" as const) : ("auto" as const),
-      decision: { by: "opus" as const, picked: near?.source ?? null, confidence: check ? ("low" as const) : ("high" as const), ...(check ? { reason: odd !== null ? `轉錄沒聽到「${odd}」這個數字，請聽一次` : "模型沒把握，請聽一次" } : {}) },
+      decision: { by: "opus" as const, picked: near?.source ?? null, confidence: check ? ("low" as const) : ("high" as const), ...(check ? { reason: odd !== null ? oddReason(odd) : UNSURE } : {}) },
     };
   });
   return { lines, asked: todo.length, missing, unsure, failures, usage };

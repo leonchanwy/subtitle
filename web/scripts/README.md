@@ -211,6 +211,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `--budget` | 花費上限（美元），預設 3。預估就超過時不跑（結束碼 2）。跑的時候每一步花錢的步驟之前，再用「已經花的＋這一步的估計」檢查一次，會超過就停在那一步之前，後面花錢的步驟都不跑，輸出已完成的部分（結束碼 2），結果檔的 `settings.stopped` 寫停在哪一步、為什麼。對照會超過時只用主稿繼續，寫成一行警告 |
 | `--dry-run` | 只算預估費用 |
 | `--out` | 結果檔放哪裡，預設是「影片檔名.run.json」放在目前資料夾 |
+| `--srt` | 另外存一份 SRT：`ccy-long` 是全中文，加 `--translate bilingual` 是雙語深藍字；其他風格是原話。給 Premiere 面板或其他程式直接接 |
 | `--score` | 跑完和定稿比，報告寫在「結果檔名.report.md」 |
 | `--preset` | 斷句風格，預設 `ccy-long` |
 | `--language` | `zh+ms`（華馬混講，預設）、`zh`、`ms`、`en` |
@@ -218,7 +219,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `--no-second`、`--no-third`、`--no-listen`、`--no-judge` | 關掉對照、第三家、重聽、Opus 判斷 |
 | `--third-diverge` | （分步）第三家只聽有分歧的片段（舊的做法，便宜一點、比較不準） |
 | `--listener` | （分步）重聽用 `openai`（GPT-6.3 Astra，預設）或 `gemini`（Gemini 3.8 Flash） |
-| `--translate` | 判斷完接著做全中文版（`zh`）或雙語（`bilingual`），一起評分。最準確、平衡本來就寫全中文版，只有要馬來文時才需要 `bilingual`。規則和網站翻譯頁同一份（`pipeline/translateSetup.ts`） |
+| `--translate` | 判斷完接著做全中文版（`zh`）或雙語（`bilingual`），一起評分。`ccy-long` 的最準確、平衡本來就寫全中文版，只有要馬來文時才需要 `bilingual`。規則和網站翻譯頁同一份（`pipeline/translateSetup.ts`） |
 | `--reuse` | 用之前結果檔裡存的主稿和對照，不再付這兩家的轉錄費；第三家、重聽、判斷會重跑 |
 | `--rejudge` | 和 `--reuse` 一起用：第三家和重聽的結果也沿用，只重新判斷。最準確、平衡是只重寫字幕，不再付轉錄費（補人名後重寫時用） |
 | `--keep` | 和 `--reuse`、`--translate` 一起用：句子照結果檔，只翻譯和評分 |
@@ -233,7 +234,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `saver` 平衡 | 只用主稿，Gemini Helium 聽著聲音直接寫出全中文版 | ElevenLabs、Gemini | US$0.4 |
 | `steps` 分步 | 重聽、Claude 判斷、整集通讀，先出原話版；全中文版另外用 `--translate` 翻 | 四把都要 | US$3.8，加全中文版 US$0.5 |
 
-`best` 和 `saver` 只有 `--preset ccy-long` 能用（寫法照 CCY 的定稿），其他風格一律分步。缺 key 時自動換有 key 的方案，畫面說明一行。
+`best` 和 `saver` 每個風格都能用：`ccy-long` 照 CCY 的定稿寫成全中文，其他風格照講的語言寫（不翻譯），要全中文版另外加 `--translate zh`。缺 key 時自動換有 key 的方案，畫面說明一行。
 `--no-judge`、`--no-listen`、`--listener`、`--judge-effort`、`--third-diverge` 只有分步有，給了其中一個就會用分步。
 
 一次寫定稿的程式在 `web/src/lib/pipeline/compose.ts`。結果檔裡每句的 `zh` 是寫好的字幕，`source` 是原話（華語句和 `zh` 一樣，外語句是最接近的那家聽到的）；

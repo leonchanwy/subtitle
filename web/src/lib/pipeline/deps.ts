@@ -28,12 +28,11 @@ export type FlowPlan = ComposePlan | "steps";
 const PLAN_KEY: Record<ComposePlan, "openai" | "google"> = { best: "openai", saver: "google" };
 
 /**
- * 這次用哪個方案。一次寫定稿的規則是照 CCY 長影片的定稿寫的，其他斷句風格維持分步的流程。
+ * 這次用哪個方案。每個風格都能用；怎麼寫照風格的 writing（見 compose.ts）。
  * want 沒有對應的 key 時換有 key 的那個方案，兩把都沒有就退回分步；note 是換掉時的說明。
  */
-export function pickPlan(keys: { openai?: string; google?: string }, o: { ccyLong: boolean; want?: FlowPlan | null }): { plan: FlowPlan; note?: string } {
+export function pickPlan(keys: { openai?: string; google?: string }, o: { want?: FlowPlan | null } = {}): { plan: FlowPlan; note?: string } {
   if (o.want === "steps") return { plan: "steps" };
-  if (!o.ccyLong) return { plan: "steps", ...(o.want ? { note: "一次寫定稿只有 CCY 長影片可以用，這次用分步的流程。" } : {}) };
   const want = o.want ?? "best";
   if (keys[PLAN_KEY[want]]) return { plan: want };
   const other: ComposePlan = want === "best" ? "saver" : "best";

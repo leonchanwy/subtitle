@@ -276,7 +276,9 @@ export function mergeEntries(g: Glossary, incomingRaw: GlossaryEntry[], mode: Im
     const k = entryKey(inc.zh);
     const hit = where.get(k);
     if (hit) {
-      const merged: GlossaryEntry = { ...hit.entry, ms: inc.ms || hit.entry.ms, misheard: [...new Set([...hit.entry.misheard, ...inc.misheard])] };
+      // 只差大小寫、名單又說舊的寫法是錯的（Youtube=YouTube）：改成名單的寫法
+      const zh = inc.zh !== hit.entry.zh && inc.misheard.includes(hit.entry.zh) ? inc.zh : hit.entry.zh;
+      const merged: GlossaryEntry = { ...hit.entry, zh, ms: inc.ms || hit.entry.ms, misheard: [...new Set([...hit.entry.misheard, ...inc.misheard])] };
       if (!sameEntry(merged, hit.entry)) {
         lines[hit.group][hit.i] = formatEntryLine(merged);
         hit.entry = merged;

@@ -78,6 +78,12 @@ export type HistoryEntry = {
   updatedAt: number;
   /** 直接下載的檔案；翻譯的各種格式從 data 產生 */
   files: HistoryFile[];
+  /** AI 原本寫的（人還沒改過），從定稿學的時候拿來比；舊紀錄沒有 */
+  aiSrt?: string;
+  /** 在網站上校對過的（和 aiSrt 同一行）；沒改過就沒有 */
+  editedSrt?: string;
+  /** 在 Premiere 剪完的定稿，使用者放進來的 */
+  finalSrt?: string;
   /** 打開繼續改要用的資料 */
   data?: HistoryData;
 };
@@ -120,11 +126,17 @@ export const stripExt = (name: string) => name.replace(/\.[^./]+$/, "") || name;
 
 // ---------- 新增、更新 ----------
 
+/** 換成新的一份時要留著的：AI 原稿、校對過的、使用者放的定稿 */
+const keptTexts = (old?: HistoryEntry): Partial<HistoryEntry> =>
+  old ? { ...(old.aiSrt ? { aiSrt: old.aiSrt } : {}), ...(old.editedSrt ? { editedSrt: old.editedSrt } : {}), ...(old.finalSrt ? { finalSrt: old.finalSrt } : {}) } : {};
+
 /** 存進紀錄：同一個編號已經有了就更新那一筆（保留使用者改過的名稱和建立時間） */
 export async function recordHistory(entry: NewEntry): Promise<HistoryEntry> {
   const now = Date.now();
   const old = await get<HistoryEntry>("history", entry.id).catch(() => undefined);
   const full: HistoryEntry = {
+    // 重新下載會更新同一筆：放過的定稿、AI 原稿要留著
+    ...keptTexts(old),
     ...entry,
     title: old?.title ?? entry.title ?? stripExt(entry.sourceName),
     createdAt: old?.createdAt ?? now,
@@ -133,6 +145,28 @@ export async function recordHistory(entry: NewEntry): Promise<HistoryEntry> {
   await put("history", full.id, full);
   changed();
   return full;
+}
+
+/**
+ * 從定稿學要比的兩份：AI 原本寫的（人改過的句子用改之前的字）和在網站上校對過的。
+ * 兩份一定拿同一行（有中文行就用中文行）來比；不能拿實際下載的檔案，下載原話版時會學成相反的方向。
+ * 沒有改過字就沒有 editedSrt。
+ */
+export function learnTexts(ep: Episode): { aiSrt: string; editedSrt?: string } {
+  const of = (text: (l: Episode["lines"][number]) => string) => cuesToSrt(ep.lines.map((l) => ({ start: l.start, end: l.end, text: text(l).trim() })).filter((c) => c.text));
+  const now = (l: Episode["lines"][number]) => l.zh?.text || l.source;
+  const aiSrt = of((l) => (l.decision?.by === "human" ? (l.before ?? "") : now(l)));
+  const editedSrt = of(now);
+  return { aiSrt, ...(editedSrt !== aiSrt ? { editedSrt } : {}) };
+}
+
+/** 放進（或拿掉）這一集剪完的定稿 */
+export async function setFinalSrt(id: string, srt: string | null): Promise<void> {
+  const e = await get<HistoryEntry>("history", id);
+  if (!e) return;
+  const { finalSrt: _, ...rest } = e;
+  await put("history", id, srt ? { ...rest, finalSrt: srt, updatedAt: Date.now() } : { ...rest, updatedAt: Date.now() });
+  changed();
 }
 
 /** 影音轉字幕下載時（work.ts 的 markDownloaded 會呼叫） */
@@ -145,6 +179,7 @@ export function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: 
     preset: w.presetId,
     service: info?.service,
     lines: w.cues.length,
+    ...(w.episode ? learnTexts(w.episode) : {}),
     files: [{ label: "SRT 字幕", name: `${stripExt(w.fileName)}.srt`, content: srt }],
     data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.script ? { script: w.script } : {}) },
   });
@@ -370,7 +405,7 @@ export async function importAll(json: string): Promise<ImportResult> {
       await put("history", e.id, e);
       r.added++;
     } else if (e.updatedAt > old.updatedAt) {
-      await put("history", e.id, e);
+      await put("history", e.id, { ...keptTexts(old), ...e });
       r.updated++;
     } else r.skipped++;
   }

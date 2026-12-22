@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import * as presetsModule from "../lib/presets";
+import { afterEach, describe, expect, it } from "vitest";
 import { cleanText, displayLength, finishTimes, getPreset, mergeCues, optionsFromPreset, presetAiPrompt, segmentWords, splitCue, wordsFromSegments } from "../lib/presets";
 import { formatSrt, handOff, takeHandoff } from "../lib/srt";
 import { downloadFormats } from "../lib/translator";
@@ -198,5 +199,73 @@ describe("CCY 長影片的馬來文規則、用字表、語助詞", () => {
   it("CCY 標點：RM 和數字之間不空格，中文和數字之間空一格", () => {
     expect(cleanText("一杯RM 5而已", "ccy")).toBe("一杯 RM5 而已");
     expect(cleanText("RM5到RM8", "ccy")).toBe("RM5 到 RM8");
+  });
+});
+
+describe("第一次打開和以前用過的人", () => {
+  const { settlePreset } = presetsModule;
+  afterEach(() => localStorage.clear());
+  it("第一次用：一般長影片", () => {
+    localStorage.clear();
+    settlePreset();
+    expect(localStorage.getItem("atsub.preset")).toBe("long");
+    // 第二次打開不會變成 CCY
+    settlePreset();
+    expect(localStorage.getItem("atsub.preset")).toBe("long");
+    expect(localStorage.getItem("atsub.preset.long")).toBe("long");
+  });
+  it("localStorage 是空的，但有存檔或紀錄：以前用過，維持 CCY；讀不到就先不決定", () => {
+    localStorage.clear();
+    settlePreset(null);
+    expect(localStorage.length).toBe(0);
+    settlePreset(true);
+    expect(localStorage.getItem("atsub.preset")).toBe("ccy-long");
+  });
+  it("錯字修正的詞彙表：長片用 CCY 才帶 CCY 名單，最近做短片也一樣", async () => {
+    const { loadTerms } = await import("../lib/corrector");
+    localStorage.clear();
+    expect(loadTerms()).toEqual([]);
+    localStorage.setItem("atsub.preset", "short-show");
+    localStorage.setItem("atsub.preset.long", "ccy-long");
+    expect(loadTerms()).toContain("CCY");
+  });
+  it("資料庫太慢、後來才讀到：用打開當下的狀況判斷，新用戶存了 key 也不會變成 CCY", () => {
+    localStorage.clear();
+    const before = presetsModule.hasSettings();
+    settlePreset(null, before);
+    localStorage.setItem("atsub.rememberKeys", "1");
+    settlePreset(false, before);
+    expect(localStorage.getItem("atsub.preset")).toBe("long");
+  });
+  it("風格說明：內建的斷句規則不送給 AI，使用者自己加的一律送", () => {
+    const { getPreset, savePresetEdits, wordingRules, basePreset } = presetsModule;
+    localStorage.clear();
+    expect(wordingRules(basePreset("long"))).toEqual([]);
+    savePresetEdits("long", { aiRules: [...basePreset("long").aiRules, "每句都要保留語氣詞"] });
+    expect(wordingRules(getPreset("long"))).toEqual(["每句都要保留語氣詞"]);
+    savePresetEdits("ccy-long", { aiRules: [...basePreset("ccy-long").aiRules, "店名不要翻"] });
+    expect(wordingRules(getPreset("ccy-long"))).toEqual([...basePreset("ccy-long").judgeRules!, "店名不要翻"]);
+  });
+  it("數字裡的逗號和冒號不是標點", () => {
+    expect(presetsModule.cleanText("總共 12,000 元，2:30 開始。", "ccy")).toBe("總共 12,000 元 2:30 開始");
+    expect(presetsModule.cleanText("總共12,000元，2:30開始。", "none")).toBe("總共12,000元 2:30開始");
+  });
+  it("日文不當中文轉繁體", async () => {
+    const { isMostlyChinese } = await import("../lib/transcribe");
+    expect(isMostlyChinese("中国の学校に行きました")).toBe(false);
+    expect(isMostlyChinese("我们今天来到首尔这个地方老板叫사장님然后一起吃饭")).toBe(true);
+    expect(isMostlyChinese("안녕하세요 오늘은 學校에 갑니다")).toBe(false);
+    expect(isMostlyChinese("今天去の店買東西，大家一起走路過去看看")).toBe(true);
+  });
+  it("以前用過、沒選過風格的：維持 CCY；選過的不動", () => {
+    localStorage.clear();
+    localStorage.setItem("atsub.rememberKeys", "1");
+    settlePreset();
+    expect(localStorage.getItem("atsub.preset")).toBe("ccy-long");
+    localStorage.clear();
+    localStorage.setItem("atsub.preset", "short-show");
+    settlePreset();
+    expect(localStorage.getItem("atsub.preset")).toBe("short-show");
+    expect(localStorage.getItem("atsub.preset.long")).toBe("ccy-long");
   });
 });

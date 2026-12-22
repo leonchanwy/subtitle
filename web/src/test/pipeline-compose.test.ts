@@ -234,6 +234,10 @@ describe("沒有一家聽到的數字要請人聽", () => {
     expect(odd(["一千五一個月"], "RM1,500 一個月")).toBeNull();
     expect(odd(["早上六點半"], "早上 6 點半")).toBeNull();
     expect(odd(["百分之十五"], "15%")).toBeNull();
+    for (const t of ["一共30萬人", "一共30万人", "3.5億", "5萬塊", "3千人", "200萬訂閱", "12,000元", "3万円です", "三点五"]) expect(odd([t], t)).toBeNull();
+    expect(odd(["兩百萬訂閱"], "200萬訂閱")).toBeNull();
+    expect(odd(["六点三十"], "6:30")).toBeNull();
+    expect(odd(["三點二十分"], "3點20分")).toBeNull();
     expect(odd(["四百", "十百"], "RM400")).toBeNull();
     expect(odd(["我們去夜市"], "我們一起去夜市")).toBeNull();
   });
@@ -260,18 +264,43 @@ describe("費用", () => {
   });
 });
 
+describe("一般寫法（不是 CCY 的風格）", () => {
+  const g = { ...opts, writing: "general" as const, punct: "keep" as const };
+  it("提示裡沒有任何節目的規則：不翻譯、不寫 RM、不提馬來西亞節目", () => {
+    const p = composeSystemPrompt({ terms: [], writing: "general", punct: "keep" });
+    expect(p).toContain("講什麼語言就寫什麼語言");
+    expect(p).toContain("編號|字幕");
+    expect(p).not.toMatch(/RM|馬來西亞|巴剎|老公|全部寫成中文/);
+    expect(composeSystemPrompt({ terms: [] })).toContain("全部寫成中文");
+  });
+  it("寫好的就是原文，不寫 zh；標點照風格；外文不補翻；和主稿一樣的不算改過", async () => {
+    const { ask, sent } = scripted(["1|今天去 weekend market，好嗎？\n2|第二句\n3?|第三句"]);
+    const r = await composeLines([line(1, ["今天去weekend market好嗎"]), line(2, ["第三句", "第二句"]), line(3, ["第三句"])], { ...g, ask });
+    expect(sent).toHaveLength(1);
+    expect(r.lines.map((l) => l.source)).toEqual(["今天去 weekend market，好嗎？", "第二句", "第三句"]);
+    expect(r.lines.every((l) => !l.zh)).toBe(true);
+    expect(r.lines.map((l) => l.decision?.picked)).toEqual(["main", "second", "main"]);
+    expect(r.lines.map((l) => l.status)).toEqual(["auto", "auto", "needs_review"]);
+    // 下載過才補寫：舊的中文行、馬來文行不能留著
+    const locked = { ...line(1, ["舊的"]), locked: true, zh: { text: "舊的" }, ms: { text: "lama" } };
+    const again = await composeLines([locked], { ...g, ask: scripted(["1|新的"]).ask });
+    expect(again.lines[0]).toMatchObject({ source: "新的", locked: false, zh: null, ms: null });
+    const none = await composeLines([line(1, ["好嗎"])], { ...g, punct: "none", ask: scripted(["1|好嗎？"]).ask });
+    expect(none.lines[0].source).toBe("好嗎");
+  });
+});
+
 describe("選方案", () => {
   const both = { openai: "o", google: "g" };
-  it("CCY 長影片預設最準確；缺 key 換另一個並說明；都沒有就分步", () => {
-    expect(pickPlan(both, { ccyLong: true })).toEqual({ plan: "best" });
-    expect(pickPlan(both, { ccyLong: true, want: "saver" })).toEqual({ plan: "saver" });
-    expect(pickPlan({ google: "g" }, { ccyLong: true })).toMatchObject({ plan: "saver", note: expect.stringContaining("沒有 OpenAI 的 key") });
-    expect(pickPlan({ openai: "o" }, { ccyLong: true, want: "saver" }).plan).toBe("best");
-    expect(pickPlan({}, { ccyLong: true })).toMatchObject({ plan: "steps", note: expect.stringContaining("分步") });
+  it("預設最準確；缺 key 換另一個並說明；都沒有就分步", () => {
+    expect(pickPlan(both)).toEqual({ plan: "best" });
+    expect(pickPlan(both, { want: "saver" })).toEqual({ plan: "saver" });
+    expect(pickPlan({ google: "g" })).toMatchObject({ plan: "saver", note: expect.stringContaining("沒有 OpenAI 的 key") });
+    expect(pickPlan({ openai: "o" }, { want: "saver" }).plan).toBe("best");
+    expect(pickPlan({})).toMatchObject({ plan: "steps", note: expect.stringContaining("分步") });
   });
-  it("其他斷句風格維持分步；指定分步就分步", () => {
-    expect(pickPlan(both, { ccyLong: false })).toEqual({ plan: "steps" });
-    expect(pickPlan(both, { ccyLong: true, want: "steps" })).toEqual({ plan: "steps" });
+  it("指定分步就分步", () => {
+    expect(pickPlan(both, { want: "steps" })).toEqual({ plan: "steps" });
   });
 });
 

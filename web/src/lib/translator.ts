@@ -547,7 +547,7 @@ export function downloadFormats(lang1: string, lang2: string, mixed = false, zhM
 export function defaultRows(lang1: string, lang2: string, mixed = false, zhMs = false): { rows: string[]; ccy: boolean } {
   const both = [lang1, lang2];
   if ((mixed || zhMs) && both.includes("馬來語") && both.includes("繁體中文")) return { rows: ["繁體中文", "馬來語"], ccy: true };
-  if (both.includes("馬來語")) return { rows: [ORIGINAL_ROW, "馬來語"], ccy: true };
+  if (both.includes("馬來語")) return { rows: [ORIGINAL_ROW, "馬來語"], ccy: false };
   return { rows: [ORIGINAL_ROW, lang1], ccy: false };
 }
 

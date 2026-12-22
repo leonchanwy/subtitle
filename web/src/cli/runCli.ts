@@ -12,12 +12,13 @@ import { readThrough } from "../lib/pipeline/readthrough";
 import { judgeUsageRow } from "../lib/pipeline/judge";
 import type { ChunkResult } from "../lib/transcribe";
 import { loadTranscriptTraditional } from "../lib/zhConvert";
-import { lockNew } from "../lib/pipeline/lock";
+import { CCY_COLOR } from "../lib/translator";
+import { MISSING, exportIssues, linesToSrt, lockNew } from "../lib/pipeline/lock";
 import { type TranslateTarget, keepWords, planTranslation, translateLines } from "../lib/pipeline/translate";
 import { translationSetup } from "../lib/pipeline/translateSetup";
 import { malayBudget } from "../lib/checks";
 import { lockedSystemPrompt } from "../lib/zhms";
-import { type PresetId, PRESET_IDS, basePreset, getPreset, optionsFromPreset, variantPairs, applyVariants } from "../lib/presets";
+import { type PresetId, PRESET_IDS, basePreset, writingOf, wordingRules, getPreset, optionsFromPreset, variantPairs, applyVariants } from "../lib/presets";
 import { type TimeRange, formatClock, parseRanges } from "../lib/ranges";
 import { runSummary } from "../lib/pipeline/runResult";
 import { runReportMarkdown } from "../lib/runScore";
@@ -58,6 +59,7 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
   --budget 3                            花費上限（美元，預設 3）。預估就超過不跑，執行中超過就停
   --dry-run                             只算預估費用，不呼叫任何服務
   --out 結果檔.json                     結果檔放哪裡（預設：影片檔名.run.json，放在目前資料夾）
+  --srt 字幕.srt                        另外存一份 SRT（給 Premiere 面板或其他程式接）
   --score 定稿.srt                      跑完直接和定稿比，寫出報告（結果檔名.report.md）
   --preset ccy-long                     斷句風格：${PRESET_IDS.join("、")}
   --language zh+ms                      語言：zh+ms 華馬混講（預設）、zh、ms、en
@@ -69,7 +71,7 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
                                         關掉對照、第三家、重聽、Opus 判斷（後兩個只有 steps 有）
   --listener openai                     （steps）重聽用哪一家：openai（GPT-6.3 Astra，預設）或 gemini（Gemini 3.8 Flash）
   --translate zh                        判斷完接著做全中文版（zh）或雙語（bilingual，中文加馬來文），再一起評分
-                                        （best、saver 本來就寫全中文版，只有要馬來文時才需要 bilingual）
+                                        （ccy-long 的 best、saver 本來就寫全中文版，只有要馬來文時才需要 bilingual）
   --keep                                和 --reuse、--translate 一起用：句子照結果檔，不重跑，只翻譯
   --reread                              和 --reuse 一起用：不重新轉錄、不重新判斷，只把整集通讀一遍改同音字和名詞
                                         （跑完才補人名時用，很便宜；加 --translate 只重翻改過的句子）
@@ -89,6 +91,8 @@ export type CliArgs = {
   dryRun: boolean;
   out: string | null;
   score: string | null;
+  /** 另外輸出 SRT（給 Premiere 面板、其他程式接） */
+  srt: string | null;
   preset: PresetId;
   language: string;
   main: "elevenlabs" | "gemini";
@@ -119,7 +123,7 @@ export const DEFAULT_BUDGET = 3;
 const LANGS = ["zh+ms", "zh", "ms", "en", ""];
 
 export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: false; error: string; help?: boolean } {
-  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
+  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
   const files: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
@@ -161,6 +165,9 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
           break;
         case "--out":
           a.out = val("結果檔名");
+          break;
+        case "--srt":
+          a.srt = val("SRT 要存的檔名");
           break;
         case "--score":
           a.score = val("定稿 SRT");
@@ -711,9 +718,10 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     for (const n of scriptNotes) say(n);
 
     // 各家服務（缺 key 照網站退回）
-    const picked = pickPlan(keys, { ccyLong: basePreset(a.preset).id === "ccy-long", want: a.plan });
+    const picked = pickPlan(keys, { want: a.plan });
     if (picked.note) say(picked.note);
-    const composing = picked.plan !== "steps";
+    // CCY 的寫法寫好就是全中文版；一般寫法寫的是原文，要全中文版還是得翻
+    const composing = picked.plan !== "steps" && writingOf(basePreset(a.preset)) === "ccy";
     const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.flex ? { flex: true } : {}), ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
     let deps: RunDeps;
     try {
@@ -759,11 +767,24 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       say(`評分報告寫到 ${reportPath}`);
     };
 
+    /** --srt：有馬來文行就雙語（CCY 包深藍字），有寫中文行就全中文，不然就是原話 */
+    const writeSrt = (r: RunResult) => {
+      if (!a.srt || !r.episode.lines.length) return;
+      const lines = lockNew(r.episode.lines);
+      const ccy = writingOf(basePreset(a.preset)) === "ccy";
+      const both = a.translate === "bilingual";
+      const wrote = !!(r.settings.services as { composer?: unknown } | undefined)?.composer;
+      const mode = both ? "bilingual" : a.translate === "zh" || (ccy && wrote) ? "zh" : "source";
+      io.write(a.srt, linesToSrt(lines, mode, both && ccy ? { color: CCY_COLOR } : {}));
+      const missing = mode === "source" ? 0 : exportIssues(lines, mode).missing;
+      say(`字幕存到 ${a.srt}（${{ bilingual: "雙語", zh: "全中文", source: "原話" }[mode]}）。${missing ? `注意：有 ${missing} 句還沒翻，檔案裡寫「${MISSING}」。` : ""}`);
+    };
+
     // --reread：句子照結果檔，整集通讀一遍；沒改到的句子留著原本的翻譯
     if (a.reread) {
       if (!keys.anthropic) throw new Error("--reread 要有 Claude 的 key。");
       const kept = JSON.parse(decodeText(io.readBytes(a.reuse!))) as RunResult;
-      if ((kept.settings.services as { composer?: unknown } | undefined)?.composer) throw new Error("這個結果檔的全中文版是一次寫好的，--reread 只通讀分步流程的原話版。要補人名的話，改用 --reuse 加 --rejudge 重寫一次（不用再付轉錄費）。");
+      if ((kept.settings.services as { composer?: unknown } | undefined)?.composer) throw new Error("這個結果檔的字幕是一次寫好的，--reread 只通讀分步流程的原話版。要補人名的話，改用 --reuse 加 --rejudge 重寫一次（不用再付轉錄費）。");
       const pairs = variantPairs(basePreset(a.preset).variants);
       const est = readCostFor(kept.episode.lines.length);
       say(`通讀 ${kept.episode.lines.length} 句，預估約 ${usdText(est)}${a.translate ? "，加上改過的句子重新翻譯" : ""}；花費上限：${budgetText(a.budget)}`);
@@ -793,6 +814,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       }
       const out = a.out ?? `${basename(a.reuse!).replace(/(\.run)?\.json$/, "")}-reread.run.json`;
       io.write(out, clean(JSON.stringify(next, null, 2)) + "\n");
+      writeSrt(next);
       say(`結果檔寫到 ${out}`);
       await score(out);
       io.out(out);
@@ -814,6 +836,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       const fresh: RunResult = { ...kept, episode: { ...kept.episode, lines: kept.episode.lines.map((l) => ({ ...l, zh: undefined, ms: undefined, locked: false })) }, usage: [] };
       const done = await translateRun(fresh, translateOpts(0));
       io.write(out, clean(JSON.stringify(done, null, 2)) + "\n");
+      writeSrt(done);
       say(`結果檔寫到 ${out}`);
       await score(out);
       io.out(out);
@@ -886,7 +909,8 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       brands: ctx.brands,
       replacements: ctx.replacements,
       variants: variantPairs(preset.variants),
-      ...(preset.judgeRules ? { style: preset.judgeRules } : {}),
+      style: wordingRules(preset),
+      writing: writingOf(preset),
       collapseRepeats: !!preset.collapseRepeats,
       ...(ctx.scriptSummary ? { scriptSummary: ctx.scriptSummary } : {}),
       limits: { msMaxChars: preset.malay?.maxChars },
@@ -933,6 +957,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     const out = a.out ?? `${basename(a.input).replace(/\.[^.]+$/, "")}.run.json`;
     const json = clean(JSON.stringify(result, null, 2));
     io.write(out, json + "\n");
+    writeSrt(result);
     reportRun(run, out, say);
     if (!run.main) {
       // 預算連主稿都不夠：結果檔只有設定，沒有句子

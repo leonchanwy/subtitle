@@ -11,7 +11,7 @@ import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalCon
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
 import { COMPOSE_PLANS, createComposer, unwrittenLines } from "../lib/pipeline/compose";
 import { type FlowPlan, PLAN_LABEL, pickPlan } from "../lib/pipeline/deps";
-import { type PipelineCheckpoint, type PipelineDeps, claudeJudge, gptThird, judgeBackground, providerTranscriber, runPipeline } from "../lib/pipeline/run";
+import { type PipelineCheckpoint, type PipelineDeps, claudeJudge, finishLines, fixTerms, gptThird, judgeBackground, providerTranscriber, runPipeline } from "../lib/pipeline/run";
 import { loadTranscriptTraditional } from "../lib/zhConvert";
 import { buildRunResult } from "../lib/pipeline/runResult";
 import { MISSING, exportIssues, lineText, linesToSrt, lockNew } from "../lib/pipeline/lock";
@@ -28,6 +28,11 @@ import { useCutScan } from "../lib/useCutScan";
 import { friendlyError } from "../lib/llm";
 import {
   type PresetId,
+  DEFAULT_PRESET,
+  PRESET_KEY,
+  kindKey,
+  writingOf,
+  wordingRules,
   type SegmentOptions,
   type VideoKind,
   type PresetEdits,
@@ -66,7 +71,8 @@ import {
   TranscribeError,
   chunksFor,
   getProvider,
-  isMostlyCjk,
+  isJapanese,
+  isMostlyChinese,
   promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
@@ -82,11 +88,8 @@ const LISTEN_KEY = "atsub.audioListen";
 const PLAN_KEY = "atsub.plan";
 /** 平衡：不趕時間就讓 Gemini 走半價慢速通道 */
 const FLEX_KEY = "atsub.flex";
-const PRESET_KEY = "atsub.preset";
-/** 長影片、短影片各記上次用的片種，選了直式影片就換回上次用的短影片片種 */
-const kindKey = (k: VideoKind) => `atsub.preset.${k}`;
 const lastPresetOf = (k: VideoKind): PresetId => {
-  const fallback = k === "short" ? "short-show" : "ccy-long";
+  const fallback = k === "short" ? "short-show" : DEFAULT_PRESET;
   const id = normalizePresetId(stored<string>(kindKey(k), (v) => normalizePresetId(v) !== null, fallback)) ?? fallback;
   return getPreset(id).kind === k ? id : fallback;
 };
@@ -125,8 +128,13 @@ function stepsFor(kind: VideoKind): StepDef[] {
 const MAX_STEP = 4;
 /** 校對是第 2 步 */
 const PROOF = 2;
-/** 片種的排法：CCY 長影片最常用，排第一 */
-const PICK_ORDER: PresetId[] = ["ccy-long", "short-show", "short-creative", "long"];
+/** 片種只分長片、短片；各節目的規則（例如 CCY）是片種底下的風格 */
+const KINDS: { value: VideoKind; label: string }[] = [
+  { value: "long", label: "長片" },
+  { value: "short", label: "短片" },
+];
+/** 風格的排法：一般的排前面 */
+const PICK_ORDER: PresetId[] = ["long", "ccy-long", "short-show", "short-creative"];
 const FPS_KEY = "atsub.premiereFps";
 
 function Stepper({ steps, step, reachable, doneUpTo, onGo }: { steps: StepDef[]; step: number; reachable: number; doneUpTo: number; onGo: (n: number) => void }) {
@@ -236,7 +244,7 @@ export default function Transcribe() {
   const [downloaded, setDownloaded] = useState(false);
   const reachableRef = useRef(1);
   // 舊版存的「short」會換成節目短片（見 presets.ts 的 LEGACY_PRESET_IDS）
-  const initialPreset = normalizePresetId(stored<string>(PRESET_KEY, (v) => normalizePresetId(v) !== null, "ccy-long")) ?? "ccy-long";
+  const initialPreset = normalizePresetId(stored<string>(PRESET_KEY, (v) => normalizePresetId(v) !== null, DEFAULT_PRESET)) ?? DEFAULT_PRESET;
   const [presetId, setPresetId] = useState<PresetId>(initialPreset);
   const [presetVersion, setPresetVersion] = useState(0);
   const preset = useMemo(() => getPreset(presetId), [presetId, presetVersion]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -263,12 +271,12 @@ export default function Transcribe() {
   const [toTraditional, setToTraditional] = useState(true);
   // 預設交給 Claude Opus 斷句校對，並請第二家轉錄給 Claude 比對；沒有 key 時會自動退回（見下面的 effectiveMode）
   const [mode, setMode] = useState<SegMode>("opus");
-  // 交給 AI 時用哪個方案：最準確、平衡（一次寫定稿）或分步；只有 CCY 長影片可以選前兩個
+  // 交給 AI 時用哪個方案：最準確、平衡（一次寫定稿）或分步；每個風格都能選
   const [wantPlan, setWantPlanState] = useState<FlowPlan>(() => stored<FlowPlan>(PLAN_KEY, (v) => v in PLAN_LABEL, "best"));
   const [flex, setFlexState] = useState<boolean>(() => stored<string>(FLEX_KEY, (v) => v === "on" || v === "off", "off") === "on");
   const [extraPrompt, setExtraPrompt] = useState("");
   const [showMore, setShowMore] = useState(false);
-  // CCY 長影片的「其他做法」（分步、依停頓）要不要展開
+  // 「其他做法」（分步、依停頓）要不要展開
   const [showOther, setShowOther] = useState(false);
   // 交片步驟正在寫馬來文：下載、換步驟先等它寫完
   const [translating, setTranslating] = useState(false);
@@ -319,7 +327,7 @@ export default function Transcribe() {
     setExtrasState(file ? loadExtras(file) : []);
   }, [file]);
 
-  // 剛從「影片」欄選的檔案：讀到長寬後自動選片種（直式是短影片、橫式是長影片）；接著上次的工作時不改
+  // 剛從「影片」欄選的檔案：讀到長寬後自動選片種（直式是短片、橫式是長片，風格用上次的）；接著上次的工作時不改
   const autoKind = useRef(false);
   // 選好檔案就讀出長度，開始前可以估算費用
   useEffect(() => {
@@ -362,7 +370,7 @@ export default function Transcribe() {
   const canTranscribe = hasKeyFor(provider);
   // 方案照有哪些 key 退回；分步的流程沒填 Claude key 時，這次先用依停頓斷句，不卡住
   const ccyLong = presetId === "ccy-long";
-  const picked = pickPlan({ openai: keys.openai, google: keys.google }, { ccyLong, want: ccyLong ? wantPlan : "steps" });
+  const picked = pickPlan({ openai: keys.openai, google: keys.google }, { want: wantPlan });
   const plan = picked.plan;
   const composing = mode === "opus" && plan !== "steps";
   const effectiveMode: SegMode = mode === "opus" && !composing && !keys.anthropic ? "rule" : mode;
@@ -424,7 +432,7 @@ export default function Transcribe() {
   const downloadStep = lastStep;
   const reachable = result ? lastStep : 1;
   const rank = (id: PresetId) => (PICK_ORDER.includes(id) ? PICK_ORDER.indexOf(id) : PICK_ORDER.length);
-  const pickable = useMemo(() => [...presetsFor("long"), ...presetsFor("short")].sort((a, b) => rank(a.id) - rank(b.id)), [presetVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pickable = useMemo(() => presetsFor(kind).sort((a, b) => rank(a.id) - rank(b.id)), [presetVersion, kind]); // eslint-disable-line react-hooks/exhaustive-deps
   reachableRef.current = Math.max(reachableRef.current, reachable);
 
   // 從短影片換成長影片時，沒有第 4 步了，回到最後一步
@@ -457,7 +465,14 @@ export default function Transcribe() {
     setFile(f);
     keepFile(f);
     const pid = normalizePresetId(w.presetId);
-    if (pid) setPresetId(pid);
+    if (pid) {
+      // 風格換了，它自己的名詞表、節目名、斷句規則也要跟著換，不然改名詞表會蓋掉原本的名單
+      setPresetId(pid);
+      setGlossaryState(loadGlossary(pid));
+      setShowState(stored<string>(showKey(pid), () => true, ""));
+      setSegOpt(metaSegment(w.runMeta ?? null) ?? optionsFromPreset(getPreset(pid), w.result?.text ?? ""));
+      if (getPreset(pid).kind !== kind) setLookState(loadLook(getPreset(pid).kind));
+    }
     setLanguage(w.language);
     if (w.mode === "rule" || w.mode === "opus") setMode(w.mode);
     setResult(w.result ?? { words: [], segments: [], text: "" });
@@ -472,6 +487,7 @@ export default function Transcribe() {
     const was = w.runMeta?.settings;
     if (Array.isArray(was?.names)) setNames((was.names as string[]).join("、"));
     if (typeof was?.topic === "string") setTopic(was.topic);
+    if (typeof was?.toTraditional === "boolean") setToTraditional(was.toTraditional);
     setEdits(w.cues);
     setDownloaded(w.downloaded);
     setResume(null);
@@ -582,7 +598,7 @@ export default function Transcribe() {
     );
     if (!r.words.length && !r.segments.length) throw new TranscribeError(`${p.short} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
     const sample = r.text || r.words.map((w) => w.text).join("");
-    if (toTraditional && (isMostlyCjk(sample) || language === MIXED)) {
+    if (toTraditional && (isMostlyChinese(sample) || language === MIXED)) {
       const wt = await convertLinesToTraditional(r.words.map((w) => w.text));
       const st = await convertLinesToTraditional(r.segments.map((s) => s.text));
       const [tt] = await convertLinesToTraditional([r.text]);
@@ -660,7 +676,8 @@ export default function Transcribe() {
         brands: brandTerms,
         replacements: rules.replacements,
         variants: variantPairs(preset.variants),
-        ...(preset.judgeRules ? { style: preset.judgeRules } : {}),
+        style: wordingRules(preset),
+        writing: writingOf(preset),
         collapseRepeats: !!preset.collapseRepeats,
         scriptSummary: summary,
         show,
@@ -743,14 +760,19 @@ export default function Transcribe() {
       setProgress(0);
       const tt = await loadTraditionalConverter().catch(() => undefined);
       const composer = makeComposer();
-      const pairs = variantPairs(preset.variants);
+      // 照這份字幕當時的風格補，不是畫面上現在選的
+      const ran = getPreset(normalizePresetId(runMeta?.settings.preset) ?? presetId);
+      const pairs = variantPairs(ran.variants);
+      const writing = zhMain ? "ccy" : "general";
       const out = await composer.run(episode.lines, {
         pcm,
         only: unwritten,
         terms: sttTerms,
         scriptSummary: script?.summary || episode.scriptSummary,
-        background: judgeBackground({ show, topic, extraPrompt }),
-        toTraditional: tt,
+        background: judgeBackground({ show, topic, extraPrompt, writing }),
+        // 一般寫法照「轉成繁體」的設定，和第一次跑一樣
+        toTraditional: writing === "ccy" || (toTraditional && (mixed || isMostlyChinese(episode.lines.map((l) => l.source).join("")))) ? tt : undefined,
+        ...(writing === "general" ? { writing, punct: runSeg?.punct ?? ran.punct, style: wordingRules(ran) } : {}),
         variants: pairs,
         signal: ctrl.signal,
         onProgress: (d, t) => setProgress(t ? d / t : 1),
@@ -758,7 +780,7 @@ export default function Transcribe() {
       const left = unwrittenLines(out.lines).length;
       const why = out.failures.find((f) => f.ids.length)?.message;
       // 補寫時人可能還在校對別的句子：只換還沒寫成的那幾句，時間照現在的
-      const wrote = new Map(out.lines.map((l) => [l.id, l]));
+      const wrote = new Map((writing === "ccy" ? fixTerms(out.lines, rules.replacements, runSeg?.punct ?? ran.punct) : finishLines(fixTerms(out.lines, rules.replacements, runSeg?.punct ?? ran.punct), { punct: runSeg?.punct ?? ran.punct, mixed, collapse: ran.collapseRepeats, variants: pairs })).map((l) => [l.id, l]));
       setEpisode((ep) => {
         if (!ep) return ep;
         const still = new Set(unwrittenLines(ep.lines));
@@ -884,7 +906,9 @@ export default function Transcribe() {
   const newFlow = mode === "opus" && !!episode;
   // 一次寫定稿的結果：校對、下載都以全中文版為主
   const composedBy = newFlow ? (runMeta?.settings.services as { composer?: { model: string } } | undefined)?.composer : undefined;
-  const row: CueRow = composedBy ? "zh" : "source";
+  // CCY 寫的是全中文版；一般寫法寫的就是原文
+  const zhMain = !!composedBy && writingOf(getPreset(normalizePresetId(runMeta?.settings.preset) ?? presetId)) === "ccy";
+  const row: CueRow = zhMain ? "zh" : "source";
   const autoCues = useMemo<ProofCue[]>(() => (newFlow ? linesToCues(episode!.lines, { mixed, row }) : result ? buildCues(result, segOpt) : []), [newFlow, episode, mixed, row, result, segOpt, rules, preset]); // eslint-disable-line react-hooks/exhaustive-deps
   const cues: ProofCue[] = edits ?? autoCues;
   /** 校對頁改了字幕：存下來，新流程同時寫回 LineRecord（改字記成人改的、標記、說話者名字、切開合併） */
@@ -899,7 +923,7 @@ export default function Transcribe() {
   );
   const srt = useMemo(() => linesToSrt(exportLines, row), [exportLines, row]);
   // 交片前檢查：照這個風格的規則（CCY 長影片就是長影片字幕標準）
-  const issues = useMemo(() => (step >= PROOF ? runChecks(row === "zh" ? cues.map((c) => ({ ...c, lang: "zh" as const })) : cues, preset, { toTraditional: toTrad }) : []), [cues, row, preset, toTrad, step >= PROOF]); // eslint-disable-line react-hooks/exhaustive-deps
+  const issues = useMemo(() => (step >= PROOF ? runChecks(row === "zh" ? cues.map((c) => ({ ...c, lang: "zh" as const })) : cues, preset, { toTraditional: isJapanese(cues.map((c) => c.text).join("")) ? undefined : toTrad }) : []), [cues, row, preset, toTrad, step >= PROOF]); // eslint-disable-line react-hooks/exhaustive-deps
   const checkTimes = useMemo(() => cues.map((c) => c.start), [cues]);
 
   // 自動存檔：字幕、每句的修改、在哪一步、設定、新流程的每句一筆資料。停下來半秒就存一次
@@ -963,7 +987,8 @@ export default function Transcribe() {
   /** 交給翻譯頁：帶 SRT（原話版）、每句的語言和每句一筆資料 */
   function handToTranslate() {
     const lines = lockAll();
-    handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, newFlow && episode ? { episode: { ...episode, lines } } : undefined);
+    handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, // 逐句翻譯那一頁只做中文和馬來文：CCY 或華馬混講才帶過去，其他到一般翻譯頁自己選語言
+      newFlow && episode && (mixed || ccyLong) ? { episode: { ...episode, lines } } : undefined);
   }
   /** 結果檔（測試模式下載的、整集也可以下載）：各家候選、對齊、分歧、第三家、Opus 的選擇和理由、最後原文、用量。不含任何 key */
   function downloadRunResult() {
@@ -1040,20 +1065,18 @@ export default function Transcribe() {
         }).total,
     );
   const modeCards: { m: SegMode; plan?: FlowPlan; icon: JSX.Element; label: string; tip: string; price: string; best?: boolean }[] = [
-    ...(ccyLong
-      ? ([
+    ...([
           { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: `錯字最少・三家轉錄，AI 聽著聲音寫${keys.openai ? "" : "・要 OpenAI key，還沒填"}`, price: `連轉錄${planPrice("best")}`, best: true },
           { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: `價錢約三分之一，錯字多一些${keys.google ? "" : "・要 Gemini key，還沒填"}`, price: `連轉錄${planPrice("saver")}` },
-        ] as const)
-      : []),
-    { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyLong ? "分步：先定原話版，全中文版另外翻・要 Claude key" : "只判斷有疑問的句子・要 Claude key", price: per((m) => judgeCost(m, judgeWith)), best: !ccyLong },
+        ] as const),
+    { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyLong ? "分步：先定原話版，全中文版另外翻・要 Claude key" : "只判斷有疑問的句子・要 Claude key", price: per((m) => judgeCost(m, judgeWith)) },
     { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "在你的電腦上算，馬上好", price: "免費" },
   ];
-  // CCY 長影片只擺最準確和平衡兩張；分步和依停頓收在「其他做法」，選著其中一個時自動打開
-  const otherCards = ccyLong ? modeCards.filter((o) => o.plan !== "best" && o.plan !== "saver") : [];
+  // 只擺最準確和平衡兩張；分步和依停頓收在「其他做法」，選著其中一個時自動打開
+  const otherCards = modeCards.filter((o) => o.plan !== "best" && o.plan !== "saver");
   const otherPicked = otherCards.some((o) => mode === o.m && (!o.plan || plan === o.plan));
   const otherOpen = showOther || otherPicked;
-  const shownCards = ccyLong && !otherOpen ? modeCards.filter((o) => !otherCards.includes(o)) : modeCards;
+  const shownCards = !otherOpen ? modeCards.filter((o) => !otherCards.includes(o)) : modeCards;
 
   // 進階設定收起來時的摘要：平常不用改；有改了會影響這次結果的設定才列出來
   const advSummary = [
@@ -1138,7 +1161,13 @@ export default function Transcribe() {
             <div className="option-row">
               <span className="option-label">片種</span>
               <div className="preset-pick">
-                <Segmented label="片種" value={presetId} onChange={pickPreset} disabled={running} options={pickable.map((p) => ({ value: p.id, label: p.label }))} />
+                <Segmented label="片種" value={kind} onChange={(k) => pickPreset(lastPresetOf(k))} disabled={running} options={KINDS} />
+              </div>
+            </div>
+            <div className="option-row">
+              <span className="option-label">風格</span>
+              <div className="preset-pick">
+                <Segmented label="風格" value={presetId} onChange={pickPreset} disabled={running} options={pickable.map((p) => ({ value: p.id, label: p.label }))} />
                 <small className="hint">{preset.desc}</small>
               </div>
             </div>
@@ -1156,7 +1185,7 @@ export default function Transcribe() {
                   {shownCards.map((o) => {
                     const on = mode === o.m && (!o.plan || plan === o.plan);
                     return (
-                      <button key={o.plan ?? o.m} type="button" role="radio" aria-checked={on} className={`mode-card ${on ? "selected" : ""}`} onClick={() => pickMode(o.m, ccyLong ? o.plan : undefined)} disabled={running}>
+                      <button key={o.plan ?? o.m} type="button" role="radio" aria-checked={on} className={`mode-card ${on ? "selected" : ""}`} onClick={() => pickMode(o.m, o.plan)} disabled={running}>
                         {o.icon}
                         <span>
                           <span className="mode-label">
@@ -1179,7 +1208,7 @@ export default function Transcribe() {
                     </span>
                   </label>
                 )}
-                {ccyLong && !otherPicked && (
+                {!otherPicked && (
                   <button type="button" className="link-btn" aria-expanded={otherOpen} onClick={() => setShowOther(!otherOpen)} disabled={running}>
                     {otherOpen ? "收起其他做法" : "其他做法（Claude Opus 分步、依停頓）"}
                   </button>
@@ -1191,7 +1220,7 @@ export default function Transcribe() {
           <Advanced title="進階設定" summary={advSummary}>
             <h3 className="adv-title">專有名詞表（{countTerms(glossary)} 個）</h3>
             <div className="glossary-panel">
-              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，Claude 校對時也會照這些寫法改。完整寫法是「聽錯1／聽錯2=正確寫法 | 馬來文」，聽錯和馬來文都可以不寫。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
+              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，AI 寫字幕時也會照這些寫法。完整寫法是「聽錯1／聽錯2=正確寫法 | 馬來文」，聽錯和馬來文都可以不寫。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
               <div className="glossary-grid">
                 {GROUPS.map((g) => (
                   <label key={g} className="glossary-group">
@@ -1319,7 +1348,7 @@ export default function Transcribe() {
                   </div>
                 </>
               )}
-              <Field label="給 Claude 的字幕風格說明" hint="一行一條。Claude 校對時會照這些規則。">
+              <Field label="給 AI 的字幕風格說明" hint="一行一條。AI 寫字幕時會照這些規則；斷句的長短用上面的設定。">
                 <textarea rows={6} value={(loadPresetEdits(presetId).aiRules ?? preset.aiRules).join("\n")} onChange={(e) => editPreset({ aiRules: e.target.value.split("\n") })} aria-label="規則：給 Claude 的風格說明" />
               </Field>
               {preset.malay && (
@@ -1475,7 +1504,7 @@ export default function Transcribe() {
                 <li>
                   <strong>定案</strong>：
                   {composing && composeWith
-                    ? `${composeWith.label}（聽著聲音、看${compare ? "各家" : "主稿"}的寫法，直接寫出全中文版；沒把握的才請你聽）`
+                    ? `${composeWith.label}（聽著聲音、看${compare ? "各家" : "主稿"}的寫法，${writingOf(preset) === "ccy" ? "直接寫出全中文版" : "照講的語言直接寫出字幕"}；沒把握的才請你聽）`
                     : "Claude Opus（只看有疑問的句子，決定每句怎麼寫並直接套用；沒把握的才請你聽）"}
                 </li>
               </ul>
@@ -1803,7 +1832,7 @@ export default function Transcribe() {
                   <div className="srt-output">
                     <div>
                       <strong>原話 SRT</strong>
-                      <small>{composedBy ? "照實際講的話；外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，華文、馬來文、英文混著照寫。"}</small>
+                      <small>{zhMain ? "照實際講的話；外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，華文、馬來文、英文混著照寫。"}</small>
                     </div>
                     <div className="actions">
                       <button className="btn" onClick={() => downloadSrt("source")} disabled={translating}>
@@ -1848,19 +1877,19 @@ export default function Transcribe() {
           ) : (
             <>
           <div className="srt-outputs" aria-label="三種字幕">
-            {(composedBy ? (["zh", "source"] as const) : (["source", "zh"] as const)).map((m, i) => (
+            {(zhMain ? (["zh", "source"] as const) : (["source", "zh"] as const)).map((m, i) => (
               <div className="srt-output" key={m}>
                 <div>
                   <strong>{m === "zh" ? "全中文版" : "原話版"}</strong>
                   {i === 0 && "（預設）"}
                   <small>
                     {m === "source"
-                      ? composedBy
+                      ? zhMain
                         ? "外語句留轉錄服務聽到的原文，沒有逐句校對過。"
                         : "照實際講的話，華文、馬來文、英文混著照寫。"
                       : zhIssues.missing
                         ? `有 ${zhIssues.missing} 句講馬來文或英文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。`
-                        : composedBy
+                        : zhMain
                           ? "就是你剛才校對的字幕。"
                           : "講華文的照原文，講馬來文或英文的用中文意思。"}
                     {m === "zh" && zhIssues.stale ? ` 有 ${zhIssues.stale} 句改過原文，翻譯要更新。` : ""}

@@ -287,7 +287,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     }) as typeof fetch;
     try {
       setKey("elevenlabs", "el-test");
-      localStorage.removeItem("atsub.preset");
+      localStorage.setItem("atsub.preset", "ccy-long");
       await uploadAndRun("#/transcribe");
       expect(seen[0]).toContain("api.elevenlabs.io");
       expect(container.textContent).toContain("CCY 長影片");
@@ -341,7 +341,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     };
     try {
       setKey("elevenlabs", "el-test");
-      localStorage.removeItem("atsub.preset");
+      localStorage.setItem("atsub.preset", "ccy-long");
       await uploadAndRun("#/transcribe");
       expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯", "然後回家"]);
       // 第 2 句「吉隆坡」後面按 Enter：切成兩句，游標跑到新的一句開頭
@@ -427,7 +427,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     try {
       setKey("anthropic", "sk-ant-test");
       setKey("elevenlabs", "el-test");
-      localStorage.removeItem("atsub.preset");
+      localStorage.setItem("atsub.preset", "ccy-long");
       await uploadAndRun("#/exactsub");
       expect(seen.some((u) => u.endsWith("/v1/messages"))).toBe(true);
       expect(sent).toContain("要定稿的句子");
@@ -475,7 +475,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       setKey("elevenlabs", "el-test");
       setKey("google", "g-test");
       setKey("anthropic", "sk-ant-test");
-      localStorage.removeItem("atsub.preset");
+      localStorage.setItem("atsub.preset", "ccy-long");
       localStorage.removeItem("atsub.shortcuts");
       await uploadAndRun("#/transcribe", { opus: true, dualWith: "Gemini" });
       expect(seen.some((u) => u.includes("api.elevenlabs.io"))).toBe(true);
@@ -555,7 +555,7 @@ describe("CCY 長影片字幕標準", () => {
     globalThis.fetch = (async () => new Response(JSON.stringify({ text, words }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
     try {
       setKey("elevenlabs", "el-test");
-      localStorage.removeItem("atsub.preset");
+      localStorage.setItem("atsub.preset", "ccy-long");
       await uploadAndRun("#/transcribe");
       expect(cueTexts()).toEqual(["你在說什麼", "嗯"]);
       const panel = () => container.querySelector<HTMLDetailsElement>("[data-testid=check-panel]")!;
@@ -578,7 +578,7 @@ describe("CCY 長影片字幕標準", () => {
 
   it("斷句規則面板可以改馬來文規則、用字表、語助詞，恢復預設全部還原", async () => {
     const { getPreset, basePreset } = await import("../lib/presets");
-    localStorage.removeItem("atsub.preset");
+    localStorage.setItem("atsub.preset", "ccy-long");
     await go("#/transcribe");
     await wait(() => !!container.querySelector("input[type=file]"));
     const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
@@ -710,7 +710,7 @@ describe("轉錄品質：人名、影片資訊、混講", () => {
     try {
       setKey("anthropic", "sk-ant-test");
       setKey("elevenlabs", "el-test");
-      localStorage.removeItem("atsub.preset");
+      localStorage.setItem("atsub.preset", "ccy-long");
       await go("#/transcribe");
       await wait(() => !!container.querySelector("input[type=file]"));
       const input = container.querySelector<HTMLInputElement>("input[type=file]")!;

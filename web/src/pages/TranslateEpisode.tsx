@@ -13,15 +13,15 @@ import { type SrtRow, exportIssues, lineText, linesToSrt, lockLines, rowsMode } 
 import { type LineTranslateFlag, type TranslateTarget, type ZhRowChoice, keepWords, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
 import { translationSetup } from "../lib/pipeline/translateSetup";
-import { getPreset } from "../lib/presets";
+import { type PresetId, getPreset, normalizePresetId } from "../lib/presets";
 import { type Subtitle, type Translation, baseName, downloadText } from "../lib/srt";
 import { lockedSystemPrompt } from "../lib/zhms";
 
 const ZH = "繁體中文";
 const MS = "馬來語";
 
-/** CCY 長影片的馬來文規則、語體、對照表、這集人名（和翻譯頁套用 CCY 長影片標準時一樣；命令列也用同一份） */
-export const lockedSetup = (style?: string) => translationSetup(loadGlossary("ccy-long"), { style });
+/** 馬來文規則、語體；名詞表和用字照這份字幕的風格（和翻譯頁套用 CCY 長影片標準時一樣；命令列也用同一份） */
+export const lockedSetup = (preset: PresetId = "ccy-long") => translationSetup(loadGlossary(preset), { preset });
 
 const srtTime = (sec: number) => {
   const ms = Math.max(0, Math.round(sec * 1000));
@@ -80,7 +80,8 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   useLeaveWarning(translated && !downloaded);
   const toTrad = useToTraditional();
 
-  const setup = useMemo(() => lockedSetup(), []);
+  const used = normalizePresetId(preset) ?? "ccy-long";
+  const setup = useMemo(() => lockedSetup(used), [used]);
   const keep = useMemo(() => keepWords(setup), [setup]);
   const malay = getPreset("ccy-long").malay!;
   const live = useMemo(() => lines.filter((l) => l.source.trim()), [lines]);
@@ -147,7 +148,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   const issues = useMemo<Issue[]>(() => {
     if (!translated) return [];
     const confirm: Issue[] = flags.filter((f) => f.kind !== "glossary" && index.has(f.id)).map((f) => ({ i: index.get(f.id)!, kind: "confirm", msg: f.msg }));
-    return [...confirm, ...runChecks(checkCues, getPreset("ccy-long"), { pairs: setup.pairs, toTraditional: toTrad })];
+    return [...confirm, ...runChecks(checkCues, { ...getPreset(used), malay }, { pairs: setup.pairs, toTraditional: toTrad })];
   }, [translated, flags, index, checkCues, setup, toTrad]);
   const fileName = `${baseName(name)}_${rowsName(rows)}.srt`;
 

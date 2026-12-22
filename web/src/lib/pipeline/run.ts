@@ -6,21 +6,21 @@ import type { CandidateSource, ClipTranscript, Episode, LineRecord, RunResult, S
 import { attachClip, attachHeard, attachTranscript, buildLines } from "./align";
 import { type ClipOptions as PickOptions, type ThirdClip, coverWindows, markDivergence, pickThirdClips } from "./diverge";
 import { computeFlags, isHighRisk } from "./flags";
-import { applyGlossary } from "./glossaryLayer";
-import { DEFAULT_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
+import { applyGlossary, replaceTerms } from "./glossaryLayer";
+import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
 import type { NormalizeOptions } from "./normalize";
 import { collapseRepeats, collapseWords, convertWords, tidyWords } from "./words";
 import type { PipelineListener } from "./listen";
 import { type StageInputs, computeStageHashes, markStage } from "./stages";
 import { buildRunResult } from "./runResult";
-import { type SegmentOptions, applyVariants } from "../presets";
+import { type SegmentOptions, applyVariants, cleanText } from "../presets";
 import { cleanForLang } from "../lang";
 import { type TimeRange, rangesSeconds } from "../ranges";
-import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyCjk, transcribeChunks } from "../transcribe";
+import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyChinese, transcribeChunks } from "../transcribe";
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
 import { judgeCostFor, readCostFor, sttCost } from "../cost";
 import { readThrough } from "./readthrough";
-import type { PipelineComposer } from "./compose";
+import type { PipelineComposer, Writing } from "./compose";
 import { TARGET_SAMPLE_RATE } from "../audio";
 
 // ---------- 注入的服務 ----------
@@ -103,6 +103,8 @@ export type PipelineInput = {
   variants?: [string, string][];
   /** 給 Opus 的字幕寫法規則（Preset.judgeRules） */
   style?: string[];
+  /** 照哪一套寫法（Preset.writing）；沒給就是 CCY */
+  writing?: Writing;
   /** 收尾時把連講兩三次的詞留一次（Preset.collapseRepeats） */
   collapseRepeats?: boolean;
   /** 腳本摘要（只放摘要，不放整份腳本） */
@@ -230,9 +232,25 @@ const tidy = (t: ChunkResult): ChunkResult => ({ ...t, words: tidyWords(t.words)
 /** 連講兩三次的詞先留一次（CCY），斷句和比對都用收過的；結果檔照樣存原本的 */
 const once = (t: ChunkResult): ChunkResult => ({ ...t, words: collapseWords(t.words) });
 
+/** 一次寫定稿的模型偶爾照聲音寫回名詞表裡的錯寫法（Diana），寫完再套一次名詞表 */
+export function fixTerms(lines: LineRecord[], replacements: [string, string][], punct: SegmentOptions["punct"]): LineRecord[] {
+  if (!replacements.length) return lines;
+  return lines.map((l) => {
+    if (l.decision?.by === "human") return l;
+    // 換過的字再清一次，中文和英文之間的空格才會對
+    const fix = (t: string, clean: (x: string) => string) => {
+      const r = replaceTerms(t, replacements);
+      return r.used.length ? clean(r.text) : t;
+    };
+    const zh = l.zh ? fix(l.zh.text, (x) => cleanText(x, "ccy")) : null;
+    const source = fix(l.source, (x) => cleanForLang(x, punct, l.lang));
+    return zh === (l.zh?.text ?? null) && source === l.source ? l : { ...l, source, ...(l.zh ? { zh: { ...l.zh, text: zh! } } : {}) };
+  });
+}
+
 /** 節目背景：預設背景加上節目名、這集在講什麼、使用者的額外說明 */
-export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt">): string {
-  return [DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
+export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt" | "writing">): string {
+  return [i.writing === "general" ? GENERAL_BACKGROUND : DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
     .filter(Boolean)
     .join("");
 }
@@ -295,7 +313,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const conv = input.toTraditional ? (deps.transcriptTraditional ?? deps.toTraditional ?? null) : null;
   const limits = () => ({ maxChars: input.limits?.maxChars ?? segment.maxChars, minDuration: input.limits?.minDuration ?? segment.minDuration, msMaxChars: input.limits?.msMaxChars });
   const flagCtx = () => ({ names: input.names ?? [], brands: input.brands ?? [], limits: limits(), normalize: norm });
-  const clipCtx: ClipContext = { show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
+  const clipCtx: ClipContext = { general: input.writing === "general", show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
   const hints = clipKeywords(clipCtx);
   const background = judgeBackground(input);
 
@@ -363,7 +381,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   if (!mainRaw0.words.length && !mainRaw0.segments.length) throw new PipelineError(`${deps.main.label ?? deps.main.provider} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
   const sample = mainRaw0.text || mainRaw0.words.map((w) => w.text).join("");
   if (typeof input.segment === "function") segment = input.segment(sample);
-  const toTrad = conv && (isMostlyCjk(sample) || input.mixed);
+  const toTrad = conv && (isMostlyChinese(sample) || input.mixed);
   const mainRaw = toTrad ? traditional(tidy(mainRaw0), conv) : tidy(mainRaw0);
   const secondRaw = secondRaw0 && (toTrad ? traditional(tidy(secondRaw0), conv) : tidy(secondRaw0));
   if (!reuseMain) usage.push({ provider: deps.main.provider, model: deps.main.model, stage: "transcribe-main", seconds: Math.round(seconds * 10) / 10, costUsd: sttEst(deps.main) });
@@ -472,7 +490,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
       progress("relisten", label, 0);
       try {
         const out = await listener.listen(
-          { pcm: input.pcm, sampleRate: rate, lines, ids, names: input.names ?? [], terms: input.terms, show: input.show, topic: input.topic, summary: input.scriptSummary },
+          { pcm: input.pcm, sampleRate: rate, lines, ids, names: input.names ?? [], terms: input.terms, show: input.show, topic: input.topic, summary: input.scriptSummary, general: input.writing === "general" },
           { signal, onProgress: (f) => progress("relisten", label, f) },
         );
         check();
@@ -506,13 +524,14 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         terms: input.terms,
         scriptSummary: input.scriptSummary,
         background,
-        // 中文行一律轉繁體，和全中文版翻譯一樣
-        toTraditional: deps.toTraditional,
+        // CCY 的中文行一律轉繁體，和全中文版翻譯一樣；一般寫法照「轉成繁體」的設定
+        toTraditional: input.writing !== "general" || toTrad ? deps.toTraditional : undefined,
+        ...(input.writing === "general" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
         variants: input.variants,
         signal,
         onProgress: (d, t) => progress("judge", label, t ? d / t : 1),
       });
-      lines = out.lines;
+      lines = fixTerms(out.lines, replacements, segment.punct);
       usage.push({ provider: c.provider, model: c.model, stage: "judge", inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, costUsd: out.usage.costUsd });
       const lost = out.failures.reduce((s, f) => s + f.ids.length, 0);
       if (lost) warnings.push(`有 ${lost} 句沒有寫成，先用主稿的寫法並標成要確認：${out.failures.find((f) => f.ids.length)!.message}`);

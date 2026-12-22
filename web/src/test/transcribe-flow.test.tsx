@@ -37,7 +37,7 @@ beforeEach(() => {
     return "blob:test";
   }) as typeof URL.createObjectURL;
   URL.revokeObjectURL = () => {};
-  localStorage.removeItem("atsub.preset");
+  localStorage.setItem("atsub.preset", "ccy-long");
   localStorage.removeItem("atsub.transcribeProvider");
   localStorage.removeItem("atsub.thirdListen");
   localStorage.removeItem("atsub.plan");
@@ -289,6 +289,8 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     keepFile(null);
     root = createRoot(container);
     window.location.hash = "#/transcribe";
+    // 中間換過別的風格：接著做時，CCY 的名詞表也要一起回來
+    localStorage.setItem("atsub.preset", "long");
     await act(async () => root.render(<App />));
     await wait(() => container.textContent!.includes("要接著上次的工作嗎？"));
     const again = container.querySelector<HTMLInputElement>(".resume-card input[type=file]")!;
@@ -300,6 +302,12 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     await showAll();
     expect(cueTexts()[2]).toBe("今天我們去夜市吧");
     expect(container.textContent).not.toContain("說話者 1");
+    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("準備"))!.click());
+    expect(container.querySelector('[aria-label="風格"] [aria-checked="true"]')!.textContent).toBe("CCY 長影片");
+    const adv = Array.from(container.querySelectorAll<HTMLElement>("button, summary")).find((b) => b.textContent!.includes("進階設定"))!;
+    if (!container.querySelector(".glossary-group textarea")) await act(async () => adv.click());
+    expect(container.querySelector<HTMLTextAreaElement>(".glossary-group textarea")!.value).toContain("小胖");
+    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("校對"))!.click());
     await clickText("校對好了，下一步：交片");
     await wait(() => !!container.querySelector('section[aria-label="交片"]'));
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("下載結果檔"))!.click());
