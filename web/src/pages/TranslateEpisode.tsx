@@ -14,7 +14,7 @@ import { type SrtRow, exportIssues, lineText, linesToSrt, lockNew, rowsMode } fr
 import { type LineTranslateFlag, type TranslateTarget, type ZhRowChoice, keepWords, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
 import { translationSetup } from "../lib/pipeline/translateSetup";
-import { type PresetId, getPreset, normalizePresetId } from "../lib/presets";
+import { type PresetId, getPreset, normalizePresetId, isCcy } from "../lib/presets";
 import { type Subtitle, type Translation, baseName, downloadText } from "../lib/srt";
 import { lockedSystemPrompt } from "../lib/zhms";
 
@@ -58,7 +58,7 @@ function rowsName(rows: SrtRow[]): string {
 
 export default function TranslateEpisode({ episode, name, preset, initial }: { episode: Episode; name: string; preset?: string; initial?: { target?: TranslateTarget; zhRow?: ZhRowChoice; reopenedAt?: number } }) {
   const { keys } = useKeys();
-  const ccy = preset === "ccy-long";
+  const ccy = isCcy(preset);
   const [lines, setLines] = useState<LineRecord[]>(episode.lines);
   const [target, setTarget] = useState<TranslateTarget>(initial?.target ?? "bilingual");
   // CCY 長影片照長影片標準和定稿：雙語的中文行用全中文

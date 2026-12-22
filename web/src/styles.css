@@ -189,15 +189,6 @@ nav {
 .key-btn .pill {
   margin-left: auto;
 }
-.side-link {
-  padding: 4px 10px;
-  font-size: 12px;
-  color: var(--faint);
-  text-decoration: none;
-}
-.side-link:hover {
-  color: var(--muted);
-}
 .content {
   width: 100%;
   max-width: 820px;
@@ -862,59 +853,15 @@ table.cues tr:last-child td {
   line-height: 1.2;
   letter-spacing: -0.02em;
 }
+/* 窄螢幕只在逗號後面換行 */
+.hero h1 span {
+  display: inline-block;
+}
 .hero p {
   margin: 0;
   max-width: 600px;
   color: var(--muted);
   font-size: 16px;
-}
-.group-title {
-  margin: 26px 0 10px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--faint);
-  letter-spacing: 0.04em;
-}
-.tool-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 12px;
-}
-.tool {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 18px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel);
-  color: var(--text);
-  text-decoration: none;
-  box-shadow: var(--shadow);
-  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
-}
-.tool:hover {
-  border-color: var(--accent);
-  transform: translateY(-2px);
-  box-shadow: 0 8px 20px -8px rgba(91, 76, 240, 0.35);
-}
-.tool-icon {
-  font-size: 24px;
-  margin-bottom: 6px;
-}
-.tool strong {
-  font-size: 15.5px;
-}
-.tool span {
-  color: var(--muted);
-  font-size: 13.5px;
-}
-.tool .arrow {
-  position: absolute;
-  top: 18px;
-  right: 18px;
-  color: var(--faint);
 }
 .features {
   display: grid;
@@ -935,12 +882,6 @@ table.cues tr:last-child td {
   font-size: 14px;
   margin-bottom: 2px;
 }
-.footnote {
-  margin-top: 28px;
-  font-size: 13px;
-  color: var(--faint);
-}
-
 /* ---------- API key 面板 ---------- */
 .backdrop {
   position: fixed;
@@ -1056,6 +997,8 @@ table.cues tr:last-child td {
 @media (max-width: 860px) {
   .layout {
     grid-template-columns: 1fr;
+    /* 頁面很短的時候（首頁），多的高度給內容，不要把上面那條撐高 */
+    grid-template-rows: auto 1fr;
   }
   .topbar {
     position: sticky;
@@ -1151,21 +1094,6 @@ table.cues tr:last-child td {
   }
 }
 @media (max-width: 860px) {
-  .tool {
-    display: grid;
-    grid-template-columns: 36px 1fr;
-    column-gap: 12px;
-    padding: 14px 16px;
-  }
-  .tool-icon {
-    grid-row: span 2;
-    margin: 0;
-    font-size: 22px;
-  }
-  .tool .arrow {
-    top: 50%;
-    transform: translateY(-50%);
-  }
   .hero h1 {
     font-size: 27px;
   }
@@ -1475,6 +1403,12 @@ table.cues th:nth-child(3) {
   padding: 4px 6px;
   margin-bottom: 18%;
 }
+/* 手機上的小畫面：說明字會蓋到字幕，只留斜線範圍（.stage 是 container） */
+@container (max-width: 240px) {
+  .safe-area span {
+    display: none;
+  }
+}
 
 /* 逐句清單 */
 .cue-panel {
@@ -1585,7 +1519,7 @@ table.cues th:nth-child(3) {
     grid-template-columns: 1fr;
   }
   .preview-wrap.vertical .stage {
-    max-width: 320px;
+    max-width: 315px;
     margin: 0 auto;
   }
   .cue-row {
@@ -3552,6 +3486,15 @@ button.watch-line:hover {
 .final small {
   color: var(--muted);
 }
+/* 第二種也常用的下載：比主要的小一號 */
+.final.second {
+  margin-top: -6px;
+}
+.final.second .btn {
+  min-height: 46px;
+  padding: 10px 26px;
+  font-size: 16px;
+}
 
 /* 看一遍要看得到畫面：這一步用整個寬度，標題收起來 */
 @media (min-width: 1000px) {
@@ -3611,15 +3554,28 @@ button.watch-line:hover {
 .setup-notes .alert {
   margin: 0;
 }
+/* 矮的手機：影片、這一句、按鈕要同時放得下 */
+@media (max-width: 999px) and (max-height: 700px) {
+  .preview-wrap.watching.vertical .stage.stage {
+    width: min(100%, calc(28vh * 9 / 16));
+  }
+}
 /* 手機、窄螢幕：影片縮小，按鈕釘在畫面下面，自動停的時候一眼看得到為什麼 */
 @media (max-width: 999px) {
   .preview-wrap.watching,
   .preview-wrap.watching.vertical {
     grid-template-columns: minmax(0, 1fr);
   }
-  .preview-wrap.watching .stage,
-  .preview-wrap.watching.vertical .stage {
+  .preview-wrap.watching .stage {
     max-height: 34vh;
+  }
+  /* 直式影片：框的比例要和影片一樣，字幕、「平台會遮住」的位置才對得準。用高度算寬度，不要壓扁 */
+  .preview-wrap.watching.vertical .stage {
+    width: min(100%, calc(38vh * 9 / 16));
+    max-height: none;
+    margin: 0 auto;
+    /* 捲到這裡的時候讓開上面那條 */
+    scroll-margin-top: 64px;
   }
   .preview-wrap.watching .watch-ask {
     order: -1;
@@ -3656,8 +3612,12 @@ button.watch-line:hover {
 }
 .output-cards {
   display: grid;
+  width: 100%;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+}
+.output-cards.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .output-card {
   display: grid;

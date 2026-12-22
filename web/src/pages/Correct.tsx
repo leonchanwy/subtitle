@@ -1,3 +1,4 @@
+import { isCcy } from "../lib/presets";
 import { useRef, useState } from "react";
 import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { IconSpell } from "../icons";
@@ -151,7 +152,7 @@ export default function Correct() {
               </button>
             )}
             <a className="btn" href="#/translate" onClick={() => handOff("corrected.srt", editedSrt, handoff?.preset)}>
-              {handoff?.preset === "ccy-long" ? "接著翻成馬來文 →" : "接著翻成雙語 →"}
+              {isCcy(handoff?.preset) ? "接著翻成馬來文 →" : "接著翻成雙語 →"}
             </a>
           </div>
           {changes.length > 0 && (

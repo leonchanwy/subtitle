@@ -9,7 +9,11 @@ export type Word = { text: string; start: number; end: number; speaker?: string 
 export type Segment = { text: string; start: number; end: number; speaker?: string };
 /** 笑聲、掌聲、音樂這類聲音事件：只留在結果裡給後面參考，不寫進字幕文字 */
 export type SoundEvent = { type: string; text: string; start: number; end: number };
-export type ChunkResult = { words: Word[]; segments: Segment[]; text: string; events?: SoundEvent[] };
+/**
+ * breaks：AI 建議的斷點（照每行最多幾個字問的），存起來重寫時不用再問、句子也不會變。
+ * skip 是其中幾段沒問成（那幾段照停頓斷）；off 是整次沒問成、照停頓斷的：接回來也要照停頓斷，不然句子變了，已經送出去的工作會對不上、要重新付錢。
+ */
+export type ChunkResult = { words: Word[]; segments: Segment[]; text: string; events?: SoundEvent[]; breaks?: { max: number; at: number[]; skip?: [number, number][]; off?: true } };
 export type Cue = { start: number; end: number; text: string; lang?: "zh" | "ms" | "en"; langUnsure?: boolean };
 
 export type TranscribeOptions = {
@@ -452,7 +456,7 @@ export async function errorFromResponse(res: Response, label: string): Promise<T
 }
 
 export function networkErrorMessage(label: string): string {
-  return `瀏覽器連不到 ${label}。可能是網路問題，也可能是這家服務不允許網頁直接呼叫（CORS）。可以換一家服務，或改用 Streamlit 備用版。`;
+  return `瀏覽器連不到 ${label}。可能是網路問題，也可能是這家服務不允許網頁直接呼叫（CORS）。可以換一家服務再試。`;
 }
 
 // ---------- 執行 ----------

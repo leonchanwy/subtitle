@@ -1,7 +1,7 @@
 import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import { KeyDrawer, openKeys, useKeyCount } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
-import Home from "./pages/Home";
+import Home, { SLOGAN } from "./pages/Home";
 import { IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
@@ -30,15 +30,15 @@ if (typeof window !== "undefined") {
   });
 }
 
-export type Route = { path: string; icon: ReactNode; label: string; desc: string; group: "make" | "edit" | "mine" };
+export type Route = { path: string; icon: ReactNode; label: string; group: "make" | "edit" | "mine" };
 
 export const ROUTES: Route[] = [
-  { path: "transcribe", icon: <IconMic size={18} />, label: "影音轉字幕", desc: "放影片、看一遍、下載", group: "make" },
-  { path: "translate", icon: <IconGlobe size={18} />, label: "雙語字幕翻譯", desc: "一次翻成兩種語言，五種下載格式", group: "edit" },
-  { path: "correct", icon: <IconSpell size={18} />, label: "錯字修正", desc: "依詞彙表修正人名、地名和錯字", group: "edit" },
-  { path: "sync", icon: <IconClock size={18} />, label: "時間軸同步", desc: "字幕對齊到剪接 XML 的剪接點", group: "edit" },
-  { path: "resize", icon: <IconTextSize size={18} />, label: "雙語字幕大小", desc: "上下兩行不同字級，輸出 TTML", group: "edit" },
-  { path: "history", icon: <IconFolder size={18} />, label: "紀錄", desc: "做過的字幕都在這裡：重新下載、接著改", group: "mine" },
+  { path: "transcribe", icon: <IconMic size={18} />, label: "影音轉字幕", group: "make" },
+  { path: "translate", icon: <IconGlobe size={18} />, label: "雙語字幕翻譯", group: "edit" },
+  { path: "correct", icon: <IconSpell size={18} />, label: "錯字修正", group: "edit" },
+  { path: "sync", icon: <IconClock size={18} />, label: "時間軸同步", group: "edit" },
+  { path: "resize", icon: <IconTextSize size={18} />, label: "雙語字幕大小", group: "edit" },
+  { path: "history", icon: <IconFolder size={18} />, label: "紀錄", group: "mine" },
 ];
 
 export const GROUPS: { id: Route["group"]; label: string }[] = [
@@ -80,7 +80,7 @@ export default function App() {
   useEffect(() => {
     // 做字幕的時候標題顯示進度；人在別的分頁時顯示「好了」，回來再換
     if (runState === "running" || (runState !== "off" && document.hidden)) return;
-    document.title = route ? `${route.label} · Audit 網頁版` : "Audit 網頁版 · 影片轉字幕、雙語翻譯";
+    document.title = route ? `${route.label} · Audit 網頁版` : `${SLOGAN.replace("。", "")} · Audit 網頁版`;
   }, [route, runState]);
 
   let content;
@@ -158,9 +158,6 @@ export default function App() {
             <span>API Key</span>
             <span className={`pill ${keyCount ? "ok" : ""}`}>{keyCount ? `已填 ${keyCount}` : "未填"}</span>
           </button>
-          <a className="side-link" href="https://subtitlex.streamlit.app" target="_blank" rel="noreferrer">
-            舊版（Streamlit 備用）↗
-          </a>
         </div>
       </aside>
       <main className="content">

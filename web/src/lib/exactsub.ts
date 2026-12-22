@@ -519,7 +519,7 @@ export async function transcribeWithScribe(file: Blob, fileName: string, o: Scri
         await sleep(s * 1000);
         continue;
       }
-      throw new Error("瀏覽器連不到 ElevenLabs。可能是網路問題，也可能是 ElevenLabs 不允許網頁直接呼叫（CORS）。可以改用 Streamlit 備用版。");
+      throw new Error("瀏覽器連不到 ElevenLabs。可能是網路問題，也可能是 ElevenLabs 不允許網頁直接呼叫（CORS）。請檢查網路再試一次。");
     }
     if (res.ok) {
       log("轉錄完成");

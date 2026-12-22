@@ -19,7 +19,7 @@ import {
 import { MIXED_ZH_STYLE, type SpokenLang, keepSpokenLines } from "../lib/lang";
 import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
 import { glossaryEntries, glossaryPairs, loadGlossary } from "../lib/glossary";
-import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs } from "../lib/presets";
+import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs, isCcy } from "../lib/presets";
 import { type TranslateFlag, type ZhMsSetup, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type Handoff, type Subtitle, type Translation, ORIGINAL_ROW, baseName, cleanText, downloadText, formatSrtRows, parseSrt, readFileText, takeHandoff } from "../lib/srt";
@@ -104,7 +104,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
   const [openaiModels, setOpenaiModels] = useState<string[]>(OPENAI_SUGGESTED_MODELS);
   const [model, setModel] = useState(DEFAULT_TRANSLATE_MODEL);
   // 從影音轉字幕（CCY 長影片）接過來時，預設翻成馬來文、下載 CCY 雙語格式
-  const ccy = handoff?.preset === "ccy-long";
+  const ccy = isCcy(handoff?.preset);
   // 華馬混講：講的那個語言保留原話，只翻另一種語言
   const [mixed, setMixed] = useState(!!handoff?.langs);
   const [lang1, setLang1] = useState(ccy || handoff?.langs ? "馬來語" : "廣東話口語");
@@ -251,7 +251,9 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     }
   }
 
-  const lay = layout ?? (result ? defaultRows(result.lang1, result.lang2, result.mixed, result.standard) : null);
+  // 深藍字是 CCY 長片的格式；節目短片寫法一樣，但字是白的
+  const lay =
+    layout ?? (result ? { ...defaultRows(result.lang1, result.lang2, result.mixed, result.standard), ...(handoff?.preset === "short-show" ? { ccy: false } : {}) } : null);
   const choices = result ? rowChoices(result.lang1, result.lang2, result.standard).map((v) => ({ value: v, label: v === ORIGINAL_ROW ? "原文（上傳的字幕）" : v })) : [];
   // CCY 深藍字只在有馬來文時才給選
   const canColor = !!result && [result.lang1, result.lang2].includes(MS);

@@ -423,7 +423,8 @@ function plainUnits(raw: string): string {
 function numbersIn(raw: string): Set<number> {
   const text = plainUnits(raw);
   const plain = normalizeForCompare(text);
-  const money = plain.replace(/(\d+)\s*塊\s*半/g, "$1.5").replace(/(\d+)\s*塊\s*(\d)(?!\d)/g, "$1.$2");
+  // 前後留空格：「兩塊半 五塊半」連著講，不能黏成 2.55.5
+  const money = plain.replace(/(\d+)\s*塊\s*半/g, " $1.5 ").replace(/(\d+)\s*塊\s*(\d)(?!\d)/g, " $1.$2 ");
   const out = new Set<number>((`${plain} ${money}`.match(/\d+(?:\.\d+)?/g) ?? []).map(Number));
   // 省略單位的講法：一千五是 1500、兩百八是 280、三萬二是 32000
   // 「六點三十」也可能是時間：6 和 30

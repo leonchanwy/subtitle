@@ -1,6 +1,6 @@
 import { type JSX, useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, useLeaveWarning } from "../components";
-import { IconArrowLeft, IconArrowRight, IconCheck, IconClock, IconDownload, IconEye, IconGear, IconGlobe, IconList, IconMic, IconPause, IconPerson, IconPlay, IconReplay, IconSparkle, IconStyle, IconUpload } from "../icons";
+import { IconArrowLeft, IconArrowRight, IconCheck, IconClock, IconDownload, IconEye, IconGear, IconGlobe, IconList, IconMic, IconPause, IconPerson, IconPlay, IconReplay, IconSparkle, IconStyle, IconUpload, IconFilm, IconLandscape, IconPortrait } from "../icons";
 import { askNotify } from "../lib/notify";
 import { AudioReadError, decodeToMono16k, encodeWav } from "../lib/audio";
 import { formatClock, parseRanges, rangesSeconds } from "../lib/ranges";
@@ -55,6 +55,7 @@ import {
   optionsFromPreset,
   presetsFor,
   variantPairs,
+  isCcy,
 } from "../lib/presets";
 import type { Card } from "../lib/cards";
 import { type ShortLook } from "../lib/shortStyle";
@@ -82,6 +83,7 @@ import {
   promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
+import { breakerFor, thirdAgain } from "../lib/pipeline/breaks";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
@@ -100,6 +102,10 @@ const PLAN_KEY = "atsub.plan";
 const FLEX_KEY = "atsub.flex";
 /** 最準確：可以等一下就讓 OpenAI 走背景折扣（同一個模型） */
 const WAIT_KEY = "atsub.wait";
+/** 短片另外記：一分鐘只差一美分，不值得等十幾分鐘，預設現在就要 */
+const WAIT_SHORT_KEY = "atsub.wait.short";
+/** 選過短片是哪一種（節目剪出來的、原創的）：沒選過就在準備頁直接問，選過就記住 */
+const SHORT_PICKED_KEY = "atsub.shortPicked";
 /** 準備頁的設定打開著沒有；校對用「看一遍」還是整份清單 */
 const SETUP_KEY = "atsub.setupOpen";
 const VIEW_KEY = "atsub.proofView";
@@ -109,6 +115,12 @@ const WAITS: { value: WaitChoice; label: string; sub: string; hint: string }[] =
   { value: "now", label: "現在就要", sub: "原價", hint: "幾分鐘就好。" },
   { value: "2h", label: "等一下", sub: "AI 打 7 折", hint: "一樣準。通常 15–25 分鐘，最久 2 小時；等的時候可以關掉分頁，回來選同一支影片接著拿。" },
   { value: "8h", label: "放過夜", sub: "AI 打 6 折", hint: "一樣準。最久 8 小時，下班前送出去，隔天回來選同一支影片接著拿。" },
+];
+/** 第一次做短片時問的：兩種的寫法差很多。最後一張只有看不出直橫式的檔案才出現（聲音檔、解不開畫面的影片） */
+const SHORT_CARDS: { id: PresetId; icon: React.ReactNode; label: string; tip: string }[] = [
+  { id: "short-show", icon: <IconFilm size={24} />, label: "節目短片", tip: "從 CCY 長片剪出來的，寫法和長片一樣" },
+  { id: "short-creative", icon: <IconSparkle size={24} />, label: "創作短片", tip: "原創 Reels、Shorts，照講的話寫，保留英文" },
+  { id: "long", icon: <IconLandscape size={24} />, label: "不是短片", tip: "照一般長片做" },
 ];
 /** 之前付過錢的：只有轉錄（重寫字幕），或連送出去的工作、當時的設定都有（停下來、關掉分頁再接著做） */
 type Prior = Pick<PendingRun, "key" | "got"> & Partial<PendingRun>;
@@ -123,7 +135,8 @@ const lastPresetOf = (k: VideoKind): PresetId => {
 /** 節目名：每個風格各記一個 */
 const showKey = (id: string) => `atsub.showName.${id}`;
 /** CCY 長影片常混講華文、馬來文和英文，預設用混講（ElevenLabs 會加馬來文當第二語言，Gemini 兩種語言都列） */
-const defaultLanguage = (id: PresetId) => (id === "ccy-long" ? MIXED : "zh");
+// 短片常常華文、馬來文、英文混著講：指定「中文」會把整句馬來文聽錯
+const defaultLanguage = (id: PresetId) => (id === "long" ? "zh" : MIXED);
 const RECOMMENDED_ORDER: ProviderId[] = ["elevenlabs", "gemini", "groq", "xai", "azure", "openai"];
 /** 選的主稿沒有 key 時，照這個順序找有 key 的（準的排前面） */
 const MAIN_ORDER: ProviderId[] = ["elevenlabs", "gemini", "azure", "xai", "groq", "openai"];
@@ -142,14 +155,14 @@ const MARKS: Record<ProviderId, string> = { elevenlabs: "EL", gemini: "Ge", groq
 type StepDef = { n: number; label: string; icon: React.ReactNode; beta?: boolean };
 /**
  * 剪輯只出手三次：交出去（影片、人名，按開始）→ 看一遍（播到沒把握的句子自動停）→ 下載（進 Premiere）。
- * 短影片在看一遍和下載之間多一個「字卡」步驟。
+ * 短影片一樣三步；「字卡」（第 3 步，Beta）要用才從下載頁打開，打開時才出現在步驟列。
  */
-function stepsFor(kind: VideoKind): StepDef[] {
+function stepsFor(kind: VideoKind, cards = false): StepDef[] {
   const head: StepDef[] = [
     { n: 1, label: "準備", icon: <IconUpload size={18} /> },
     { n: 2, label: "看一遍", icon: <IconEye size={18} /> },
   ];
-  if (kind === "short") return [...head, { n: 3, label: "字卡", icon: <IconSparkle size={18} />, beta: true }, { n: 4, label: "下載", icon: <IconDownload size={18} /> }];
+  if (kind === "short") return [...head, ...(cards ? [{ n: 3, label: "字卡", icon: <IconSparkle size={18} />, beta: true }] : []), { n: 4, label: "下載", icon: <IconDownload size={18} /> }];
   return [...head, { n: 3, label: "下載", icon: <IconDownload size={18} /> }];
 }
 const MAX_STEP = 4;
@@ -289,7 +302,7 @@ export default function Transcribe() {
   const [chosenModel, setModel] = useState(chosenProvider.models[0].id);
   const [language, setLanguage] = useState<string>(() => defaultLanguage(initialPreset));
   // CCY 長影片：不管語言選什麼，都標出每句講的語言（講馬來文、英文的句子在翻譯步驟補中文意思）
-  const mixed = language === MIXED || presetId === "ccy-long";
+  const mixed = language === MIXED || isCcy(presetId);
   const [prompt, setPrompt] = useState("繁體！");
   const [glossary, setGlossaryState] = useState<Glossary>(() => loadGlossary(initialPreset));
   const [names, setNames] = useState("");
@@ -303,7 +316,12 @@ export default function Transcribe() {
   // 交給 AI 時用哪個方案：最準確、平衡（一次寫定稿）或分步；每個風格都能選
   const [wantPlan, setWantPlanState] = useState<FlowPlan>(() => stored<FlowPlan>(PLAN_KEY, (v) => v in PLAN_LABEL, "best"));
   const [flex, setFlexState] = useState<boolean>(() => stored<string>(FLEX_KEY, (v) => v === "on" || v === "off", "off") === "on");
-  const [wait, setWaitState] = useState<WaitChoice>(() => stored<WaitChoice>(WAIT_KEY, (v) => WAITS.some((w) => w.value === v), "2h"));
+  const [waits, setWaits] = useState<Record<VideoKind, WaitChoice>>(() => {
+    const ok = (v: string) => WAITS.some((w) => w.value === v);
+    return { long: stored<WaitChoice>(WAIT_KEY, ok, "2h"), short: stored<WaitChoice>(WAIT_SHORT_KEY, ok, "now") };
+  });
+  const wait = waits[getPreset(presetId).kind];
+  const [askStyle] = useState(() => stored<string>(SHORT_PICKED_KEY, () => true, "") !== "on");
   const [extraPrompt, setExtraPrompt] = useState("");
   const [showMore, setShowMore] = useState(false);
   // 「其他做法」（分步、依停頓）要不要展開
@@ -357,6 +375,8 @@ export default function Transcribe() {
   const [runMeta, setRunMeta] = useState<RunMeta | null>(null);
   const [edits, setEdits] = useState<ProofCue[] | null>(null);
   const [minutes, setMinutes] = useState<number | null>(null);
+  /** 畫面是直的還是橫的；聲音檔、瀏覽器解不開畫面的影片（ProRes）看不出來 */
+  const [shape, setShape] = useState<"tall" | "wide" | null>(null);
   const [look, setLookState] = useState<PreviewLook>(() => loadLook(getPreset(initialPreset).kind));
   // 短影片另外加的字卡（黃色大字、人物標籤、花字）；同一支影片會從瀏覽器拿回上次的
   const [extras, setExtrasState] = useState<Card[]>([]);
@@ -406,6 +426,7 @@ export default function Transcribe() {
   // 選好檔案就讀出長度，開始前可以估算費用
   useEffect(() => {
     setMinutes(null);
+    setShape(null);
     samples.current = null;
     if (!file) return;
     let url = "";
@@ -419,6 +440,7 @@ export default function Transcribe() {
     el.onloadedmetadata = () => {
       if (Number.isFinite(el.duration) && el.duration > 0) setMinutes(el.duration / 60);
       const v = el as HTMLVideoElement;
+      if (v.videoWidth > 0 && v.videoHeight > 0) setShape(v.videoHeight > v.videoWidth ? "tall" : "wide");
       if (autoKind.current && v.videoWidth > 0 && v.videoHeight > 0) {
         const want: VideoKind = v.videoHeight > v.videoWidth ? "short" : "long";
         if (want !== kind) pickPreset(lastPresetOf(want));
@@ -443,7 +465,9 @@ export default function Transcribe() {
   const model = mainId === providerId ? chosenModel : provider.models[0].id;
   const canTranscribe = hasKeyFor(provider);
   // 方案照有哪些 key 退回；分步的流程沒填 Claude key 時，這次先用依停頓斷句，不卡住
-  const ccyLong = presetId === "ccy-long";
+  const ccyStyle = isCcy(presetId);
+  /** CCY 長片的雙語 SRT 帶深藍色字；短片的字是白的，不帶顏色 */
+  const colored = presetId === "ccy-long";
   const picked = pickPlan({ openai: keys.openai, google: keys.google }, { want: wantPlan });
   const plan = picked.plan;
   const composing = mode === "opus" && plan !== "steps";
@@ -513,15 +537,15 @@ export default function Transcribe() {
     store(VIEW_KEY, v);
   }
   function setWait(v: WaitChoice) {
-    setWaitState(v);
-    store(WAIT_KEY, v);
+    setWaits((w) => ({ ...w, [kind]: v }));
+    store(kind === "short" ? WAIT_SHORT_KEY : WAIT_KEY, v);
   }
   function setShow(v: string) {
     setShowState(v);
     store(showKey(presetId), v);
   }
   // 短影片：1 準備、2 校對、3 字卡、4 交片；長影片沒有字卡，3 是交片
-  const steps = stepsFor(kind);
+  const steps = stepsFor(kind, kind === "short" && step === 3);
   const lastStep = steps[steps.length - 1].n;
   const cardsStep = kind === "short" ? 3 : -1;
   const downloadStep = lastStep;
@@ -651,7 +675,8 @@ export default function Transcribe() {
     const next = patch === null ? null : { ...loadPresetEdits(presetId), ...patch };
     savePresetEdits(presetId, next);
     setPresetVersion((v) => v + 1);
-    if (!edits) setSegOpt(optionsFromPreset(getPreset(presetId), result?.text ?? ""));
+    // 新流程改了規則不會動到已經寫好的句子，人改過字也一樣要更新，才會提醒「要重寫才會照新的斷」
+    if (!edits || (mode === "opus" && episode)) setSegOpt(optionsFromPreset(getPreset(presetId), result?.text ?? ""));
   }
   /** 改短影片的畫面數字（字級、位置、底框） */
   function editLook(patch: Partial<Omit<ShortLook, "style">>) {
@@ -685,6 +710,16 @@ export default function Transcribe() {
   function setThird(on: boolean) {
     setThirdState(on);
     store(THIRD_KEY, on ? "on" : "off");
+  }
+  /** 帶去準備頁的「字幕規則」：把一路收著的都打開，捲到那裡 */
+  function openRules() {
+    setSetupOpen(true);
+    go(1);
+    setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(".rules-panel");
+      for (let d = el?.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
+      el?.scrollIntoView?.({ block: "center" });
+    }, 60);
   }
   function changeSeg(p: Partial<SegmentOptions>) {
     if (!okToResegment()) return;
@@ -834,6 +869,7 @@ export default function Transcribe() {
       listener: s.listenBy ? audioListener(s.listenBy, s.listenBy === "openai" ? keys.openai : keys.google) : null,
       judge: s.plan === "steps" ? claudeJudge(keys.anthropic) : null,
       composer: s.plan === "steps" ? null : makeComposer(s.plan, s),
+      breaker: s.preset.aiBreaks ? breakerFor(keys) : null,
       toTraditional: tt,
       ...(transcriptTraditional ? { transcriptTraditional } : {}),
     };
@@ -849,6 +885,7 @@ export default function Transcribe() {
         replacements: s.replacements,
         variants: variantPairs(s.preset.variants),
         style: wordingRules(s.preset),
+        aiBreaks: !!s.preset.aiBreaks,
         writing: writingOf(s.preset),
         collapseRepeats: !!s.preset.collapseRepeats,
         scriptSummary: summary.text,
@@ -984,7 +1021,7 @@ export default function Transcribe() {
     setProviderId(s.main.id);
     setModel(s.main.model);
     setWantPlanState(s.plan);
-    if (s.plan === "best") setWaitState(s.wait);
+    if (s.plan === "best") setWaits((w) => ({ ...w, [getPreset(s.presetId).kind]: s.wait }));
     setOutState(s.output ?? defaultOutput(s.presetId));
     setScript(scriptFromSave(p.script ?? undefined));
     setMode("opus");
@@ -1142,7 +1179,8 @@ export default function Transcribe() {
       setResult(r);
       go(PROOF);
     } catch (e) {
-      setError((e as Error)?.name === "AbortError" ? "已停止。" : ((e as Error)?.message ?? String(e)));
+      // 各家套件停下來時丟的錯不一樣（有的不叫 AbortError），看是不是自己按的停止
+      setError(ctrl.signal.aborted || (e as Error)?.name === "AbortError" ? "已停止。" : ((e as Error)?.message ?? String(e)));
       setPaidNote(!!s && !!paid.current?.got.main);
     } finally {
       setParked(false);
@@ -1155,7 +1193,7 @@ export default function Transcribe() {
     // 瀏覽器只在點擊當下才會問能不能跳通知
     void askNotify();
     const done = loadWork();
-    if ((edits || (!result && done && sameFile(file, done))) && !window.confirm("重新做一次會蓋掉你校對過的字幕，要繼續嗎？")) return;
+    if ((touched || (!result && done && sameFile(file, done))) && !window.confirm("重新做一次會蓋掉你校對過的字幕和寫好的翻譯，要繼續嗎？")) return;
     const s = effectiveMode === "opus" ? makeSetup() : null;
     if (!s) return start(file, null, null);
     // 這支影片之前付過錢的：按停止、關掉分頁前、換去做別支之前留下來的
@@ -1172,10 +1210,13 @@ export default function Transcribe() {
   }
   const refreshHalfway = () => void loadPendings().then((p) => !gone.current && setHalfway(p));
 
+  /** 重做會蓋掉人花過時間的東西：改過的字、AI 寫好的翻譯（補寫之後 edits 會清掉，所以也看每一句；講馬來文的句子程式先放原話，那種沒有 model） */
+  const touched = !!edits || !!episode?.lines.some((l) => l.decision?.by === "human" || (l.ms?.model && l.ms.text.trim()));
+
   /** 校對步驟按「重新交給 AI」：用已經轉錄好的結果，照現在的斷句設定重新對齊、重聽、判斷（不再轉錄） */
   async function rerunClaude(): Promise<void> {
     if (!result || effectiveMode !== "opus") return;
-    if (edits && !window.confirm("重新交給 AI 會蓋掉你在校對步驟改過的字幕，要繼續嗎？")) return;
+    if (touched && !window.confirm("重新交給 AI 會蓋掉你改過的字和寫好的翻譯，要繼續嗎？")) return;
     const ctrl = new AbortController();
     abort.current = ctrl;
     setError(null);
@@ -1191,11 +1232,23 @@ export default function Transcribe() {
       const prev = (runMeta?.settings.services as { second?: { provider: string; model: string } | null } | undefined)?.second;
       if (second && prev) s.second = { id: prev.provider as ProviderId, model: prev.model };
       const key = file ? `${transcriptKey(file, s)}#rewrite` : "";
+      // 上次按過、已經送去給 AI 寫的（關掉分頁再回來）：設定一樣就直接接著拿，不一樣先問，不要悄悄再付一次
+      const sent = file ? (await loadPendings()).find((p) => sameFile(file, p) && p.key.endsWith("#rewrite") && Object.keys(p.jobs).length) : undefined;
+      if (sent && !(sent.key === key && sameSetup(sent.setup, s))) {
+        if (!window.confirm("這支影片上次已經送去給 AI 重寫了，但現在的設定和上次不一樣。照現在的設定重寫要重新付錢，上次那份會取消。要繼續嗎？\n\n想拿上次那份：按「取消」，再按上面的「接著做」。")) return;
+        await withRunLock(file!, () => discard(sent)).catch(() => {});
+      }
+      const taken = sent && sent.key === key && sameSetup(sent.setup, s) ? sent : null;
+      // 上次 AI 斷句沒問成的（off）：重寫時再問一次
+      const { breaks, ...plain } = result;
+      const main: ChunkResult = breaks && !breaks.off ? result : plain;
       const prior: Prior | null =
         paid.current?.key === key && sameSetup(paid.current.setup, s)
           ? paid.current
-          : hasRaw
-            ? { key, got: { main: result, ...(second ? { second } : {}), ...(episode ? { heard: episode.lines } : {}) } }
+          : taken
+            ? taken
+            : hasRaw
+              ? { key, got: { main, ...(second ? { second } : {}), ...(episode ? { heard: episode.lines } : {}) } }
             : null;
       if (file) ok = await withRunLock(file, () => runNew(file, pcm, ctrl, s, prior));
     } catch (e) {
@@ -1224,7 +1277,7 @@ export default function Transcribe() {
   // 一次寫定稿的結果：校對、下載都以全中文版為主
   const composedBy = newFlow ? (runMeta?.settings.services as { composer?: { model: string } } | undefined)?.composer : undefined;
   // CCY 寫的是全中文版；一般寫法寫的就是原文
-  const zhMain = !!composedBy && (episode!.zhMain ?? (runMeta?.settings.writing ? runMeta.settings.writing !== "general" : writingOf(getPreset(normalizePresetId(runMeta?.settings.preset) ?? presetId)) === "ccy"));
+  const zhMain = !!composedBy && (episode!.zhMain ?? (runMeta?.settings.writing ? runMeta.settings.writing !== "general" : (normalizePresetId(runMeta?.settings.preset) ?? presetId) === "ccy-long"));
   const row: CueRow = zhMain ? "zh" : "source";
   const autoCues = useMemo<ProofCue[]>(() => (newFlow ? linesToCues(episode!.lines, { mixed, row }) : result ? buildCues(result, segOpt) : []), [newFlow, episode, mixed, row, result, segOpt, rules, preset]); // eslint-disable-line react-hooks/exhaustive-deps
   const cues: ProofCue[] = edits ?? autoCues;
@@ -1440,7 +1493,7 @@ export default function Transcribe() {
     // 雙語：第二行換成選的語言（其他格式裡的雙語版固定是馬來文）
     const lang = bilingualFlow ? to : "ms";
     const lines = srtMode === "bilingual" && newFlow ? linesFor({ ...episode!, lines: locked }, lang) : locked;
-    const text = linesToSrt(lines, srtMode, { ...(srtMode === "bilingual" && bilingualFlow ? { to: lang, zhRow: zhMain || ccyLong ? ("zh" as const) : ("source" as const), ...(out.kind === "to" && !out.withZh ? { rows: ["ms" as const] } : {}) } : {}), ...(color ? { color } : {}) });
+    const text = linesToSrt(lines, srtMode, { ...(srtMode === "bilingual" && bilingualFlow ? { to: lang, zhRow: zhMain || ccyStyle ? ("zh" as const) : ("source" as const), ...(out.kind === "to" && !out.withZh ? { rows: ["ms" as const] } : {}) } : {}), ...(color ? { color } : {}) });
     const suffix = srtMode === "zh" ? "_中文" : srtMode === "bilingual" ? (out.kind === "to" && !out.withZh ? `_${toName}` : "_雙語") : "";
     downloadText(text, `${name}${suffix}.srt`);
     setDownloaded(true);
@@ -1453,7 +1506,7 @@ export default function Transcribe() {
     const lines = lockAll();
     handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, // 逐句翻譯那一頁只做中文和馬來文：CCY 或華馬混講才帶過去，其他到一般翻譯頁自己選語言
       // 選了中文但這份還是原文（Claude 分步）：接到能只補外語句的那一頁
-      newFlow && episode && (mixed || ccyLong || (out.kind === "zh" && !zhMain)) ? { episode: { ...episode, to: undefined, other: undefined, lines: linesFor({ ...episode, lines }, "ms"), ...(zhMain ? { zhMain: true } : {}) } } : undefined);
+      newFlow && episode && (mixed || ccyStyle || (out.kind === "zh" && !zhMain)) ? { episode: { ...episode, to: undefined, other: undefined, lines: linesFor({ ...episode, lines }, "ms"), ...(zhMain ? { zhMain: true } : {}) } } : undefined);
   }
   /** 結果檔（測試模式下載的、整集也可以下載）：各家候選、對齊、分歧、第三家、Opus 的選擇和理由、最後原文、用量。不含任何 key */
   function downloadRunResult() {
@@ -1480,7 +1533,7 @@ export default function Transcribe() {
   const usesRoles = useMemo(() => new Set((cues as ShortCue[]).map((c) => c.role ?? "host")).size > 1, [cues]);
   function downloadPremiere() {
     if (!preset.look || !shortCards.length) return;
-    downloadZip(buildPremiereZip(shortCards, { frameRate: { fps }, baseName: name, look: preset.look }), `${name}_premiere.zip`);
+    downloadZip(buildPremiereZip(shortCards, { frameRate: { fps }, baseName: name, look: preset.look, dialogMax: { chars: preset.maxChars, count: displayLength } }), `${name}_premiere.zip`);
   }
   const overCount = cues.filter((c) => displayLength(c.text) > segOpt.maxChars).length;
   const pending = cues.filter(needsCheck).length;
@@ -1495,7 +1548,20 @@ export default function Transcribe() {
   const oldNames = Array.isArray(runMeta?.settings.names) ? (runMeta!.settings.names as string[]) : null;
   const newNames = newFlow && oldNames ? episodeNames(names).filter((n) => !oldNames.includes(n)) : [];
   const canRewrite = newFlow && effectiveMode === "opus" && !!result && (result.words.length > 0 || result.segments.length > 0);
-  const rewriteUsd = composing && composeWith && newFlow ? composeCostFor(episode!.lines.length, runMinutes ?? 0, composeWith.model, { flex: useFlex, window: useWait ?? undefined }) : null;
+  /** 三分鐘以內、又看不出直橫式：可能是短片，每次都問（選過也問，不然會悄悄照上次的長片做） */
+  const unknownShort = !!file && minutes !== null && minutes <= 3 && shape === null;
+  // 照現在的風格和規則重寫會怎麼斷（和 runNew 用同一組算法）
+  const nextSeg = optionsFromPreset(preset, result?.text || result?.words.map((w) => w.text).join("") || "");
+  /** 重寫時第三家要不要再聽一次（見 thirdAgain）；影片長度還不知道就算不出多少錢，但還是要說 */
+  const recut = newFlow && useThird && thirdAgain({ lines: episode!.lines, ran: runSeg, next: nextSeg, main: result, aiBreaks: !!preset.aiBreaks });
+  const againUsd = recut ? sttCost("openai", GPT_TRANSCRIBE_MODEL, runMinutes ?? 0) : 0;
+  const rewriteUsd = !newFlow
+    ? null
+    : composing && composeWith
+      ? composeCostFor(episode!.lines.length, runMinutes ?? 0, composeWith.model, { flex: useFlex, window: useWait ?? undefined })
+      : runMinutes
+        ? judgeCost(runMinutes, judgeWith) + (listenBy ? (listenCost(runMinutes, LISTEN_MODELS[listenBy]) ?? 0) : 0)
+        : null;
   const judged = newFlow ? episode!.lines.filter((l) => l.decision?.by === "opus").length : 0;
   const runWarnings = newFlow ? [...metaWarnings(runMeta), ...(metaStopped(runMeta) ? [metaStopped(runMeta)!] : [])] : [];
   const testRanges = newFlow && episode!.ranges?.length ? episode!.ranges : null;
@@ -1536,19 +1602,15 @@ export default function Transcribe() {
           terms: provider.supportsTerms && sttTerms.length > 0,
         }).total,
     );
-  /** 看完之後的下一步：字卡（短片）、寫馬來文、或直接下載 */
+  /** 看完之後的下一步：寫馬來文、或直接下載 */
   const needMalay = bilingualFlow && (malay.missing > 0 || malay.stale > 0);
   const malayUsd = useMemo(() => (needMalay && step === PROOF ? malayCost(trLines, { presetId, glossary, people: episodePeople, keys, fromZh: zhMain, to }) : null), [needMalay, step, trLines, presetId, glossary, episodePeople, keys, zhMain, to]);
-  const proofNext =
-    kind === "short"
-      ? { label: "下一步：字卡", icon: <IconSparkle size={22} /> }
-      : needMalay
+  const proofNext = needMalay
         ? { label: `寫${toName}`, icon: <IconGlobe size={22} />, hint: `下一步自動寫${toName}${malayUsd ? `，${aboutUsd(malayUsd).trim()}` : ""}，一兩分鐘。` }
         : { label: "去下載", icon: <IconDownload size={22} /> };
   function nextFromProof() {
-    // 短片下一步是字卡，還沒說要寫馬來文
-    autoMalay.current = kind !== "short" && bilingualFlow;
-    go(kind === "short" ? cardsStep : downloadStep);
+    autoMalay.current = bilingualFlow;
+    go(downloadStep);
   }
   /** 下載頁：選好的那一種放大按鈕，其他格式收起來 */
   const fold = (children: JSX.Element) =>
@@ -1565,7 +1627,7 @@ export default function Transcribe() {
           { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: `錯字最少・AI 聽著聲音寫`, price: `連轉錄${planPrice("best")}`, best: true },
           { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: `更便宜，錯字多一些`, price: `連轉錄${planPrice("saver")}` },
         ] as const),
-    { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyLong ? "分步：先定原話版，全中文版另外翻" : "只判斷有疑問的句子", price: per((m) => judgeCost(m, judgeWith)) },
+    { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyStyle ? "分步：先定原話版，全中文版另外翻" : "只判斷有疑問的句子", price: per((m) => judgeCost(m, judgeWith)) },
     { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "在你的電腦上算，馬上好", price: "免費" },
   ];
   // 只擺最準確和平衡兩張；分步和依停頓收在「其他做法」，選著其中一個時自動打開
@@ -1706,6 +1768,35 @@ export default function Transcribe() {
                   setRangesText("");
                 }}
               />
+            {file && ((askStyle && kind === "short") || unknownShort) && (
+              <div className="names-field">
+                <span className="names-label">
+                  <IconPortrait size={20} />
+                  <span>這支短片是？</span>
+                </span>
+                <div className={`output-cards ${unknownShort ? "" : "two"}`} role="radiogroup" aria-label="這支短片是哪一種">
+                  {SHORT_CARDS.filter((c) => c.id !== "long" || unknownShort).map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={c.id === "long" ? kind === "long" : presetId === c.id}
+                      className={`output-card ${(c.id === "long" ? kind === "long" : presetId === c.id) ? "selected" : ""}`}
+                      disabled={running}
+                      onClick={() => {
+                        pickPreset(c.id === "long" ? lastPresetOf("long") : c.id);
+                        // 「不是短片」只說明這一支，下次真的放短片還是要問
+                        if (c.id !== "long") store(SHORT_PICKED_KEY, "on");
+                      }}
+                    >
+                      {c.icon}
+                      <strong>{c.label}</strong>
+                      <small>{c.tip}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="names-field">
               <span className="names-label">
                 <IconGlobe size={20} />
@@ -2209,7 +2300,10 @@ export default function Transcribe() {
             <div className="rewrite-card">
               <span>
                 <strong>{outStale ? `輸出語言改成「${outputName(out)}」了？` : newNames.length ? `補了人名「${newNames.join("、")}」？` : "只想改人名或字幕寫法？"}</strong>
-                <small>用已經轉錄好的結果重寫就好，不再付轉錄費{rewriteUsd != null ? `，${aboutUsd(rewriteUsd)}` : ""}。</small>
+                <small>
+                  {recut ? "用已經轉錄好的結果重寫；做法或斷句和上次不同，第三家（GPT Transcribe）可能要再聽一次" : "用已經轉錄好的結果重寫就好，不再付轉錄費"}
+                  {rewriteUsd != null && runMinutes ? `，${recut ? "最多" : ""}${aboutUsd(rewriteUsd + (againUsd ?? 0)).trim()}` : ""}。
+                </small>
               </span>
               <button className={newNames.length || outStale ? "btn primary" : "btn"} onClick={rerunClaude}>
                 只重寫字幕
@@ -2321,7 +2415,7 @@ export default function Transcribe() {
           {view === "list" && <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />}
           <SubtitlePreview
             key={take}
-            watch={view === "watch" ? { issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
+            watch={view === "watch" ? { issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
             file={file}
             cues={cues}
             onChange={onCues}
@@ -2347,6 +2441,14 @@ export default function Transcribe() {
             }}
           />
           {view === "list" && <Advanced title="斷句設定" summary={`每句最多 ${segOpt.maxChars} 字、${segOpt.maxDuration} 秒${overCount ? ` · ${overCount} 句超過字數` : ""}`}>
+            {newFlow ? (
+              <p className="hint">
+                這份字幕已經寫好了。想讓每句短一點、長一點：先改字幕規則，再按「只重寫字幕」。
+                <button type="button" className="btn small" style={{ marginLeft: 8 }} onClick={openRules} disabled={running}>
+                  去改字幕規則
+                </button>
+              </p>
+            ) : (
             <div className="seg-controls">
               <label className="mini">
                 <span>每句最多 {segOpt.maxChars} 字</span>
@@ -2370,6 +2472,7 @@ export default function Transcribe() {
                 </button>
               )}
             </div>
+            )}
           </Advanced>}
           <div className="wizard-nav">
             <button className="btn" onClick={() => go(1)} disabled={running}>
@@ -2400,17 +2503,9 @@ export default function Transcribe() {
           </div>
           <CardsStep file={file} preset={preset} cues={cues as ShortCue[]} onCues={(c) => onCues(c as ProofCue[])} extras={extras} onExtras={setExtras} apiKey={keys.anthropic} terms={rules.terms} />
           <div className="wizard-nav">
-            <button className="btn" onClick={() => go(PROOF)}>
-              上一步
-            </button>
-            <button
-              className="btn primary"
-              onClick={() => {
-                autoMalay.current = bilingualFlow;
-                go(downloadStep);
-              }}
-            >
-              {needMalay ? `下一步：寫${toName}` : "下一步：下載"}
+            <span />
+            <button className="btn primary" onClick={() => go(downloadStep)}>
+              回到下載
               <IconArrowRight size={18} />
             </button>
           </div>
@@ -2448,14 +2543,23 @@ export default function Transcribe() {
                 onLeft={setMalayLeft}
               />
               <div className="final" aria-label="下載的字幕">
-                <button className={malayLeft ? "btn big" : "btn primary big"} onClick={() => downloadSrt("bilingual", ccyLong ? CCY_COLOR : undefined)} disabled={malay.missing > 0 || translating}>
+                <button className={malayLeft ? "btn big" : "btn primary big"} onClick={() => downloadSrt("bilingual", colored ? CCY_COLOR : undefined)} disabled={malay.missing > 0 || translating}>
                   <IconDownload size={24} />
                   {out.kind === "to" && !out.withZh ? `下載${toName} SRT` : "下載雙語 SRT"}
                 </button>
                 <small>
-                  {malay.missing > 0 ? `${toName}寫好就能下載。` : malay.stale > 0 ? `有 ${malay.stale} 句改過中文，${toName}還沒更新。` : out.kind === "to" && !out.withZh ? `只有${toName}一行。` : ccyLong && to === "ms" ? "中文在上、馬來文在下，和 CCY 定稿的格式一樣。" : `${zhMain || ccyLong || needZh ? "中文" : "原文"}在上、${toName}在下。`}
+                  {malay.missing > 0 ? `${toName}寫好就能下載。` : malay.stale > 0 ? `有 ${malay.stale} 句改過中文，${toName}還沒更新。` : out.kind === "to" && !out.withZh ? `只有${toName}一行。` : ccyStyle && to === "ms" ? "中文在上、馬來文在下，和 CCY 定稿的格式一樣。" : `${zhMain || ccyStyle || needZh ? "中文" : "原文"}在上、${toName}在下。`}
                 </small>
               </div>
+              {kind === "short" && zhMain && (
+                <div className="final second">
+                  <button className="btn" onClick={() => downloadSrt("zh")} disabled={translating}>
+                    <IconDownload size={18} />
+                    下載中文 SRT
+                  </button>
+                  <small>只有中文一行，給全華語版用。</small>
+                </div>
+              )}
               <p className="hint">放進 Premiere：檔案 &gt; 讀入，選下載的 SRT，再拖到時間軸、套上字幕樣式。</p>
               <Advanced title="其他格式" summary="全中文、原話、不加顏色、純文字">
                 <div className="srt-outputs">
@@ -2623,11 +2727,13 @@ export default function Transcribe() {
             </>
           )}
           {preset.look && (
+            <Advanced title="字卡（Beta）" summary={extras.length ? `已加 ${extras.length} 張` : "黃色大字、人名標籤，匯出給 Premiere"}>
             <div className="premiere-export">
-              <p className="next-title">
-                匯出給 Premiere <span className="pill beta">Beta</span>
-              </p>
               <div className="actions">
+                <button className="btn" onClick={() => go(cardsStep)} disabled={translating}>
+                  <IconSparkle size={18} />
+                  {extras.length ? "改字卡" : "加字卡"}
+                </button>
                 <button className="btn" onClick={downloadPremiere} disabled={!shortCards.length}>
                   下載 Premiere 字卡包（.zip）
                 </button>
@@ -2658,6 +2764,7 @@ export default function Transcribe() {
                 <li>完整試做步驟和要回報的事項在 repo 的 web/docs/premiere-export.md。</li>
               </ol>
             </div>
+            </Advanced>
           )}
           <div className="wizard-nav">
             <button className="btn" onClick={() => go(PROOF)} disabled={translating}>

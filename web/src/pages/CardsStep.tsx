@@ -7,7 +7,7 @@ import { type BigUse, type Card, COLORS, ROLE_COLORS, ROLE_LABELS, type Role, ty
 import { type CardSuggestion, acceptSuggestion, suggestCards } from "../lib/cardsAi";
 import { aboutUsd, cardsAiCost } from "../lib/cost";
 import { friendlyError } from "../lib/llm";
-import type { Preset } from "../lib/presets";
+import { type Preset, displayLength } from "../lib/presets";
 import { BIG_USE_LABELS, KIND_SHORT, type ShortCue, VARIETY_LABELS, changeKind, kindValue, kindsFor, makeCard, resolveCards } from "../lib/shortCards";
 import { CANVAS } from "../lib/cards";
 import { CREATIVE_LOOK } from "../lib/shortStyle";
@@ -106,7 +106,7 @@ export default function CardsStep({
   const end = Math.max(duration, cues[cues.length - 1]?.end ?? 0, ...extras.map((c) => c.end));
   const cards = useMemo(() => resolveCards(cues, extras), [cues, extras]);
   const roles = useMemo(() => new Set(cues.map((c) => c.role ?? "host")).size > 1, [cues]);
-  const checks = useMemo(() => checkCards(cards, { style, dialogPosition: { x: CANVAS.width / 2, y: look.dialogY } }), [cards, style, look.dialogY]);
+  const checks = useMemo(() => checkCards(cards, { style, dialogMax: { chars: preset.maxChars, count: displayLength }, dialogPosition: { x: CANVAS.width / 2, y: look.dialogY } }), [cards, style, preset.maxChars, look.dialogY]);
   const cost = cardsAiCost(end, cues.length);
 
   function seek(t: number) {

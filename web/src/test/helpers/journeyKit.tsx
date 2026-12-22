@@ -59,10 +59,10 @@ export function install() {
     keepFile(null);
   });
 }
-export type Calls = { eleven: number; gemini: number; openai: number; compose: string[]; listen: number; judge: number; translate: { id: string; need?: string[]; text?: string; zh?: string }[][]; other: string[] };
+export type Calls = { breaks: number; eleven: number; gemini: number; openai: number; compose: string[]; listen: number; judge: number; translate: { id: string; need?: string[]; text?: string; zh?: string }[][]; other: string[] };
 export type Api = { said: () => Said; zh?: Record<number, string>; src?: Record<number, string> };
 export function api(o: Api): Calls {
-  const c: Calls = { eleven: 0, gemini: 0, openai: 0, compose: [], listen: 0, judge: 0, translate: [], other: [] };
+  const c: Calls = { breaks: 0, eleven: 0, gemini: 0, openai: 0, compose: [], listen: 0, judge: 0, translate: [], other: [] };
   const toks = (t: string) => t.match(/[A-Za-z']+|\S/g)!;
   const write = (sys: string) => (n: number, heard: string) => {
     const general = sys.includes("不要翻譯");
@@ -120,6 +120,13 @@ export function api(o: Api): Calls {
         const items = JSON.parse(gtext.split("翻譯以下字幕 (JSON):\n")[1].split("\n\n")[0]) as { id: string; need?: string[]; needZh?: boolean }[];
         c.translate.push(items as never);
         return json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ items: items.map((it) => ({ id: it.id, t: `Trans ${it.id}`, ...(it.need?.includes("ms") ? { ms: `Terjemahan ${it.id}` } : {}), ...(it.need?.includes("zh") ? { zh: "中文意思" } : {}) })) }) }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } });
+      }
+      // AI 斷句：照停頓和換人的記號切
+      if (gpt && JSON.stringify(body.messages ?? "").includes("只決定在哪裡換行")) {
+        c.breaks++;
+        const user = String(body.messages[1].content?.[0]?.text ?? body.messages[1].content);
+        const text = JSON.stringify({ lines: user.split(/[|‖⇄]/) });
+        return json({ id: "c", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20 } });
       }
       if (/api\.openai\.com|googleapis/.test(url) && !gpt) return globalThis.fetch(input, init);
       const claude = (text: string) => json({ id: "m", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text }], stop_reason: "end_turn", usage: { input_tokens: 100, output_tokens: 20 } });

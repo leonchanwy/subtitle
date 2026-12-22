@@ -1,7 +1,7 @@
 // 「看一遍」：像看片一樣播整集，播到要人看的句子自動停下來。
 // 這裡只有判斷，不碰畫面和播放器，之後可以整塊搬進 Premiere 插件。
 import type { Issue } from "./checks";
-import { type ProofCue, SPEEDS, needsCheck, otherHearings } from "./proofread";
+import { type ProofCue, SPEEDS, needsCheck as cueNeedsCheck, otherHearings } from "./proofread";
 
 /**
  * 交片前檢查裡，值得停下來給人看的種類。
@@ -25,8 +25,12 @@ function whyCheck(c: ProofCue): string {
   return otherHearings(c).length ? "幾種聽法不一樣" : "AI 對這句沒把握";
 }
 
-/** 哪幾句要停、為什麼：AI 沒把握的，加上檢查找到的；看過的不再停 */
-export function stopsFor(cues: ProofCue[], issues: Issue[], done: ReadonlySet<string> = new Set()): Map<number, string> {
+/**
+ * 哪幾句要停、為什麼：AI 沒把握的，加上檢查找到的；看過的不再停。
+ * askLang：分不出是哪種語言要不要停。只有之後要補中文意思、要翻譯才有差；字幕就是照原話寫的話，「OK」是哪種語言沒有人在乎。
+ */
+export function stopsFor(cues: ProofCue[], issues: Issue[], done: ReadonlySet<string> = new Set(), askLang = true): Map<number, string> {
+  const needsCheck = (c: ProofCue) => cueNeedsCheck(askLang || !c.langUnsure ? c : { ...c, langUnsure: false });
   const why = new Map<number, string[]>();
   const add = (i: number, msg: string) => {
     const list = why.get(i) ?? [];

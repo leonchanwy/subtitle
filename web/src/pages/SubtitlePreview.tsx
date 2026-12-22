@@ -212,6 +212,8 @@ export default function SubtitlePreview({
     /** 說過沒問題的句子（lib/watch.ts 的 stopKey），存在存檔裡，下次不再停 */
     ok: ReadonlySet<string>;
     onOk: (key: string) => void;
+    /** 分不出是哪種語言的句子要不要停下來問 */
+    askLang: boolean;
     next: WatchNext;
   };
 }) {
@@ -1035,7 +1037,7 @@ export default function SubtitlePreview({
 
   // ---------- 看一遍 ----------
 
-  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, watch.ok) : new Map<number, string>()), [watching, cues, watch?.issues, watch?.ok]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, watch.ok, watch.askLang) : new Map<number, string>()), [watching, cues, watch?.issues, watch?.ok, watch?.askLang]); // eslint-disable-line react-hooks/exhaustive-deps
   const lastEnd = cues[cues.length - 1]?.end ?? 0;
   /** 影片和聲音都播不了：沒辦法自動停，改成一句一句直接問 */
   const dead = !!mediaError && !fallback;
@@ -1061,6 +1063,10 @@ export default function SubtitlePreview({
     const el = document.activeElement as HTMLElement | null;
     if (el && !media.current?.closest(".preview-wrap")?.contains(el)) el.blur?.();
   }
+  // 從別頁點選單回來：焦點還在那個連結上，空白鍵會變成捲頁面
+  useEffect(() => {
+    if (watching) leaveOutside();
+  }, [watching]); // eslint-disable-line react-hooks/exhaustive-deps
   watchTick.current = (el) => {
     if (!watch) return;
     const now = el.currentTime;
@@ -1107,6 +1113,9 @@ export default function SubtitlePreview({
       return watchFinish();
     }
     if (from !== undefined && Math.abs(el.currentTime - from) > 0.3) seekTo(from);
+    // 手機要先往下捲才按得到「開始看」：影片被捲到上面去了就捲回來
+    const stage = el.closest<HTMLElement>(".stage");
+    if (stage && stage.getBoundingClientRect().top < 0) stage.scrollIntoView?.({ block: "start" });
     lastT.current = el.currentTime;
     el.playbackRate = speedRef.current;
     playMedia(el);

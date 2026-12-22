@@ -141,7 +141,7 @@ export type Episode = {
 export type StageName = "transcribe-main" | "transcribe-second" | "align" | "glossary" | "relisten" | "judge" | "lock" | "translate-zh" | "translate-ms" | "qc";
 
 /** 用量清單的步驟：流程的各階段，加上開始前的腳本整理（不是流程階段，不算進階段紀錄） */
-export type UsageStage = StageName | "script";
+export type UsageStage = StageName | "script" | "breaks";
 
 // ---------- 轉錄結果交給核心模組的格式 ----------
 

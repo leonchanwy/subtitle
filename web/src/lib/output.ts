@@ -1,7 +1,7 @@
 // 字幕要什麼語言（準備頁第一個要選的）：原文、中文、或翻譯成其他語言（可以上面加一行中文）。
 // 不碰畫面，之後可以整塊搬進 Premiere 插件。
 import type { Preset, PresetId } from "./presets";
-import { writingOf } from "./presets";
+import { isCcy, writingOf } from "./presets";
 
 export type OutLang = "ms" | "en" | "id" | "ja" | "ko" | "th" | "vi" | "yue" | "de" | "fr" | "es";
 export type Output =
@@ -28,8 +28,8 @@ export const OUT_LANGS: { value: OutLang; label: string; cps: number; max: numbe
 ];
 export const outLang = (v: OutLang) => OUT_LANGS.find((l) => l.value === v) ?? OUT_LANGS[0];
 
-/** 沒選過時：CCY 長影片的定稿是中文加馬來文，其他照原文 */
-export const defaultOutput = (id: PresetId): Output => (id === "ccy-long" ? { kind: "to", lang: "ms", withZh: true } : { kind: "source" });
+/** 沒選過時：CCY 長影片、節目短片的定稿是中文加馬來文，其他照原文 */
+export const defaultOutput = (id: PresetId): Output => (isCcy(id) ? { kind: "to", lang: "ms", withZh: true } : { kind: "source" });
 
 export function isOutput(v: unknown): v is Output {
   const o = v as Output | null;
