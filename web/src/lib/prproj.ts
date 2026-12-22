@@ -118,13 +118,19 @@ class Collector {
         .map((i) => ({ start: i.start, end: i.end, text: i.blocks.map((b) => this.texts.get(this.blocks.get(b) ?? "") ?? "").filter(Boolean).join("\n") }))
         .filter((c) => c.text && c.end > c.start)
         .sort((a, b) => a.start - b.start);
-    const zh = (c: PrCue[]) => c.filter((x) => CJK.test(x.text)).length;
+    // 中文句最多的；一樣多就拿句數多的，再一樣就拿兩行都有（中文加馬來文）的
+    const rank = (c: PrCue[]) => [c.filter((x) => CJK.test(x.text)).length, c.length, c.filter((x) => x.text.includes("\n")).length];
+    const better = (x: PrCue[], y: PrCue[]) => {
+      const [p, q] = [rank(x), rank(y)];
+      const k = p.findIndex((v, i) => v !== q[i]);
+      return k >= 0 && p[k] > q[k];
+    };
     return this.sequences.flatMap((s) => {
       const tracks = s.refs.flatMap((r) => this.groups.get(r) ?? []).flatMap((u) => (this.tracks.has(u) ? [{ muted: this.tracks.get(u)!.muted, cues: cuesOf(u) }] : [])).filter((t) => t.cues.length);
       if (!tracks.length) return [];
       // 一個序列可能有好幾條字幕軌（舊版本、只有馬來文的）：先看沒關掉的，拿中文句最多的那條
       const live = tracks.some((t) => !t.muted) ? tracks.filter((t) => !t.muted) : tracks;
-      const best = live.reduce((a, b) => (zh(b.cues) > zh(a.cues) || (zh(b.cues) === zh(a.cues) && b.cues.length > a.cues.length) ? b : a));
+      const best = live.reduce((a, b) => (better(b.cues, a.cues) ? b : a));
       return [{ name: s.name, cues: best.cues }];
     });
   }
@@ -169,30 +175,83 @@ export async function readProject(file: Blob, o: { onProgress?: (p: number) => v
   return col.result();
 }
 
-const pairs = (t: string) => {
-  const s = Array.from(t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""));
-  const out = new Set<string>();
-  for (let i = 0; i + 1 < s.length; i++) out.add(s[i] + s[i + 1]);
-  return out;
-};
+type Timed = { start: number; end: number; text: string };
+const tokensOf = (t: string): string[] => t.toLowerCase().match(/[\u3400-\u9fff]|[\p{L}\p{N}'’]+/gu) ?? [];
+
+/** 連續幾個字（中文三個字、其他語言兩個單字）當一個記號；第幾個記號從哪一句開始 */
+function gramsOf(cues: Timed[], n: number): { grams: string[]; cue: number[] } {
+  const toks: string[] = [];
+  const at: number[] = [];
+  cues.forEach((c, i) => {
+    for (const t of tokensOf(c.text)) {
+      toks.push(t);
+      at.push(i);
+    }
+  });
+  const grams: string[] = [];
+  for (let i = 0; i + n <= toks.length; i++) grams.push(toks.slice(i, i + n).join(" "));
+  return { grams, cue: at.slice(0, grams.length) };
+}
+
+/** 這條時間軸比這一集長很多：很多支短片排在一起，只拿像的那一段 */
+const LONGER = 1.5;
+/** 至少要像幾成。別集、別的節目最多像一成多 */
+const SAME = 0.3;
 
 /**
- * 專案裡哪些序列是這一集：和 AI 寫的字幕比，內容重複得最多的。
- * 差不多像的都列出來（同一集常存好幾個版本），第一個最像；都不像回傳空的。
+ * 專案裡哪些序列是這一集：和 AI 寫的字幕比。差不多像的都列出來（同一集常存好幾個版本），第一個最像；都不像回傳空的。
+ * 好幾支短片排在同一條時間軸時，只拿這一支的句子，時間對回 AI 字幕的時間（從定稿學是照時間比的）。
  */
-export function matchSequences(seqs: PrSequence[], aiText: string): PrSequence[] {
-  const a = pairs(aiText);
-  if (!a.size) return [];
-  const scored = seqs
-    .map((s) => {
-      const b = pairs(s.cues.map((c) => c.text.split("\n").filter((l) => CJK.test(l))[0] ?? c.text).join(""));
-      let same = 0;
-      for (const x of b) if (a.has(x)) same++;
-      return { s, score: b.size ? (2 * same) / (a.size + b.size) : 0 };
-    })
-    .filter((x) => x.score >= 0.35)
-    .sort((x, y) => y.score - x.score);
-  return scored.filter((x) => x.score >= scored[0].score - 0.1).map((x) => x.s);
+export function matchSequences(seqs: PrSequence[], ai: Timed[]): PrSequence[] {
+  const zh = ai.filter((c) => CJK.test(c.text)).length * 2 > ai.length;
+  const n = zh ? 3 : 2;
+  const a = gramsOf(ai, n);
+  if (!a.grams.length) return [];
+  const where = new Map<string, number>();
+  a.grams.forEach((g, i) => where.set(g, where.has(g) ? -1 : a.cue[i]));
+  const aiSpan = ai[ai.length - 1].end - ai[0].start;
+  const line = (t: string) => {
+    const rows = t.split("\n");
+    return rows.find((l) => CJK.test(l) === zh) ?? "";
+  };
+  const scored = seqs.map((s) => {
+    const cues = s.cues.map((c) => ({ ...c, text: line(c.text) }));
+    const b = gramsOf(cues, n);
+    // 每一句有幾個記號、幾個在 AI 的字幕裡，累加起來，算任何一段都很快
+    const all = new Array<number>(cues.length + 1).fill(0);
+    const hit = new Array<number>(cues.length + 1).fill(0);
+    b.grams.forEach((g, i) => {
+      all[b.cue[i] + 1]++;
+      if (where.has(g)) hit[b.cue[i] + 1]++;
+    });
+    for (let i = 1; i <= cues.length; i++) {
+      all[i] += all[i - 1];
+      hit[i] += hit[i - 1];
+    }
+    const score = (i: number, j: number) => (2 * Math.min(hit[j] - hit[i], a.grams.length)) / (a.grams.length + all[j] - all[i]);
+    if (!cues.length || cues[cues.length - 1].end - cues[0].start <= aiSpan * LONGER + 5) return { s, score: score(0, cues.length) };
+    let best = { score: 0, i: 0, j: 0 };
+    for (let i = 0, j = 0; i < cues.length; i++) {
+      while (j < cues.length && cues[j].end <= cues[i].start + aiSpan * 1.2 + 5) j++;
+      const v = score(i, j);
+      if (v > best.score) best = { score: v, i, j };
+    }
+    // 頭尾沒有一個字對得上的句子是前後別支的
+    let { i, j } = best;
+    while (i < j && hit[i + 1] === hit[i]) i++;
+    while (j > i && hit[j] === hit[j - 1]) j--;
+    const offs: number[] = [];
+    b.grams.forEach((g, k) => {
+      const at = where.get(g);
+      if (b.cue[k] >= i && b.cue[k] < j && at !== undefined && at >= 0) offs.push(s.cues[b.cue[k]].start - ai[at].start);
+    });
+    offs.sort((x, y) => x - y);
+    const shift = offs.length ? offs[offs.length >> 1] : s.cues[i]?.start ?? 0;
+    const part = s.cues.slice(i, j).map((c) => ({ ...c, start: Math.max(0, c.start - shift), end: Math.max(0, c.end - shift) }));
+    return { s: { name: s.name, cues: part.filter((c) => c.end > c.start) }, score: score(i, j) };
+  });
+  const ok = scored.filter((x) => x.score >= SAME && x.s.cues.length).sort((x, y) => y.score - x.score);
+  return ok.filter((x) => x.score >= ok[0].score - 0.1).map((x) => x.s);
 }
 
 /** 存成 SRT（中文在上、馬來文在下照原樣） */

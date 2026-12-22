@@ -35,6 +35,16 @@ describe("批次抽專案檔的字幕", () => {
     expect(readdirSync(join(dir, "out")).sort()).toEqual(["短片__A_B.srt", "短片__A_B_2.srt", "第一集__正片_定稿.srt"].sort());
     expect(readFileSync(join(dir, "out/第一集__正片_定稿.srt"), "utf8")).toContain("00:00:09,000 --> 00:00:10,000\n正9");
   });
+  it("不同資料夾的同名專案不互相蓋掉；檔名很長的不會讓整批停下來", async () => {
+    for (const d of ["in/甲", "in/乙"]) mkdirSync(join(dir, d), { recursive: true });
+    await put("in/甲/final.prproj", projectFile({ full: [{ cues: cues(9, "甲") }] }));
+    await put("in/乙/final.prproj", projectFile({ Full: [{ cues: cues(9, "乙") }] }));
+    await put(`in/${"長".repeat(60)}.prproj`, projectFile({ ["名".repeat(90)]: [{ cues: cues(9, "丙") }] }));
+    expect(await main([join(dir, "in"), "--out", join(dir, "out")])).toBe(0);
+    const out = readdirSync(join(dir, "out"));
+    expect(out).toHaveLength(3);
+    expect(new Set(out.map((f) => readFileSync(join(dir, "out", f), "utf8").split("\n")[2][0]))).toEqual(new Set(["甲", "乙", "丙"]));
+  });
   it("沒給資料夾：說明用法", async () => {
     expect(await main([])).toBe(1);
     expect(await main(["x"])).toBe(1);

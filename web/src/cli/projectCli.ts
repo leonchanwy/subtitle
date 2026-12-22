@@ -8,7 +8,15 @@ const USAGE = "用法：node web/scripts/prproj-captions.mjs 專案檔或資料�
 
 /** Premiere 自動存檔的檔名：「片名--識別碼-日期」「片名-2026-10-15_18-24-18」。同一支片幾十份，跳過 */
 export const isAutoSave = (name: string) => /--[0-9a-f]{8}-|-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.prproj$/i.test(name);
-const safe = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "未命名";
+/** 檔名最多 255 個位元組，中文一個字 3 個：兩段各留 110 */
+const safe = (s: string) => {
+  let out = "";
+  for (const c of s.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "")) {
+    if (Buffer.byteLength(out + c) > 110) break;
+    out += c;
+  }
+  return out || "未命名";
+};
 
 async function projectsIn(path: string): Promise<string[]> {
   if (!(await stat(path)).isDirectory()) return [path];
@@ -32,6 +40,8 @@ export async function main(argv: string[]): Promise<number> {
   await mkdir(out, { recursive: true });
   let files = 0;
   let failed = 0;
+  // 不同資料夾常有同名的專案（final.prproj）：整批一起記，不互相蓋掉；Mac 的檔名不分大小寫
+  const used = new Set<string>();
   for (const f of (await Promise.all(paths.map(projectsIn))).flat()) {
     let seqs: PrSequence[];
     try {
@@ -41,12 +51,11 @@ export async function main(argv: string[]): Promise<number> {
       console.error(`${basename(f)}：${(e as Error).message}`);
       continue;
     }
-    const used = new Set<string>();
     for (const s of seqs) {
       const base = `${safe(basename(f).replace(/\.prproj$/i, ""))}__${safe(s.name)}`;
       let name = base;
-      for (let k = 2; used.has(name); k++) name = `${base}_${k}`;
-      used.add(name);
+      for (let k = 2; used.has(name.toLowerCase()); k++) name = `${base}_${k}`;
+      used.add(name.toLowerCase());
       await writeFile(join(out, `${name}.srt`), sequenceSrt(s));
       files++;
     }

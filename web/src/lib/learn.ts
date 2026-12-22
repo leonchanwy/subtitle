@@ -35,6 +35,8 @@ const NUMBER = /\d|^rm$|[〇零一二兩三四五六七八九十百千萬億]/i;
 /** 用哪個字要看在講誰、講什麼，不能記成一律替換 */
 const BY_CONTEXT = new Set([..."他她它牠祂你妳的得地在再那哪這"]);
 
+const pronouns = (t: string[]) => t.join("").match(/[他她它牠祂]/g)?.join("") ?? "";
+
 type Chunk = { from: string[]; to: string[]; before?: string; /** 再前面一個字 */ before2?: string; after?: string };
 
 /** 兩串字的不同處：連在一起的替換、刪、加合成一塊；a 是 AI、b 是定稿，附前後各一個相同的字 */
@@ -111,6 +113,8 @@ export function learnFrom(pairs: LearnPair[], o: { min?: number; /** 這個風�
         if (!c.from.length || !c.to.length || len(c.from) > MAX_LEN || len(c.to) > MAX_LEN) continue;
         if ([...c.from, ...c.to].some((x) => NUMBER.test(x))) continue;
         if (c.from.every((x) => BY_CONTEXT.has(x)) && c.to.every((x) => BY_CONTEXT.has(x))) continue;
+        // 「她們→他」「它很→他們很」：指的是誰變了，學起來會把別集的「她們」全改掉
+        if (pronouns(c.from) !== pronouns(c.to)) continue;
         const forms: [string[], string[]][] =
           len(c.from) > 1
             ? [[c.from, c.to]]

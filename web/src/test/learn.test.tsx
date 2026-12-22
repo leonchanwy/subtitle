@@ -52,6 +52,8 @@ describe("從定稿學", () => {
     no(["EP1 開始", "看 EP1 吧"], ["EP2 開始", "看 EP2 吧"]);
     no(["有三個人來", "三個人走了"], ["有四個人來", "四個人走了"]);
     no(["他說要去", "他說不要"], ["她說要去", "她說不要"]);
+    no(["昨天她們打電話過來問", "後來她們自己開了一間店"], ["昨天他打電話過來問", "後來他自己開了一間店"]);
+    no(["它很大一間", "它很好看"], ["他們很大一間", "他們很好看"]);
   });
   it("名詞表裡本來就對的名字，不會學成別人的名字", () => {
     expect(learnFrom([pair("一", ai, fin)], { terms: ["Diana"] }).learned.map((x) => x.to)).toEqual(["咖啡廳"]);
@@ -180,6 +182,23 @@ describe("從定稿學", () => {
       await wait(() => !!box.textContent?.includes("Diana → Dayana"));
       expect(parseCues((await getEntry("transcribe-b"))!.finalSrt!).map((c) => c.text)).toEqual(cues.map((c) => c[2]));
 
+      await drop(projectFile({ 第一版: [{ cues: cues.slice(0, -1) }], 第二版: [{ cues }] }));
+      await wait(() => !!box.querySelector('[aria-label="選一個版本"]'));
+      // 選版本時換頁再回來，選項還在；都不是就關掉，原本的定稿不動
+      const before = (await getEntry("transcribe-b"))!.finalSrt;
+      await act(async () => {
+        window.location.hash = "#/";
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await wait(() => !box.querySelector('[aria-label="ep2 的定稿"]'));
+      await act(async () => {
+        window.location.hash = "#/history";
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      await wait(() => !!box.querySelector('[aria-label="選一個版本"]'));
+      await act(async () => Array.from(box.querySelectorAll("button")).find((b) => b.textContent === "都不是")!.click());
+      expect(box.querySelector('[aria-label="選一個版本"]')).toBeNull();
+      expect((await getEntry("transcribe-b"))!.finalSrt).toBe(before);
       await drop(projectFile({ 第一版: [{ cues: cues.slice(0, -1) }], 第二版: [{ cues }] }));
       await wait(() => !!box.querySelector('[aria-label="選一個版本"]'));
       const pick = Array.from(box.querySelectorAll<HTMLButtonElement>('[aria-label="選一個版本"] button')).find((b) => b.textContent!.includes("第一版"))!;

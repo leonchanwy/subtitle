@@ -428,7 +428,7 @@ export function trimParticles(text: string): string {
   return text
     .replace(/(?<!哎)哎(?![呀喲哟呦唷哎叫])/g, "欸")
     .replace(/(覺得|就是|然後|因為|所以|但是|可是|其實|如果|或者)吼(?=\s|$)/g, "$1")
-    .replace(/(\S{4,}[的了啦啊])呢(?=\s|$)/g, (m, before: string) => (/^[那你我他]|[誰哪怎嗎]|什麼|幾|多少|如果|要是|假如|萬一|若是/.test(before) ? m : before))
+    .replace(/(\S{4,}[的了啦啊])呢(?=\s|$)/g, (m, before: string) => (/^[那你妳我他她它]|[誰哪怎嗎]|什麼|幾|多少|如果|要是|假如|萬一|若是/.test(before) ? m : before))
     .replace(/([的了啦])嘛(?=\s|$)/g, "$1")
     // 句尾的「啊」「哦」：兩集定稿只留兩三成，拿掉後逐字比少差 0.2–0.4 個百分點（2026-12-22）。問句（啊？）、很短的句子不動
     .replace(/(\S{3,})[啊哦](?=\s|$)/g, "$1");

@@ -321,11 +321,26 @@ export function loadPresetEdits(id: PresetId): PresetEdits {
   migrateLegacyKey(id, editKey);
   try {
     const v = JSON.parse(localStorage.getItem(editKey(id)) ?? "null") as PresetEdits | null;
-    if (v && typeof v === "object") return v;
+    if (v && typeof v === "object") return dropOldPronouns(id, v);
   } catch {
     // 用預設值
   }
   return {};
+}
+
+/**
+ * 改過用字表的人，存的是整張舊表，裡面有「她=他、它=他、牠=他」（2026-12-22 拿掉的預設）。
+ * 三條都在就是舊的預設，拿掉一次；之後自己再加回來的照留。
+ */
+function dropOldPronouns(id: PresetId, e: PresetEdits): PresetEdits {
+  const done = `${editKey(id)}.pronouns`;
+  const old = ["她=他", "它=他", "牠=他"];
+  const lines = e.variants?.split("\n") ?? [];
+  if (localStorage.getItem(done) || !old.every((o) => lines.some((l) => l.replace(/\s/g, "") === o))) return e;
+  const next = { ...e, variants: lines.filter((l) => !old.includes(l.replace(/\s/g, ""))).join("\n") };
+  localStorage.setItem(done, "1");
+  localStorage.setItem(editKey(id), JSON.stringify(next));
+  return next;
 }
 
 export function savePresetEdits(id: PresetId, e: PresetEdits | null) {
@@ -468,7 +483,7 @@ export function variantPairs(text = ""): [string, string][] {
 }
 
 /** 用字表裡屬於「習慣寫法」的左邊：自動套用就好，人自己打的不算錯，交片前檢查不列出來 */
-export const HABIT_VARIANTS = new Set(["她", "它", "牠", "喔", "囉", "咧"]);
+export const HABIT_VARIANTS = new Set(["牠", "喔", "囉", "咧"]);
 
 export function applyVariants(text: string, pairs: [string, string][]): string {
   let t = text;

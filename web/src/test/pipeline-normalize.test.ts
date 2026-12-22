@@ -44,6 +44,12 @@ describe("比對用的統一", () => {
     expect(normalizeForCompare("Diana 來了", r)).toBe(normalizeForCompare("Dayana 來了", r));
   });
 
+  it("他、她、它讀音一樣，聽寫寫哪個都不算分歧", () => {
+    expect(normalizeForCompare("她說它很好吃")).toBe(normalizeForCompare("他說他很好吃"));
+    expect(normalizeForCompare("妳好")).toBe(normalizeForCompare("你好"));
+    expect(normalizeForCompare("他們")).not.toBe(normalizeForCompare("我們"));
+  });
+
   it("比對單位：中文一字一個，英文單字和數字各一個", () => {
     expect(compareTokens("搭lrt去3.5公里")).toEqual(["搭", "lrt", "去", "3.5", "公", "里"]);
     expect(compareTokens("jom makan, kawan")).toEqual(["jom", "makan", "kawan"]);

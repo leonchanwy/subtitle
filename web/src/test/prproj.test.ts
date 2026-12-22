@@ -59,12 +59,36 @@ describe("讀 Premiere 專案檔的字幕", () => {
     c.abort();
     await expect(readProject(projectFile({ A: [{ cues: EP }] }), { signal: c.signal })).rejects.toThrow("已停止");
   });
+  /** 照字幕的句子做一份 AI 稿：每句換掉一個字，時間從 0 開始 */
+  const aiOf = (cues: [number, number, string][], t0 = 0) => cues.map(([a, b, t]) => ({ start: a - t0, end: b - t0, text: t.split("\n")[0].replace(/便當/, "便當當") }));
+  const story = (k: string, t0: number): [number, number, string][] =>
+    ["有一次我搭車去學校", "結果坐到終點站才醒", "司機問我要去哪裡", "我說我要去考試", "他馬上幫我叫計程車", "最後遲到十分鐘", "老師說下次不要睡著", "全班都在笑我"].map((t, i) => [t0 + i * 2, t0 + i * 2 + 2, k + t]);
+
   it("找這一集：同一集的幾個版本都列，別支片不列；AI 寫錯幾個字也認得", async () => {
     const seqs = await readProject(projectFile({ 別支: [{ cues: [[0, 1, "今天去爬山好不好"], [1, 2, "山上很冷要帶外套"]] }], 初剪: [{ cues: EP.slice(0, 3) }], 定稿: [{ cues: EP }] }));
-    const ai = "你們中午都吃什麼我都戴便當真的嗎外面一餐要二十塊";
-    expect(matchSequences(seqs, ai)[0].name).toBe("定稿");
-    expect(matchSequences(seqs, ai).map((s) => s.name)).not.toContain("別支");
-    expect(matchSequences(seqs, "完全不一樣的內容在講電影和音樂")).toEqual([]);
-    expect(matchSequences(seqs, "")).toEqual([]);
+    expect(matchSequences(seqs, aiOf(EP))[0].name).toBe("定稿");
+    expect(matchSequences(seqs, aiOf(EP)).map((s) => s.name)).not.toContain("別支");
+    expect(matchSequences(seqs, [{ start: 0, end: 3, text: "完全不一樣的內容在講電影和音樂" }])).toEqual([]);
+    expect(matchSequences(seqs, [])).toEqual([]);
+  });
+  it("馬來文、英文的影片放錯專案：不收（以前兩個字母一組比，什麼馬來文都像）", async () => {
+    const ms: [number, number, string][] = [[0, 2, "Hari ini kita nak pergi pasar malam"], [2, 4, "Saya nak beli satay dan air tebu"], [4, 6, "Lepas itu kita balik rumah nenek"], [6, 8, "Nenek masak sambal yang sedap sangat"]];
+    const other: [number, number, string][] = [[0, 2, "Produk ini sangat baik untuk kulit anda"], [2, 4, "Boleh dapat di semua kedai"], [4, 6, "Kita ada promosi sampai hujung bulan"], [6, 8, "Jangan lepaskan peluang ini"]];
+    expect(matchSequences(await readProject(projectFile({ 廣告: [{ cues: other }] })), aiOf(ms))).toEqual([]);
+    expect(matchSequences(await readProject(projectFile({ 廣告: [{ cues: other }], 正片: [{ cues: ms }] })), aiOf(ms)).map((s) => s.name)).toEqual(["正片"]);
+  });
+  it("好幾支短片排在同一條時間軸：只拿這一支，時間對回 AI 字幕", async () => {
+    const [a, b, c] = [story("小明", 0), story("阿姨", 30), ([["今天教大家煮咖哩", "先把洋蔥切碎", "鍋子要先燒熱", "再放椰漿下去", "小火煮二十分鐘", "最後加一點鹽"].map((t, i) => [70 + i * 2, 72 + i * 2, t] as [number, number, string])][0])];
+    const seqs = await readProject(projectFile({ 短片合輯: [{ cues: [...a, ...b, ...c] }] }));
+    const r = matchSequences(seqs, aiOf(c, 70));
+    expect(r).toHaveLength(1);
+    expect(r[0].cues.map((x) => x.text)).toEqual(c.map((x) => x[2]));
+    expect(r[0].cues[0].start).toBeCloseTo(0, 3);
+    expect(r[0].cues.at(-1)!.end).toBeCloseTo(12, 3);
+  });
+  it("兩條字幕軌句數一樣：拿中文加馬來文那條", async () => {
+    const zh = EP.map(([a, b, t]) => [a, b, t.split("\n")[0]] as [number, number, string]);
+    const bi = zh.map(([a, b, t]) => [a, b, `${t}\nBaris Melayu`] as [number, number, string]);
+    expect((await readProject(projectFile({ A: [{ cues: zh }, { cues: bi }] })))[0].cues[1].text).toContain("Baris Melayu");
   });
 });
