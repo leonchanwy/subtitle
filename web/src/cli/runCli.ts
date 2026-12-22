@@ -52,6 +52,7 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
                                         best  最準確：三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
                                         saver 平衡：價錢約三分之一，只用主稿，Gemini 聽著聲音直接寫出全中文版
                                         steps 分步的流程：重聽、Claude 判斷、通讀，先出原話版；全中文版另外用 --translate 翻
+  --flex                                不趕時間：平衡的 Gemini 走半價慢速通道（要付費額度；滿了自動改走原價）
   --organize-script                     腳本再用便宜模型整理名詞和摘要（和網站的「AI 整理」一樣；要和 --script 一起用）
   --names "阿明,Aisyah"                  這集人名（也可以給一個檔案，一行或逗號分開）
   --budget 3                            花費上限（美元，預設 3）。預估就超過不跑，執行中超過就停
@@ -108,6 +109,8 @@ export type CliArgs = {
   reread: boolean;
   /** 用哪個方案定案；null 是照有哪些 key 自動選 */
   plan: FlowPlan | null;
+  /** 平衡的方案走 Gemini 半價慢速通道 */
+  flex: boolean;
 };
 
 type Effort = "low" | "medium" | "high";
@@ -116,7 +119,7 @@ export const DEFAULT_BUDGET = 3;
 const LANGS = ["zh+ms", "zh", "ms", "en", ""];
 
 export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: false; error: string; help?: boolean } {
-  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null };
+  const a: Omit<CliArgs, "input"> = { ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
   const files: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
@@ -233,6 +236,9 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
           a.plan = v;
           break;
         }
+        case "--flex":
+          a.flex = true;
+          break;
         case "--env-file":
           a.envFile = val("key 檔路徑");
           break;
@@ -244,6 +250,7 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
       return { ok: false, error: (e as Error).message };
     }
   }
+  if (a.flex && a.plan !== "saver") return { ok: false, error: "--flex 要和 --plan saver 一起用（只有 Gemini 有半價慢速通道）" };
   if (files.length !== 1) return { ok: false, error: files.length ? `只能給一個音訊或影片檔，收到 ${files.length} 個` : "要給一個音訊或影片檔" };
   if (a.organizeScript && !a.script) return { ok: false, error: "--organize-script 要和 --script 一起用（整理的是腳本）" };
   if (a.reread && !a.reuse) return { ok: false, error: "--reread 要和 --reuse 一起用（通讀結果檔裡的句子）" };
@@ -707,7 +714,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     const picked = pickPlan(keys, { ccyLong: basePreset(a.preset).id === "ccy-long", want: a.plan });
     if (picked.note) say(picked.note);
     const composing = picked.plan !== "steps";
-    const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
+    const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, ...(a.flex ? { flex: true } : {}), ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
     let deps: RunDeps;
     try {
       deps = createDeps(keys, { ...choice, fetch: io.fetch, sleep: io.sleep });

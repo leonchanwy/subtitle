@@ -147,6 +147,8 @@ export type PipelineOptions = {
     /** 上次跑完的句子：斷句完全一樣時，沿用裡面第三家和重聽的候選，只重新判斷 */
     heard?: LineRecord[] | null;
   };
+  /** 花錢轉錄好一家就回報一次：之後失敗或按停止，下次可以放進 reuse 接著做，不用再付轉錄費 */
+  onCheckpoint?: (c: PipelineCheckpoint) => void;
   /** 挑第三家片段的參數（diverge.ts 的 pickThirdClips） */
   clipOptions?: PickOptions;
   /** 開始前估算的費用（記進結果檔對照實際用量） */
@@ -154,6 +156,9 @@ export type PipelineOptions = {
   /** 開始前已經花的（例如命令列先用 AI 整理腳本）：記進用量清單，也算進預算和 costUsd */
   priorUsage?: RunResult["usage"];
 };
+
+/** 已經付過錢的結果（main、second 是轉繁體前的原始結果，直接放進 reuse 就好） */
+export type PipelineCheckpoint = { main?: ChunkResult; second?: ChunkResult; heard?: LineRecord[] };
 
 export type PipelineRun = {
   /** 結果檔（不含任何 key） */
@@ -335,11 +340,19 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const report = () => progress("transcribe-main", names.length > 1 ? `${names.join(" 和 ")} 同時轉錄中…` : `${names[0]} 轉錄中…`, secondSpec ? (prog[0] + prog[1]) / 2 : prog[0]);
   if (!reuseMain || (secondSpec && !reuseSecond)) report();
   const [mainRaw0, secondRaw0] = await Promise.all([
-    reuseMain ? Promise.resolve(reuseMain) : deps.main.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[0] = f), report()) }),
+    reuseMain
+      ? Promise.resolve(reuseMain)
+      : deps.main.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[0] = f), report()) }).then((r) => {
+          if (r.words.length || r.segments.length) opts.onCheckpoint?.({ main: r });
+          return r;
+        }),
     reuseSecond
       ? Promise.resolve(reuseSecond)
       : secondSpec
-        ? secondSpec.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[1] = f), report()) }).catch((e: unknown) => {
+        ? secondSpec.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[1] = f), report()) }).then((r) => {
+            opts.onCheckpoint?.({ second: r });
+            return r;
+          }).catch((e: unknown) => {
             if ((e as Error)?.name === "AbortError" || signal?.aborted) throw e;
             warnings.push(`對照（${secondSpec!.label ?? secondSpec!.provider}）沒有完成，這次只用主稿：${String((e as Error)?.message ?? e).slice(0, 200)}`);
             return null;
@@ -440,6 +453,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         lines = markHintOnly(lines, hints, norm);
         lines = computeFlags(lines, flagCtx());
         usage.push({ provider: deps.third.provider, model: deps.third.model, stage: "relisten", seconds: Math.round(out.seconds * 10) / 10, costUsd: out.costUsd });
+        // 有幾段沒聽到就不留：留了下次會當成聽過，不再補聽
+        if (!out.failures.length) opts.onCheckpoint?.({ heard: lines });
         done("relisten");
       }
     }

@@ -1,14 +1,15 @@
 // 一次寫定稿（pipeline/compose.ts）：分批、題目和回覆的格式、漏行補問、失敗時的退路，以及接進整條流程。句子和名字都是編的。
 import { describe, expect, it } from "vitest";
-import { COMPOSE_PLANS, type ComposeAsk, ComposeError, closestCandidate, composeBatches, composeLines, composeRow, composeSystemPrompt, parseComposed } from "../lib/pipeline/compose";
+import { COMPOSE_PLANS, type ComposeAsk, ComposeError, closestCandidate, composeBatches, composeLines, composeRow, composeSystemPrompt, parseComposed, unheardNumber, unwrittenLines } from "../lib/pipeline/compose";
 import { createDeps, estimateRun, pickPlan } from "../lib/pipeline/deps";
-import { type PipelineInput, runPipeline } from "../lib/pipeline/run";
+import { type PipelineCheckpoint, type PipelineInput, runPipeline } from "../lib/pipeline/run";
 import { validateRunResult } from "../lib/pipeline/runResult";
 import { composeCostFor, composeModelCost } from "../lib/cost";
 import { basePreset, optionsFromPreset } from "../lib/presets";
 import { editZh, linesToSrt, lockNew } from "../lib/pipeline/lock";
 import { linesToCues, syncLinesFromCues } from "../lib/lineCues";
 import type { CandidateSource, LineRecord } from "../lib/pipeline/types";
+import { setClientOverridesForTests } from "../lib/llm";
 import { fakeFetch, noSleep, type Said } from "./helpers/fakeServices";
 
 const cand = (source: CandidateSource, text: string) => ({ source, provider: "x", model: "x", text });
@@ -124,6 +125,117 @@ describe("寫整集", () => {
   });
 });
 
+describe("省錢：快取、半價慢速通道、補寫", () => {
+  it("OpenAI：聲音不寫進快取；好幾批才在系統提示後面放快取點", async () => {
+    const ff = fakeFetch({ main: [] });
+    setClientOverridesForTests({ fetch: ff.fetch });
+    try {
+      const run = (lines: LineRecord[]) => composeLines(lines, { pcm, apiKey: "k", model: "gpt-6.3-astra", terms: [], sleep: noSleep });
+      await run([line(1, ["一"])]);
+      await run([line(1, ["一"]), line(40, ["二"])]);
+    } finally {
+      setClientOverridesForTests({});
+    }
+    const bodies = ff.calls.map((c) => c.body as { instructions?: string; prompt_cache_options: unknown; input: { role: string; content: { type: string; prompt_cache_breakpoint?: unknown }[] }[] });
+    expect(bodies).toHaveLength(3);
+    for (const b of bodies) {
+      expect(b.instructions).toBeUndefined();
+      expect(b.prompt_cache_options).toEqual({ mode: "explicit" });
+      expect(b.input.map((m) => m.role)).toEqual(["developer", "user"]);
+      expect(b.input[1].content.some((c) => c.prompt_cache_breakpoint)).toBe(false);
+    }
+    expect(bodies.map((b) => !!b.input[0].content[0].prompt_cache_breakpoint)).toEqual([false, true, true]);
+  });
+  it("OpenAI 不收快取參數：自動改回不帶快取的送法，不會整集停住", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const f = (async (_u: unknown, init?: RequestInit) => {
+      const b = JSON.parse(String(init!.body));
+      sent.push(b);
+      return b.prompt_cache_options
+        ? new Response(JSON.stringify({ error: { message: "Unknown parameter: 'prompt_cache_options'." } }), { status: 400 })
+        : new Response(JSON.stringify({ output: [{ type: "message", content: [{ text: "1|一\n2|二" }] }], usage: { input_tokens: 10, output_tokens: 1 } }), { status: 200 });
+    }) as typeof fetch;
+    setClientOverridesForTests({ fetch: f });
+    try {
+      const r = await composeLines([line(1, ["一"]), line(40, ["二"])], opts);
+      expect(r.failures).toEqual([]);
+      expect(sent.map((b) => !!b.prompt_cache_options)).toEqual([true, false, false]);
+    } finally {
+      setClientOverridesForTests({});
+    }
+  });
+  it("寫進快取的 token 算 1.25 倍", () => {
+    expect(composeModelCost("gpt-6.3-astra", { inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 1_000_000 })).toBeCloseTo(10);
+  });
+  it("Gemini 半價慢速：送 service_tier，對方說是 flex 才算半價", async () => {
+    let tier = "flex";
+    const sent: Record<string, unknown>[] = [];
+    const f = (async (_u: unknown, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init!.body)));
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "1|一" }] } }], usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 100 }, serviceTier: tier }), { status: 200 });
+    }) as typeof fetch;
+    setClientOverridesForTests({ fetch: f });
+    try {
+      const go = () => composeLines([line(1, ["一"])], { ...opts, model: "gemini-helium", flex: true });
+      const half = (await go()).usage.costUsd!;
+      tier = "standard";
+      expect((await go()).usage.costUsd! / half).toBeCloseTo(2);
+      expect(sent[0].service_tier).toBe("flex");
+    } finally {
+      setClientOverridesForTests({});
+    }
+  });
+  it("慢速通道滿了：這批起改走原價，不再試；按停止照樣停", async () => {
+    const tries: boolean[] = [];
+    const ask: ComposeAsk = async (q) => {
+      tries.push(!!q.flex);
+      if (q.flex) throw new ComposeError("滿了", true);
+      return { text: "1|一\n2|二", ...usage };
+    };
+    const r = await composeLines([line(1, ["一"]), line(40, ["二"])], { ...opts, model: "gemini-helium", flex: true, ask });
+    expect(tries).toEqual([true, false, false]);
+    expect(r.failures).toEqual([]);
+  });
+  it("補寫：只送沒寫成的句子，其他句當前後文、原樣留著", async () => {
+    const lines = [line(1, ["一"]), line(2, ["二"]), line(3, ["三"])];
+    const first = await composeLines(lines, { ...opts, ask: scripted(["1|一樓\n3|三樓", "沒有"]).ask });
+    expect(unwrittenLines(first.lines)).toEqual(["l0002"]);
+    const { ask, sent } = scripted(["2|二樓"]);
+    const r = await composeLines(first.lines, { ...opts, ask, only: unwrittenLines(first.lines) });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].user).toContain("要寫的 1 行");
+    expect(sent[0].user).toContain("1|一樓");
+    expect(r.lines.map((l) => l.zh?.text)).toEqual(["一樓", "二樓", "三樓"]);
+    expect(r.lines[0]).toBe(first.lines[0]);
+    expect(unwrittenLines(r.lines)).toEqual([]);
+  });
+});
+
+describe("沒有一家聽到的數字要請人聽", () => {
+  const odd = (heard: string[], zh: string, x: Partial<LineRecord> = {}) => unheardNumber(line(1, heard, x), zh);
+  it("寫法不同、意思一樣的不標", () => {
+    expect(odd(["這個八塊錢"], "這個 RM8")).toBeNull();
+    expect(odd(["三塊半"], "RM3.50")).toBeNull();
+    expect(odd(["兩塊五"], "RM2.50")).toBeNull();
+    expect(odd(["一千五一個月"], "RM1,500 一個月")).toBeNull();
+    expect(odd(["早上六點半"], "早上 6 點半")).toBeNull();
+    expect(odd(["百分之十五"], "15%")).toBeNull();
+    expect(odd(["四百", "十百"], "RM400")).toBeNull();
+    expect(odd(["我們去夜市"], "我們一起去夜市")).toBeNull();
+  });
+  it("真的不一樣才標；外語句比不出來，不標", () => {
+    expect(odd(["這個八塊錢", "這個八塊"], "這個 RM18")).toBe(18);
+    expect(odd(["兩個人 八塊"], "兩個人 RM80")).toBe(80);
+    expect(odd(["lapan ringgit"], "RM8", { lang: "ms" })).toBeNull();
+    expect(odd(["那個 eight 塊"], "那個 RM8")).toBeNull();
+  });
+  it("標成要確認，寫明是哪個數字", async () => {
+    const r = await composeLines([line(1, ["這個八塊錢"])], { ...opts, ask: scripted(["1|這個 RM18"]).ask });
+    expect(r.lines[0]).toMatchObject({ status: "needs_review", decision: { confidence: "low", reason: "轉錄沒聽到「18」這個數字，請聽一次" }, zh: { text: "這個 RM18" } });
+    expect(r.unsure).toBe(1);
+  });
+});
+
 describe("費用", () => {
   it("讀快取的部分照快取價算", () => {
     expect(composeModelCost("gpt-6.3-astra", { inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 0 })).toBeCloseTo(8);
@@ -198,6 +310,20 @@ describe("接進整條流程", () => {
     expect(run.warnings[0]).toContain("額度用完了");
     expect(bad.calls.filter((c) => c.url.includes("googleapis"))).toHaveLength(1);
     expect(run.result.episode.stages?.judge).toBeUndefined();
+  });
+  it("中途失敗：轉錄好的先回報，下次接著用，不再付轉錄費", async () => {
+    const got: PipelineCheckpoint = {};
+    const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "" });
+    const ctrl = new AbortController();
+    const deps = createDeps(KEYS, { plan: "best", fetch: ff.fetch, sleep: noSleep });
+    const stop = runPipeline(input(), { ...deps, composer: { ...deps.composer!, run: async () => (ctrl.abort(), Promise.reject(new DOMException("已停止", "AbortError"))) } }, { signal: ctrl.signal, onCheckpoint: (c) => Object.assign(got, c) });
+    await expect(stop).rejects.toThrow("已停止");
+    expect([!!got.main, !!got.second, !!got.heard]).toEqual([true, true, true]);
+    const again = fakeFetch({ main: MAIN });
+    const run = await runPipeline(input(), createDeps(KEYS, { plan: "best", fetch: again.fetch, sleep: noSleep }), { reuse: got });
+    expect(again.calls.map((c) => c.url)).toEqual(["https://api.openai.com/v1/responses"]);
+    expect(run.result.episode.lines.map((l) => l.zh?.text)).toHaveLength(3);
+    expect(run.warnings).toEqual([]);
   });
   it("缺對應的 key 不能硬跑；跑之前的估算只有轉錄和寫字幕", () => {
     expect(() => createDeps({ elevenlabs: "e" }, { plan: "best" })).toThrow(/OpenAI/);

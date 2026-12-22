@@ -4,7 +4,7 @@
 import { getClientOverrides } from "../llm";
 import { composeCostFor, composeModelCost } from "../cost";
 import { finishZhMeaning, ZH_WORDS } from "../zhms";
-import { compareTokens } from "./normalize";
+import { compareTokens, normalizeForCompare } from "./normalize";
 import { DEFAULT_BACKGROUND, LABEL, type Label, clock } from "./judge";
 import { cutSegment } from "../relisten";
 import { editDistance } from "../score";
@@ -42,8 +42,10 @@ export function composeSystemPrompt(ctx: ComposeContext): string {
     "再照字幕的寫法寫：",
     `4. 全部寫成中文。夾雜的英文、馬來文、福建話、廣東話寫成中文意思，例如 weekend 寫週末、pasar 寫巴剎；食物和地名用馬來西亞華語慣用的寫法：${ZH_WORDS.map(([a, b]) => `${a} 寫${b}`).join("、")}。人名、品牌、節目名和全大寫的縮寫（LRT、OK）照原文。`,
     "5. 整句講馬來文或英文的，寫這句的中文意思，口氣和原話一樣。",
-    "6. 馬幣價錢寫 RM 加數字，例如「八塊」寫 RM8、「三塊半」寫 RM3.50；約數（幾百塊）照寫。",
+    "6. 馬幣價錢寫 RM 加數字，例如「八塊」寫 RM8、「三塊半」寫 RM3.50；一千以上寫中文數字（四千、一千五、五萬），不寫 5k、100k；約數（幾百塊）照寫。",
+    "   其他數字：時間、年齡、百分比、長度重量用阿拉伯數字（早上 6 點、56 歲、15%、180cm）；一般數量用中文數字（四個人、五次、七天）。",
     "7. 口吃、講到一半重講的，只寫最後完整的那一次；同一個詞連講幾次只寫一次。語助詞（啊、啦、咯、咩、哦）有語氣的保留。",
+    "   用詞統一：丈夫寫老公、妻子寫老婆；form 1 到 form 5 寫中一到中五（獨中生講高一、高二就照寫）；眼鏡、頭巾、帽子、手錶用「戴」，隨身拿著用「帶」。",
     "8. 不管是人、動物還是東西都寫「他」。問句用全形？；不要逗號和句號，停頓用一個空格。中文和英文、數字之間空一格。",
     "",
     "一行對一行：",
@@ -92,10 +94,14 @@ export function parseComposed(raw: string): Map<number, ComposedRow> {
   return out;
 }
 
-export type ComposeUsage = { inputTokens: number; outputTokens: number; cachedTokens: number; costUsd: number | null };
+export type ComposeUsage = { inputTokens: number; outputTokens: number; cachedTokens: number; /** 寫進快取的 token（OpenAI 收 1.25 倍），包含在 inputTokens 裡 */ cacheWriteTokens: number; costUsd: number | null };
 
-/** 問一次：系統提示、這批的字、這段聲音（base64 的 WAV；補問外文時不附） */
-export type ComposeAsk = (req: { system: string; user: string; wav?: string }) => Promise<{ text: string } & Omit<ComposeUsage, "costUsd">>;
+/**
+ * 問一次：系統提示、這批的字、這段聲音（base64 的 WAV；補問外文時不附）。
+ * cache：後面還有好幾批要用同一份系統提示，請對方存起來。flex：走 Gemini 的半價慢速通道。
+ * 回傳的 flex 是對方實際用的通道（沒說就當原價，費用寧可多算）。
+ */
+export type ComposeAsk = (req: { system: string; user: string; wav?: string; cache?: boolean; flex?: boolean }) => Promise<{ text: string; cacheWriteTokens?: number; flex?: boolean } & Omit<ComposeUsage, "costUsd" | "cacheWriteTokens">>;
 
 export class ComposeError extends Error {
   /** 重試也不會好（key 不對、格式不收、額度用完）：整集都停，不再一批一批試 */
@@ -109,6 +115,8 @@ export class ComposeError extends Error {
 const NAME: Record<ComposeProvider, string> = { openai: "OpenAI", google: "Gemini" };
 /** 一批最多等多久；實測一批 20–60 秒 */
 const TIMEOUT_MS = 300_000;
+/** 半價慢速通道：官方寫 1–15 分鐘，等 10 分鐘還沒好就改走原價 */
+const FLEX_TIMEOUT_MS = 600_000;
 
 function httpError(provider: ComposeProvider, status: number, message: string): ComposeError {
   const why = message.replace(/\s+/g, " ").slice(0, 200);
@@ -121,13 +129,16 @@ function httpError(provider: ComposeProvider, status: number, message: string): 
 /** 呼叫能聽聲音的模型：OpenAI 走 Responses API（GPT-6.3 Astra），Google 走 generateContent */
 export function composeAsk(o: { apiKey: string; model: string; effort?: ComposeEffort; signal?: AbortSignal }): ComposeAsk {
   const provider = providerOf(o.model);
-  return async ({ system, user, wav }) => {
+  // OpenAI 不收快取參數時，這一集剩下的都不帶，改回最基本的送法（貴一點，但不會做不出來）
+  let plain = false;
+  const once: ComposeAsk = async ({ system, user, wav, cache, flex }) => {
+    const timeout = flex ? FLEX_TIMEOUT_MS : TIMEOUT_MS;
     const f = getClientOverrides().fetch ?? fetch;
     const ctrl = new AbortController();
     const stop = () => ctrl.abort();
     if (o.signal?.aborted) stop();
     o.signal?.addEventListener("abort", stop);
-    const timer = setTimeout(stop, TIMEOUT_MS);
+    const timer = setTimeout(stop, timeout);
     const [url, headers, body] =
       provider === "google"
         ? [
@@ -137,6 +148,7 @@ export function composeAsk(o: { apiKey: string; model: string; effort?: ComposeE
               systemInstruction: { parts: [{ text: system }] },
               contents: [{ role: "user", parts: [...(wav ? [{ inlineData: { mimeType: "audio/wav", data: wav } }] : []), { text: user }] }],
               generationConfig: { thinkingConfig: { thinkingLevel: o.effort ?? "low" } },
+              ...(flex ? { service_tier: "flex" } : {}),
             },
           ]
         : [
@@ -146,8 +158,14 @@ export function composeAsk(o: { apiKey: string; model: string; effort?: ComposeE
               model: o.model,
               store: false,
               reasoning: { effort: o.effort ?? "low" },
-              instructions: system,
-              input: [{ role: "user", content: [...(wav ? [{ type: "input_audio", audio_url: `data:audio/wav;base64,${wav}` }] : []), { type: "input_text", text: user }] }],
+              // 沒指定的話，OpenAI 會把整份輸入（連聲音）寫進快取，收 1.25 倍，但每批聲音不同、根本用不到。
+              // 所以只在固定的系統提示後面放一個快取點：第一批寫、後面幾批讀（0.05 倍）。
+              // 系統提示要放在 developer 訊息裡，instructions 排在 input 後面，存不進快取。
+              ...(plain ? {} : { prompt_cache_options: { mode: "explicit" } }),
+              input: [
+                { role: "developer", content: [{ type: "input_text", text: system, ...(cache && !plain ? { prompt_cache_breakpoint: { mode: "explicit" } } : {}) }] },
+                { role: "user", content: [...(wav ? [{ type: "input_audio", audio_url: `data:audio/wav;base64,${wav}` }] : []), { type: "input_text", text: user }] },
+              ],
             },
           ];
     try {
@@ -159,7 +177,7 @@ export function composeAsk(o: { apiKey: string; model: string; effort?: ComposeE
       return out;
     } catch (e) {
       if (o.signal?.aborted) throw new DOMException("已停止", "AbortError");
-      if (ctrl.signal.aborted) throw new ComposeError(`${NAME[provider]} 超過 ${TIMEOUT_MS / 1000} 秒沒有回應`, false);
+      if (ctrl.signal.aborted) throw new ComposeError(`${NAME[provider]} 超過 ${timeout / 1000} 秒沒有回應`, false);
       if (e instanceof ComposeError) throw e;
       throw new ComposeError(`連不到 ${NAME[provider]}：${String((e as Error)?.message ?? e).slice(0, 160)}`, false);
     } finally {
@@ -167,26 +185,37 @@ export function composeAsk(o: { apiKey: string; model: string; effort?: ComposeE
       o.signal?.removeEventListener("abort", stop);
     }
   };
+  return async (q) => {
+    try {
+      return await once(q);
+    } catch (e) {
+      if (provider !== "openai" || plain || !/prompt_cache/i.test((e as Error)?.message ?? "")) throw e;
+      plain = true;
+      return once(q);
+    }
+  };
 }
 
 function readGemini(raw: unknown) {
-  const d = raw as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; cachedContentTokenCount?: number } };
+  const d = raw as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number; cachedContentTokenCount?: number }; serviceTier?: string };
   const u = d.usageMetadata;
   return {
     text: (d.candidates?.[0]?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join(""),
     inputTokens: u?.promptTokenCount ?? 0,
     outputTokens: (u?.candidatesTokenCount ?? 0) + (u?.thoughtsTokenCount ?? 0),
     cachedTokens: u?.cachedContentTokenCount ?? 0,
+    flex: /flex/i.test(d.serviceTier ?? ""),
   };
 }
 
 function readOpenAi(raw: unknown) {
-  const d = raw as { output?: { type?: string; content?: { text?: string }[] }[]; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } } };
+  const d = raw as { output?: { type?: string; content?: { text?: string }[] }[]; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } } };
   return {
     text: (d.output ?? []).filter((x) => x.type === "message").flatMap((x) => x.content ?? []).map((p) => p.text ?? "").join(""),
     inputTokens: d.usage?.input_tokens ?? 0,
     outputTokens: d.usage?.output_tokens ?? 0,
     cachedTokens: d.usage?.input_tokens_details?.cached_tokens ?? 0,
+    cacheWriteTokens: d.usage?.input_tokens_details?.cache_write_tokens ?? 0,
   };
 }
 
@@ -201,6 +230,10 @@ export type ComposeOptions = ComposeContext & {
   sources?: CandidateSource[];
   toTraditional?: (s: string) => string;
   variants?: [string, string][];
+  /** 只寫這幾句（補上次沒寫成的）；其他句原樣留著，只拿來當前後文 */
+  only?: string[];
+  /** Gemini 走半價慢速通道；通道滿了或太久沒回，這一批起改走原價 */
+  flex?: boolean;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
   ask?: ComposeAsk;
@@ -247,6 +280,44 @@ async function withRetry<T>(fn: () => Promise<T>, o: Pick<ComposeOptions, "signa
   }
 }
 
+/** 句子裡的數字（已經統一寫法）：「三塊半」是 3.5、「一千五」可能是 1005 也可能是 1500，兩個都算 */
+function numbersIn(text: string): Set<number> {
+  const plain = normalizeForCompare(text);
+  const money = plain.replace(/(\d+)\s*塊\s*半/g, "$1.5").replace(/(\d+)\s*塊\s*(\d)(?!\d)/g, "$1.$2");
+  const out = new Set<number>((`${plain} ${money}`.match(/\d+(?:\.\d+)?/g) ?? []).map(Number));
+  // 省略單位的講法：一千五是 1500、兩百八是 280、三萬二是 32000
+  for (const m of text.matchAll(/([一二兩三四五六七八九])([百千萬])([一二三四五六七八九])(?![十百千萬])/g)) {
+    const unit = { 百: 100, 千: 1000, 萬: 10000 }[m[2]]!;
+    out.add(("一二三四五六七八九".indexOf(m[1].replace("兩", "二")) + 1) * unit + ("一二三四五六七八九".indexOf(m[3]) + 1) * (unit / 10));
+  }
+  return out;
+}
+
+/** 外文的數字詞（delapan ringgit、eight hundred）：程式比不出來，不檢查 */
+const FOREIGN_TEXT = /[A-Za-z]{2,}/;
+
+/**
+ * 字幕裡有、但每一家轉錄都沒聽到的數字（2 以上；「一」太常見不算）。沒有就回傳 null。
+ * 金額、年齡寫錯最明顯，模型又常常不會自己說沒把握，所以由程式多標一次。
+ */
+export function unheardNumber(l: Pick<LineRecord, "candidates" | "lang">, zh: string): number | null {
+  const heard = l.candidates.map((c) => c.text).filter((t) => t.trim());
+  if (!heard.length || (l.lang ?? "zh") !== "zh" || heard.some((t) => FOREIGN_TEXT.test(t.replace(/\bRM\b|\bRM(?=\d)/gi, "")))) return null;
+  const known = new Set(heard.flatMap((t) => [...numbersIn(t)]));
+  const mine = [...numbersIn(zh)];
+  // 「一千五」的兩種讀法只要一種對上就算
+  if (!mine.length || mine.some((n) => known.has(n))) {
+    const lost = zh.replace(/(\d),(?=\d{3})/g, "$1").match(/\d+(?:\.\d+)?/g)?.map(Number).find((n) => n >= 2 && !known.has(n));
+    return lost ?? null;
+  }
+  return mine.find((n) => n >= 2) ?? null;
+}
+
+/** 沒寫成的句子的說明；校對頁用它找出可以補寫的句子 */
+export const NOT_WRITTEN = "模型沒有寫這句";
+/** 上次沒寫成、人也還沒處理過的句子 */
+export const unwrittenLines = (lines: LineRecord[]) => lines.filter((l) => l.status === "needs_review" && l.decision?.by === "main" && l.decision.reason === NOT_WRITTEN).map((l) => l.id);
+
 /** 分批：一批不超過 COMPOSE_BATCH 句、COMPOSE_SECONDS 秒；中間隔超過 30 秒（只跑幾段時）也分開 */
 export function composeBatches(lines: Pick<LineRecord, "start" | "end">[]): number[][] {
   const out: number[][] = [];
@@ -265,20 +336,37 @@ export function composeBatches(lines: Pick<LineRecord, "start" | "end">[]): numb
 export async function composeLines(input: LineRecord[], o: ComposeOptions): Promise<ComposeOutcome> {
   const sources = o.sources ?? ["main", "second", "third"];
   const conv = o.toTraditional ?? ((s: string) => s);
-  const usage: ComposeUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0 };
+  const usage: ComposeUsage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
   const failures: ComposeOutcome["failures"] = [];
   const missing: string[] = [];
   const live = input.filter((l) => l.source.trim() || l.candidates.some((c) => c.text.trim()));
   const system = composeSystemPrompt(o);
   const ask0 = o.ask ?? composeAsk(o);
-  const ask: ComposeAsk = async (q) => {
-    const r = await withRetry(() => ask0(q), o);
+  // 補寫時只送沒寫成的句子；其他句已經有的寫法當前後文
+  const only = o.only ? new Set(o.only) : null;
+  const todo = live.map((_, i) => i).filter((i) => !only || only.has(live[i].id));
+  const batches = composeBatches(todo.map((i) => live[i])).map((b) => b.map((k) => todo[k]));
+  let flex = !!o.flex;
+  const ask: ComposeAsk = async (q0) => {
+    const q = { ...q0, cache: batches.length > 1 };
+    let r: Awaited<ReturnType<ComposeAsk>> | null = null;
+    if (flex)
+      try {
+        r = await ask0({ ...q, flex: true });
+      } catch (e) {
+        // 通道滿了、免費額度不能用、等太久：這批起改走原價。按停止就停
+        if (o.signal?.aborted || (e as Error)?.name === "AbortError") throw e;
+        flex = false;
+      }
+    r ??= await withRetry(() => ask0(q), o);
+    const cost = composeModelCost(o.model, r);
+    usage.costUsd = usage.costUsd == null || cost == null ? null : usage.costUsd + cost * (r.flex ? 0.5 : 1);
+    usage.cacheWriteTokens += r.cacheWriteTokens ?? 0;
     usage.inputTokens += r.inputTokens;
     usage.outputTokens += r.outputTokens;
     usage.cachedTokens += r.cachedTokens;
     return r;
   };
-  const batches = composeBatches(live);
   const done = new Map<number, ComposedRow>();
   const row = (i: number, from?: number) =>
     composeRow(i + 1, live[i], sources, [from === undefined ? "" : `[${clock(Math.max(0, live[i].start - from))}]`, live[i].speaker && live[i].speaker !== live[i - 1]?.speaker ? live[i].speaker! : ""].filter(Boolean).join(" ") || null);
@@ -291,7 +379,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     const before = live.map((_, i) => i).slice(Math.max(0, first - BEFORE), first);
     const after = live.map((_, i) => i).slice(last + 1, last + 1 + AFTER);
     const user = [
-      ...(before.length ? ["前文（已經寫好，只供參考，不用再寫）：", ...before.map((i) => `${i + 1}|${done.get(i + 1)?.text ?? live[i].source}`), ""] : []),
+      ...(before.length ? ["前文（已經寫好，只供參考，不用再寫）：", ...before.map((i) => `${i + 1}|${done.get(i + 1)?.text ?? live[i].zh?.text ?? live[i].source}`), ""] : []),
       ...(after.length ? ["後文（只供參考，不用寫）：", ...after.map((i) => row(i)), ""] : []),
       `要寫的 ${want.length} 行：`,
       ...want.map((i) => row(i, clip.start)),
@@ -341,13 +429,15 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
   let unsure = 0;
   const lines = input.map((l) => {
     const n = at.get(l.id);
-    if (n === undefined || l.decision?.by === "human" || l.status === "reviewed") return l;
+    if (n === undefined || (only && !only.has(l.id)) || l.decision?.by === "human" || l.status === "reviewed") return l;
     const r = done.get(n);
-    if (!r) return { ...l, status: "needs_review" as const, decision: { by: "main" as const, picked: "main" as const, confidence: "low" as const, reason: "模型沒有寫這句" } };
-    if (r.unsure) unsure++;
+    if (!r) return { ...l, status: "needs_review" as const, decision: { by: "main" as const, picked: "main" as const, confidence: "low" as const, reason: NOT_WRITTEN } };
     // 沒有內容的行（只有嗯、呃）：原話也清空，輸出時會跳過
     if (!r.text) return { ...l, source: "", zh: null, status: "auto" as const, decision: { by: "opus" as const, picked: null, confidence: "medium" as const, reason: "只有沒有意思的語助詞，不上字幕" } };
     const zh = finishZhMeaning(conv(r.text), l.source, o.variants);
+    const odd = r.unsure ? null : unheardNumber(l, zh);
+    const check = r.unsure || odd !== null;
+    if (check) unsure++;
     const near = closestCandidate(l, zh, sources);
     // 整句華語：寫好的中文就是原話；外語句和夾雜外語的句子，原話留最接近的那家聽到的
     const foreign = (l.lang ?? "zh") !== "zh" || /[A-Za-z]{2,}/.test(near?.text ?? "");
@@ -357,12 +447,11 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       source: source || zh,
       locked: true,
       zh: { text: zh, model: o.model },
-      status: r.unsure ? ("needs_review" as const) : ("auto" as const),
-      decision: { by: "opus" as const, picked: near?.source ?? null, confidence: r.unsure ? ("low" as const) : ("high" as const), ...(r.unsure ? { reason: "模型沒把握，請聽一次" } : {}) },
+      status: check ? ("needs_review" as const) : ("auto" as const),
+      decision: { by: "opus" as const, picked: near?.source ?? null, confidence: check ? ("low" as const) : ("high" as const), ...(check ? { reason: odd !== null ? `轉錄沒聽到「${odd}」這個數字，請聽一次` : "模型沒把握，請聽一次" } : {}) },
     };
   });
-  usage.costUsd = composeModelCost(o.model, usage);
-  return { lines, asked: live.length, missing, unsure, failures, usage };
+  return { lines, asked: todo.length, missing, unsure, failures, usage };
 }
 
 // ---------- 兩種方案 ----------
@@ -386,17 +475,17 @@ export type PipelineComposer = {
   sources: CandidateSource[];
   /** 送出前的估算（美元） */
   estimate(lines: number, minutes: number): number | null;
-  run(lines: LineRecord[], o: Omit<ComposeOptions, "apiKey" | "model" | "sources" | "effort" | "ask" | "sleep">): Promise<ComposeOutcome>;
+  run(lines: LineRecord[], o: Omit<ComposeOptions, "apiKey" | "model" | "sources" | "effort" | "flex" | "ask" | "sleep">): Promise<ComposeOutcome>;
 };
 
-export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
+export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; flex?: boolean; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
   const { provider, model, label, sources } = COMPOSE_PLANS[plan];
   return {
     provider,
     model,
     label,
     sources,
-    estimate: (lines, minutes) => composeCostFor(lines, minutes, model),
+    estimate: (lines, minutes) => composeCostFor(lines, minutes, model, { flex: x.flex }),
     run: (lines, o) => composeLines(lines, { ...o, apiKey, model, sources, ...x }),
   };
 }

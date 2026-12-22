@@ -2941,3 +2941,62 @@ button.check-item:hover {
 .card.result .actions .btn.big {
   white-space: nowrap;
 }
+
+/* ---------- 做字幕時的步驟 ---------- */
+.run-steps ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  color: var(--muted);
+}
+.run-steps li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.run-steps li.active {
+  color: var(--text);
+  font-weight: 600;
+}
+.run-steps .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.4;
+}
+.run-steps li.active .dot {
+  background: var(--accent);
+  opacity: 1;
+}
+.rewrite-card,
+.rerun-progress {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.rewrite-card {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.rewrite-card small {
+  display: block;
+  color: var(--muted);
+}
+.rerun-progress > .progress-wrap {
+  flex: 1;
+}
+.flex-row {
+  margin-top: 10px;
+}
+.run-steps,
+.rewrite-card {
+  margin-top: 14px;
+}

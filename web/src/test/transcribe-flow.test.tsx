@@ -41,6 +41,7 @@ beforeEach(() => {
   localStorage.removeItem("atsub.transcribeProvider");
   localStorage.removeItem("atsub.thirdListen");
   localStorage.removeItem("atsub.plan");
+  localStorage.removeItem("atsub.flex");
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -446,5 +447,51 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     });
     expect(container.textContent).toContain("還沒有可以轉錄的 key：填 ElevenLabs 的最準，只有 Gemini 的也可以。");
     expect(button("重新做一次")!.disabled).toBe(true);
+  }, 30000);
+
+  it("中途停住：再按開始接著做，不再付轉錄費；沒寫成的句子可以只補那幾句；補人名只重寫字幕", async () => {
+    const calls = mockApis();
+    const real = globalThis.fetch;
+    let mode: "hang" | "quota" | "ok" = "hang";
+    globalThis.fetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(u).endsWith("/v1/responses") || mode === "ok") return real(u, init);
+      if (mode === "quota") return new Response(JSON.stringify({ error: { message: "insufficient_quota" } }), { status: 429 });
+      return new Promise<Response>((_r, rej) => init!.signal!.addEventListener("abort", () => rej(new DOMException("x", "AbortError"))));
+    }) as typeof fetch;
+    await toStep3();
+    await clickText("開始做字幕");
+    await wait(() => container.querySelector(".run-steps li.active")?.textContent === "AI 寫字幕", 15000);
+    expect(document.title).toContain("%");
+    await clickText("停止");
+    await wait(() => container.textContent!.includes("已經轉錄好的部分有留著"));
+    expect(document.title).not.toContain("%");
+    // 額度用完：先放主稿，標出沒寫成的句子
+    mode = "quota";
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect([calls.eleven.length, calls.gemini, calls.openai.length]).toEqual([1, 1, 1]);
+    mode = "ok";
+    await clickText("補寫這 3 句");
+    await wait(() => cueTexts().includes("你要吃什麼？"));
+    expect(button("補寫這 3 句")).toBeUndefined();
+    expect(calls.compose).toHaveLength(1);
+    // 補人名：不用重新轉錄
+    await clickText("回到準備");
+    await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, "Amira, Kenji, 阿德");
+    expect(container.textContent).toContain("補了人名「阿德」？");
+    await clickText("只重寫字幕");
+    await wait(() => calls.compose.length === 2 && !!container.querySelector(".cue-list"), 15000);
+    expect([calls.eleven.length, calls.gemini, calls.openai.length]).toEqual([1, 1, 1]);
+  }, 40000);
+
+  it("平衡可以選半價慢速，記在瀏覽器；最準確沒有這個選項", async () => {
+    mockApis();
+    await toStep3();
+    const flex = () => container.querySelector<HTMLInputElement>('input[aria-label="不趕時間，AI 寫字幕半價"]');
+    expect(flex()).toBeNull();
+    await act(async () => card("平衡").click());
+    await act(async () => flex()!.click());
+    expect(localStorage.getItem("atsub.flex")).toBe("on");
+    expect(flex()!.checked).toBe(true);
   }, 30000);
 });
