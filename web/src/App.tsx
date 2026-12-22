@@ -4,6 +4,7 @@ import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen
 import Home from "./pages/Home";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
+import { useTranscribing } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
@@ -59,6 +60,7 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const keyCount = useKeyCount();
   const history = useHistoryStatus();
+  const transcribing = useTranscribing();
   useEffect(() => {
     const on = () => {
       setPath(currentPath());
@@ -89,7 +91,7 @@ export default function App() {
       content = <Correct />;
       break;
     case "transcribe":
-      content = <Transcribe />;
+      content = null;
       break;
     case "history":
       content = <History />;
@@ -132,6 +134,7 @@ export default function App() {
                     {r.icon}
                   </span>
                   {r.label}
+                  {r.path === "transcribe" && transcribing && path !== "transcribe" && <span className="pill accent">製作中</span>}
                   {r.path === "history" && history && history.count > 0 && (
                     <span className={`pill ${history.over || history.diskNear ? "warn" : ""}`} title={history.over ? "超過保留上限，請清理" : undefined}>
                       {history.over ? `${history.count} 筆・請清理` : history.count}
@@ -154,9 +157,21 @@ export default function App() {
         </div>
       </aside>
       <main className="content">
-        <ErrorBoundary key={path}>
-          <Suspense fallback={<div className="loading">載入中…</div>}>{content}</Suspense>
-        </ErrorBoundary>
+        {/* 字幕做到一半切到別頁：那一頁留在背景跑完，付過錢的結果才不會不見 */}
+        {(path === "transcribe" || transcribing) && (
+          <div hidden={path !== "transcribe"}>
+            <ErrorBoundary>
+              <Suspense fallback={<div className="loading">載入中…</div>}>
+                <Transcribe />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        )}
+        {path !== "transcribe" && (
+          <ErrorBoundary key={path}>
+            <Suspense fallback={<div className="loading">載入中…</div>}>{content}</Suspense>
+          </ErrorBoundary>
+        )}
       </main>
       <KeyDrawer />
     </div>

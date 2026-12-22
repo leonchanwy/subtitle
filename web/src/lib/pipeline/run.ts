@@ -483,8 +483,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         lines = markHintOnly(lines, hints, norm);
         lines = computeFlags(lines, flagCtx());
         usage.push({ provider: deps.third.provider, model: deps.third.model, stage: "relisten", seconds: Math.round(out.seconds * 10) / 10, costUsd: out.costUsd });
-        // 有幾段沒聽到就不留：留了下次會當成聽過，不再補聽
-        if (!out.failures.length) opts.onCheckpoint?.({ heard: lines });
+        // 有幾段沒聽到也留：整段重聽要再付一次，而且字一變，送去給 AI 寫的那幾批就接不上、也要重付
+        opts.onCheckpoint?.({ heard: lines });
         done("relisten");
       }
     }
@@ -540,11 +540,13 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         toTraditional: input.writing !== "general" || toTrad ? deps.toTraditional : undefined,
         ...(input.writing === "general" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
         variants: input.variants,
+        fullPriceOk: fits(c.estimate(lines.length, minutes, true)),
         signal,
         onProgress: (d, t) => progress("judge", label, t ? d / t : 1),
       });
       lines = fixTerms(out.lines, replacements, segment.punct);
       usage.push({ provider: c.provider, model: c.model, stage: "judge", inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, costUsd: out.usage.costUsd });
+      if (out.fullPrice) warnings.push(`打折的通道這次不能用，有 ${out.fullPrice} 批照原價請 AI 寫。`);
       const lost = out.failures.reduce((s, f) => s + f.ids.length, 0);
       if (lost) warnings.push(`有 ${lost} 句沒有寫成，先用主稿的寫法並標成要確認：${out.failures.find((f) => f.ids.length)!.message}`);
       for (const f of out.failures) if (!f.ids.length) warnings.push(f.message);

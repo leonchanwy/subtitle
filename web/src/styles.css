@@ -3061,3 +3061,20 @@ button.check-item:hover {
   align-items: flex-start;
   margin: 12px 0 4px;
 }
+
+.names-done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 8px;
+}
+.names-forms .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.names-forms small {
+  display: block;
+  color: var(--muted);
+}

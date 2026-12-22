@@ -156,6 +156,7 @@ export default function SubtitlePreview({
   cutScan,
   autoAlign = false,
   fresh = false,
+  changed,
   glossary,
   onAddGlossary,
 }: {
@@ -180,6 +181,8 @@ export default function SubtitlePreview({
   autoAlign?: boolean;
   /** 字幕還是程式產生的、使用者還沒改過（只有這時候才自動對齊，避免蓋掉使用者改的地方） */
   fresh?: boolean;
+  /** 別的地方改了整份字幕時，改之前的樣子（放進復原清單） */
+  changed?: { cues: ProofCue[] };
   /** 這個風格的專有名詞表：人手改了名詞時，提示加進名詞表 */
   glossary?: Glossary;
   /** 使用者按了「加進名詞表」 */
@@ -279,6 +282,13 @@ export default function SubtitlePreview({
     },
     [onChange],
   );
+
+  // 別的地方改了整份字幕（名字一次改好）：也算一步，復原只退回那一步
+  useEffect(() => {
+    if (!changed) return;
+    history.current.undo.push(changed.cues);
+    history.current.redo = [];
+  }, [changed]);
 
   // 播放時用 requestAnimationFrame 更新時間，字幕切換比較準
   useEffect(() => {

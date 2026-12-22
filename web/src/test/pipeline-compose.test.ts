@@ -1,6 +1,6 @@
 // 一次寫定稿（pipeline/compose.ts）：分批、題目和回覆的格式、漏行補問、失敗時的退路，以及接進整條流程。句子和名字都是編的。
 import { describe, expect, it } from "vitest";
-import { COMPOSE_PLANS, type ComposeAsk, ComposeError, closestCandidate, composeBatches, composeLines, composeRow, composeSystemPrompt, parseComposed, unheardNumber, unwrittenLines } from "../lib/pipeline/compose";
+import { COMPOSE_PLANS, type ComposeAsk, ComposeError, closestCandidate, composeBatches, composeLines, composeRow, composeSystemPrompt, parseComposed, unheardNumber, unwrittenLines, type SavedJob, StaleJobsError, UnreadableJobsError, readLean } from "../lib/pipeline/compose";
 import { createDeps, estimateRun, pickPlan } from "../lib/pipeline/deps";
 import { type PipelineCheckpoint, type PipelineInput, runPipeline } from "../lib/pipeline/run";
 import { validateRunResult } from "../lib/pipeline/runResult";
@@ -168,25 +168,27 @@ describe("省錢：快取、半價慢速通道、補寫", () => {
     expect(composeModelCost("gpt-6.3-astra", { inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 1_000_000 })).toBeCloseTo(10);
   });
   describe("OpenAI 背景折扣", () => {
-    /** 假的 OpenAI：POST 給編號，GET 照劇本回狀態 */
-    function backend(states: (id: string, n: number) => { status: string; text?: string } | number) {
+    type State = { status: string; text?: string } | number;
+    /** 假的 OpenAI：POST 給編號，GET 照劇本回狀態；cancel、DELETE 記下來 */
+    function backend(states: (id: string, n: number) => State, post?: (body: Record<string, unknown>, n: number) => Response | null) {
       const log: string[] = [];
-      const bodies: Record<string, any>[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
+      const bodies: Record<string, unknown>[] = [];
       const polls: Record<string, number> = {};
       let made = 0;
       const f = (async (u: unknown, init?: RequestInit) => {
         const url = String(u);
         const id = url.match(/responses\/([^/]+)/)?.[1];
         if (!id) {
-          bodies.push(JSON.parse(String(init!.body)));
-          log.push("送");
-          if (!bodies[bodies.length - 1].background) return Response.json({ output: [{ type: "message", content: [{ text: "1|原價寫的\n2|原價寫的" }] }], usage: { input_tokens: 1000, output_tokens: 100 } });
+          const body = JSON.parse(String(init!.body)) as Record<string, unknown>;
+          bodies.push(body);
+          log.push(body.background ? "送折扣" : "送原價");
+          const r = post?.(body, bodies.length);
+          if (r) return r;
+          if (!body.background) return Response.json({ output: [{ type: "message", content: [{ text: "1|原價寫的\n2|原價寫的\n完" }] }], usage: { input_tokens: 1000, output_tokens: 100 } });
           return Response.json({ id: `job${++made}`, status: "queued" });
         }
-        if (url.endsWith("/cancel")) {
-          log.push(`取消 ${id}`);
-          return Response.json({ id, status: "cancelled" });
-        }
+        if (init?.method === "DELETE") return log.push(`刪 ${id}`), Response.json({});
+        if (url.endsWith("/cancel")) return log.push(`取消 ${id}`), Response.json({ id, status: "cancelled" });
         log.push(`問 ${id}`);
         const s = states(id, (polls[id] = (polls[id] ?? 0) + 1));
         if (typeof s === "number") return Response.json({ error: { message: "x" } }, { status: s });
@@ -195,59 +197,123 @@ describe("省錢：快取、半價慢速通道、補寫", () => {
       return { f, log, bodies };
     }
     const two = [line(1, ["一"]), line(40, ["二"])];
-    const go = async (b: ReturnType<typeof backend>, x: Partial<Parameters<typeof composeLines>[1]> = {}, lines = two) => {
+    const full = composeModelCost("gpt-6.3-astra", { inputTokens: 1000, outputTokens: 100, cachedTokens: 0 })!;
+    /** 跑一次，把工作的紀錄存在 jobs 裡（和網站一樣） */
+    const go = async (b: { f: typeof fetch }, jobs: Record<string, SavedJob> = {}, x: Partial<Parameters<typeof composeLines>[1]> = {}, lines = two) => {
       setClientOverridesForTests({ fetch: b.f });
       try {
-        return await composeLines(lines, { ...opts, window: "2h", ...x });
+        return await composeLines(lines, { ...opts, window: "2h", jobs: { ...jobs }, onJob: (k, j) => (j ? (jobs[k] = j) : delete jobs[k]), ...x });
       } finally {
         setClientOverridesForTests({});
       }
     };
-    it("各批一起送、等做完再拿；斷線一下不算失敗；付七成；不付寫快取的錢；編號回報出去", async () => {
-      const b = backend((id, n) => (n === 1 ? { status: "queued" } : n === 2 ? 502 : { status: "completed", text: id === "job1" ? "1|一樓" : "2|二樓" }));
-      const jobs: Record<string, string> = {};
-      const r = await go(b, { onJob: (k, id) => (jobs[k] = id) });
-      expect(b.log.slice(0, 2)).toEqual(["送", "送"]);
-      expect(b.bodies[0]).toMatchObject({ background: true, service_tier: "default", store: false, background_options: { completion_window: "2h" } });
+    const good = (id: string): State => ({ status: "completed", text: id === "job1" ? "1|一樓" : "2|二樓" });
+    const zh = (r: Awaited<ReturnType<typeof composeLines>>) => r.lines.map((l) => l.zh?.text);
+
+    it("各批一起送、等做完再拿；斷線一下不算失敗；付七成；拿回來就從 OpenAI 刪掉", async () => {
+      const b = backend((id, n) => (n === 1 ? { status: "queued" } : n === 2 ? 502 : good(id)));
+      const jobs: Record<string, SavedJob> = {};
+      const parked: boolean[] = [];
+      const r = await go(b, jobs, { onParked: (v) => parked.push(v) });
+      expect(b.log.slice(0, 2)).toEqual(["送折扣", "送折扣"]);
+      // 一定要存在對方那裡，不然一小時內就刪掉，隔天拿不到
+      expect(b.bodies[0]).toMatchObject({ background: true, service_tier: "default", store: true, background_options: { completion_window: "2h" } });
       expect(JSON.stringify(b.bodies)).not.toContain("prompt_cache_breakpoint");
-      expect(r.lines.map((l) => l.zh?.text)).toEqual(["一樓", "二樓"]);
-      expect(Object.values(jobs).sort()).toEqual(["job1", "job2"]);
-      expect(r.usage.costUsd).toBeCloseTo(2 * composeModelCost("gpt-6.3-astra", { inputTokens: 1000, outputTokens: 100, cachedTokens: 0 })! * 0.7);
-      // 關掉分頁再回來：直接去拿，不重送
-      const again = backend((id) => ({ status: "completed", text: id === "job1" ? "1|一樓" : "2|二樓" }));
-      expect((await go(again, { jobs })).lines.map((l) => l.zh?.text)).toEqual(["一樓", "二樓"]);
-      expect(again.log).not.toContain("送");
+      expect(zh(r)).toEqual(["一樓", "二樓"]);
+      expect(r.usage.costUsd).toBeCloseTo(2 * full * 0.7);
+      expect(b.log.filter((x) => x.startsWith("刪")).sort()).toEqual(["刪 job1", "刪 job2"]);
+      // 第一批有編號時還不能關，兩批都送出去才行
+      expect(parked.slice(0, 2)).toEqual([false, true]);
+      // 寫好的字留著：再跑一次什麼都不用問
+      const again = backend(() => 404);
+      expect(zh(await go(again, jobs, { window: undefined }))).toEqual(["一樓", "二樓"]);
+      expect(again.log).toEqual([]);
     });
-    it("上次的工作過期或被取消：重送一次", async () => {
-      const jobs: Record<string, string> = {};
-      await go(backend((id) => ({ status: "completed", text: id === "job1" ? "1|一" : "2|二" })), { onJob: (k, id) => (jobs[k] = `old-${id}`) });
-      const b = backend((id) => (id === "old-job1" ? 404 : id === "old-job2" ? { status: "cancelled" } : { status: "completed", text: "1|新的\n2|新的" }));
-      const r = await go(b, { jobs });
-      expect(r.lines.map((l) => l.zh?.text)).toEqual(["新的", "新的"]);
-      expect(b.log.filter((x) => x === "送")).toHaveLength(2);
+    it("關掉分頁再回來：只去拿，不重送；就算這次選的是「現在就要」、提示也更新過", async () => {
+      const jobs: Record<string, SavedJob> = {};
+      const saved = { ...jobs };
+      await go(backend(good), jobs, { onJob: (k, j) => j && j.text === undefined && (saved[k] = j) });
+      const b = backend(good);
+      expect(zh(await go(b, saved, { window: undefined, terms: ["新的名詞"] }))).toEqual(["一樓", "二樓"]);
+      expect(b.log.filter((x) => x.startsWith("送"))).toEqual([]);
     });
-    it("折扣通道不能用：改走原價，照原價算錢", async () => {
-      const base = backend(() => 404);
-      const f = (async (u: unknown, init?: RequestInit) => (init?.method === "POST" && String(init.body).includes('"background":true') ? Response.json({ error: { message: "Batch/Background limit" } }, { status: 400 }) : base.f(u as string, init))) as typeof fetch;
-      const r = await go({ ...base, f }, {}, [line(1, ["一"])]);
-      expect(r.failures).toEqual([]);
-      expect(r.lines[0].zh?.text).toBe("原價寫的");
-      expect(r.usage.costUsd).toBeCloseTo(composeModelCost("gpt-6.3-astra", { inputTokens: 1000, outputTokens: 100, cachedTokens: 0 })!);
-    });
-    it("按停止：取消送出去的工作", async () => {
+    it("按停止：還在跑的取消，剛好做完的照樣留著，下次不用重付", async () => {
       const ctrl = new AbortController();
-      const b = backend((_id, n) => {
+      const jobs: Record<string, SavedJob> = {};
+      const b = backend((id, n) => {
+        if (id === "job1") return good(id);
         if (n === 2) ctrl.abort();
         return { status: "in_progress" };
       });
-      await expect(go(b, { signal: ctrl.signal }, [line(1, ["一"])])).rejects.toMatchObject({ name: "AbortError" });
+      await expect(go(b, jobs, { signal: ctrl.signal })).rejects.toMatchObject({ name: "AbortError" });
+      expect(b.log.filter((x) => x.startsWith("取消"))).toEqual(["取消 job2"]);
+      expect(Object.values(jobs).map((j) => j.text)).toEqual(["1|一樓"]);
+      const next = backend(() => ({ status: "completed", text: "2|二樓" }));
+      expect(zh(await go(next, jobs))).toEqual(["一樓", "二樓"]);
+      expect(next.log.filter((x) => x.startsWith("送"))).toEqual(["送折扣"]);
+    });
+    it("按停止馬上反應，不用等到下一次詢問", async () => {
+      const ctrl = new AbortController();
+      const b = backend(() => ({ status: "in_progress" }));
+      const p = go(b, {}, { signal: ctrl.signal, sleep: () => new Promise(() => {}) }, [line(1, ["一"])]);
+      setTimeout(() => ctrl.abort(), 20);
+      await expect(p).rejects.toMatchObject({ name: "AbortError" });
       expect(b.log).toContain("取消 job1");
+    });
+    it("key 不能讀結果：停下來、工作留著，不改走原價（不付兩次）", async () => {
+      const jobs: Record<string, SavedJob> = {};
+      const b = backend(() => 403);
+      await expect(go(b, jobs)).rejects.toBeInstanceOf(UnreadableJobsError);
+      expect(b.log.filter((x) => x.startsWith("送"))).toEqual(["送折扣", "送折扣"]);
+      expect(Object.keys(jobs)).toHaveLength(2);
+    });
+    it("剛送出去一時查不到：再等等，不重送；寫到一半被截斷的照用，只補問漏掉的", async () => {
+      const b = backend((_id, n) => (n < 4 ? 404 : { status: "incomplete", text: "1|一樓" }));
+      const r = await go(b, {}, {}, [line(1, ["一"]), line(2, ["二"])]);
+      expect(zh(r)).toEqual(["一樓", "原價寫的"]);
+      expect(b.log.filter((x) => x.startsWith("送"))).toEqual(["送折扣", "送原價"]);
+      expect(r.usage.costUsd).toBeCloseTo(full * 0.7 + full);
+    });
+    it("對方做不成：再送一次；還是不行才改走原價，並說有幾批照原價", async () => {
+      const b = backend(() => ({ status: "failed" }));
+      const r = await go(b, {}, {}, [line(1, ["一"])]);
+      expect(b.log.filter((x) => x.startsWith("送"))).toEqual(["送折扣", "送折扣", "送原價"]);
+      expect([zh(r), r.fullPrice]).toEqual([["原價寫的"], 1]);
+    });
+    it("折扣通道不收：改走原價；會超過費用上限就不送", async () => {
+      const refuse = () => backend(() => 404, (body) => (body.background ? Response.json({ error: { message: "not supported" } }, { status: 400 }) : null));
+      const b = refuse();
+      const r = await go(b, {}, {}, two);
+      expect(r.failures).toEqual([]);
+      expect(r.fullPrice).toBe(2);
+      expect(r.usage.costUsd).toBeCloseTo(2 * full);
+      const c = refuse();
+      const no = await go(c, {}, { fullPriceOk: false }, two);
+      expect(c.log.filter((x) => x === "送原價")).toEqual([]);
+      expect(no.failures.map((f) => f.message).join()).toContain("超過你設的費用上限");
+    });
+    it("額度用完：直接說，不試別的通道", async () => {
+      const b = backend(() => 404, () => Response.json({ error: { message: "insufficient_quota" } }, { status: 429 }));
+      const r = await go(b, {}, {}, [line(1, ["一"])]);
+      expect(b.log).toEqual(["送折扣"]);
+      expect(r.failures).toHaveLength(1);
+    });
+    it("上次的工作過期了：說清楚，不悄悄重付；句子全對不上：取消舊的、停下來", async () => {
+      const jobs: Record<string, SavedJob> = {};
+      await go(backend(good), {}, { onJob: (k, j) => j && j.text === undefined && (jobs[k] = j) });
+      const gone = backend(() => 404);
+      const r = await go(gone, { ...jobs });
+      expect(gone.log.filter((x) => x.startsWith("送"))).toEqual([]);
+      expect(r.failures[0].message).toContain("已經刪掉了");
+      const other = backend(good);
+      await expect(go(other, { ...jobs }, {}, [line(1, ["完全不同"])])).rejects.toBeInstanceOf(StaleJobsError);
+      expect(other.log.sort()).toEqual(["取消 job1", "取消 job2"]);
     });
   });
   describe("只寫要改的行（lean）", () => {
     it("沒寫的照整理好的 A；提示和題目說清楚；沒寫到「完」就把後面的補問一次", async () => {
       const lines = [line(1, ["这个八块钱。", "這個八塊錢"]), line(2, ["我們去買菜", "我們去賣菜"]), line(3, ["好吃"]), line(4, ["走吧"])];
-      const { ask, sent } = scripted(["1|這個 RM8\n2?|我們去買菜", "4|走囉\n完"]);
+      const { ask, sent } = scripted(["1|這個 RM8\n2?|我們去買菜\n3|好", "4|走囉\n完"]);
       const r = await composeLines(lines, { ...opts, ask, lean: true, toTraditional: (s) => s.replace("这个八块钱", "這個八塊錢") });
       expect(sent[0].system).toContain("只輸出要改的行");
       expect(sent[0].user).toMatch(/1 \S+ AB這個八塊錢\n/);
@@ -256,6 +322,18 @@ describe("省錢：快取、半價慢速通道、補寫", () => {
       expect(r.lines.map((l) => l.zh?.text)).toEqual(["這個 RM8", "我們去買菜", "好吃", "走囉"]);
       expect(r.lines.map((l) => l.status)).toEqual(["auto", "needs_review", "auto", "auto"]);
       expect(r.missing).toEqual([]);
+    });
+    it("格式歪一點的也讀得懂；讀不懂的要補問，不能當成不用改", () => {
+      const read = (t: string) => readLean(t, new Set([1, 2, 3]));
+      for (const t of ["1 S1|攻勢\n完", "1 [00:01.0]|攻勢\n完", "1. |攻勢\n完", "**1**|攻勢\n完", "1｜攻勢\n**完**"]) expect([...read(t).rows]).toEqual([[1, { text: "攻勢", unsure: false }]]);
+      expect([...read("2?\n完").rows]).toEqual([[2, { text: null, unsure: true }]]);
+      expect([...read("2 攻勢\n完").broken]).toEqual([2]);
+      expect(read("1|-\n完").rows.get(1)!.text).toBe("");
+      // 中途斷掉：最後那行可能只寫了一半，也要重問
+      expect(read("1|好\n2|我們攻")).toMatchObject({ upTo: 2 });
+      expect(read("1|好\n2|我們攻").rows.has(2)).toBe(false);
+      // 前後文的行、題目沒有的編號不收
+      expect(read("9|別的\n完").rows.size).toBe(0);
     });
     it("一行都不用改：回「完」就好，不算漏寫", async () => {
       const { ask, sent } = scripted(["完"]);

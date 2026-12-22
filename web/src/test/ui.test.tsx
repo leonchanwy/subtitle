@@ -8,6 +8,7 @@ import App from "../App";
 import { setKey, clearKeys } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
 import { clearHistory, listHistory } from "../lib/history";
+import { clearPending, loadPendings } from "../lib/pending";
 import { clearWork } from "../lib/work";
 
 // jsdom 沒有 Web Audio：解碼改成直接給 7 秒的靜音
@@ -27,8 +28,9 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
 });
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
+  for (const p of await loadPendings()) await clearPending(p.key);
   container.remove();
   clearKeys();
   setClientOverridesForTests({});
