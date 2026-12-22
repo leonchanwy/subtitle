@@ -3559,9 +3559,9 @@ button.watch-line:hover {
     max-width: 1240px;
     padding-top: 24px;
   }
-  .wide-page .page-header {
-    display: none;
-  }
+}
+.wide-page .page-header {
+  display: none;
 }
 .watch-bar {
   grid-template-columns: 72px minmax(0, 1fr) 72px;
@@ -3624,8 +3624,17 @@ button.watch-line:hover {
   .preview-wrap.watching .watch-ask {
     order: -1;
   }
-  .preview-wrap.watching .watch-bar,
-  .preview-wrap.watching .watch > .watch-main {
+  /* 手機只留前一句、這句、後一句，釘住的按鈕才不會蓋到這句 */
+  .preview-wrap.watching .watch-line.far {
+    display: none;
+  }
+  .preview-wrap.watching .watch-ask {
+    min-height: 0;
+  }
+  .preview-wrap.watching .watch-lines {
+    flex: none;
+  }
+  .preview-wrap.watching .watch-bar {
     position: sticky;
     bottom: 8px;
     z-index: 5;
