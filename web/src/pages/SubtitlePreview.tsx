@@ -271,6 +271,7 @@ export default function SubtitlePreview({
   const stoppedAt = useRef(0);
   const lastT = useRef(0);
   const watchTick = useRef<(el: HTMLMediaElement) => void>(() => {});
+  const watchEnd = useRef<() => void>(() => {});
   /** 使用者點的分頁；還沒點過就自動：有要確認的先看要確認的，確認完了看全部 */
   const [pickedView, setView] = useState<View | null>(null);
   /** 只看使用者按 M 標記的句子 */
@@ -343,6 +344,10 @@ export default function SubtitlePreview({
       raf = requestAnimationFrame(tick);
     };
     const onPause = () => setPlaying(false);
+    const onEnd = () => {
+      setPlaying(false);
+      watchEnd.current();
+    };
     // 分頁在背景時 requestAnimationFrame 不會跑，靠 timeupdate 停在該停的地方
     const onSeek = () => {
       setTime(el.currentTime);
@@ -350,12 +355,14 @@ export default function SubtitlePreview({
     };
     el.addEventListener("play", onPlay);
     el.addEventListener("pause", onPause);
+    el.addEventListener("ended", onEnd);
     el.addEventListener("seeked", onSeek);
     el.addEventListener("timeupdate", onSeek);
     return () => {
       cancelAnimationFrame(raf);
       el.removeEventListener("play", onPlay);
       el.removeEventListener("pause", onPause);
+      el.removeEventListener("ended", onEnd);
       el.removeEventListener("seeked", onSeek);
       el.removeEventListener("timeupdate", onSeek);
     };
@@ -1015,12 +1022,23 @@ export default function SubtitlePreview({
     if (hit >= 0) return stopOn(hit);
     if (lastEnd && now >= lastEnd + 0.3) {
       el.pause();
-      setEnded(true);
-      saySeen(lastEnd);
+      watchFinish();
     } else if (now - toldSeen.current > 5 || now < toldSeen.current) {
       toldSeen.current = now;
       saySeen();
     }
+  };
+  function watchFinish() {
+    setStopAt(null);
+    setEnded(true);
+    saySeen(lastEnd);
+  }
+  // 最後一句講到檔案結尾（甚至字幕比檔案長一點點）：影片先播完，等不到那句的結尾時間
+  watchEnd.current = () => {
+    if (!watch || stopAt !== null || editing !== null) return;
+    const hit = stopCrossed(cuesRef.current, stops, lastT.current - 0.01, Infinity);
+    if (hit >= 0) stopOn(hit);
+    else watchFinish();
   };
   const okCue = (c: ProofCue) => setOkd((s) => new Set(s).add(stopKey(c)));
   function watchPlay(from?: number) {
@@ -1030,6 +1048,11 @@ export default function SubtitlePreview({
     setEnded(false);
     if (!el) return;
     stopWatch.current?.();
+    // 後面沒有字幕了：不要再播，播到底的影片再按播放會從頭開始
+    if (from !== undefined && from >= lastEnd - 0.01) {
+      el.pause();
+      return watchFinish();
+    }
     if (from !== undefined && Math.abs(el.currentTime - from) > 0.3) seekTo(from);
     lastT.current = el.currentTime;
     el.playbackRate = speedRef.current;
@@ -1051,11 +1074,8 @@ export default function SubtitlePreview({
   function watchNextStop(after: number) {
     const to = [...stops.keys()].find((k) => k > after);
     setBegun(true);
-    if (to === undefined) {
-      setStopAt(null);
-      setEnded(true);
-      saySeen(lastEnd);
-    } else {
+    if (to === undefined) watchFinish();
+    else {
       seekTo(cuesRef.current[to].end - 0.01);
       stopOn(to);
     }

@@ -82,6 +82,19 @@ describe("馬來文面板", () => {
     expect(left).toBe(0);
   });
 
+  it("寫馬來文前後，校對過的中文行一字不差（不會換回轉錄的原話）", async () => {
+    const lines = start();
+    // 原話夾英文，AI 寫成全中文，人又改過
+    lines[0] = editZh({ ...lines[0], source: "我們 confirm 去 beach", zh: { text: "我們確定去海邊", model: "composer" } }, "我們一定去海邊");
+    lines[1] = { ...lines[1], source: "嘰哩 咕嚕" };
+    const before = lines.map((l) => l.zh!.text);
+    await act(async () => root.render(<Host auto={() => true} lines={lines} />));
+    await tick(200);
+    expect(now.map((l) => l.zh!.text)).toEqual(before);
+    expect(now[0].source).toBe("我們 confirm 去 beach");
+    expect(now[0].ms!.text).toBe("Kami pergi ke pantai");
+  });
+
   it("只是點步驟過來不會自己花錢；改過中文的只更新那一句", async () => {
     await act(async () => root.render(<Host auto={() => false} />));
     await tick();

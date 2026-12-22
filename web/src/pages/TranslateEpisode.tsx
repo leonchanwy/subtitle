@@ -10,7 +10,7 @@ import { loadGlossary } from "../lib/glossary";
 import { recordTranslate } from "../lib/history";
 import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
-import { type SrtRow, exportIssues, lineText, linesToSrt, lockLines, rowsMode } from "../lib/pipeline/lock";
+import { type SrtRow, exportIssues, lineText, linesToSrt, lockNew, rowsMode } from "../lib/pipeline/lock";
 import { type LineTranslateFlag, type TranslateTarget, type ZhRowChoice, keepWords, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
 import { translationSetup } from "../lib/pipeline/translateSetup";
@@ -167,7 +167,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
           <>
             <Alert kind="warn">還有 {unlocked} 句原文沒有鎖定。原文鎖定了才會翻譯，之後再改原文，翻譯會自動標成需要更新。</Alert>
             <div className="actions">
-              <button className="btn" onClick={() => setLines((ls) => lockLines(ls))} disabled={running}>
+              <button className="btn" onClick={() => setLines((ls) => lockNew(ls))} disabled={running}>
                 鎖定全部原文
               </button>
             </div>

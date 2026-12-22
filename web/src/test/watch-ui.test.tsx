@@ -231,6 +231,32 @@ describe("看一遍", () => {
     expect(text()).toContain("還有 2 句");
   });
 
+ it("最後一句講到檔案結尾：影片先播完也會停在該停的句子，按沒問題就看完，不會從頭再播", async () => {
+    await show();
+    player.t = 7.5;
+    await click(main());
+    // 檔案只有 9.9 秒，字幕寫到 10 秒
+    await playTo(9.9);
+    expect(player.paused).toBe(false);
+    await act(async () => {
+      player.paused = true;
+      media().dispatchEvent(new Event("pause"));
+      media().dispatchEvent(new Event("ended"));
+    });
+    expect(now()).toBe("我們明天早上再一起去海邊看日出吧");
+    await key("r");
+    expect(player.t).toBe(7);
+    await act(async () => {
+      player.paused = true;
+      media().dispatchEvent(new Event("timeupdate"));
+      media().dispatchEvent(new Event("ended"));
+    });
+    expect(now()).toBe("我們明天早上再一起去海邊看日出吧");
+    await key(" ");
+    expect(player.paused).toBe(true);
+    expect(text()).toContain("看完了，還有 1 句沒確認");
+  });
+
   it("用 Tab 選到按鈕時，空白鍵是按那顆鈕，不會又被當成播放", async () => {
     await show();
     await click(main());

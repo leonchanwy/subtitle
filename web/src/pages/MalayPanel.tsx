@@ -10,7 +10,7 @@ import type { Glossary } from "../lib/glossary";
 import { type Keys, useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, friendlyError } from "../lib/llm";
 import { notify } from "../lib/notify";
-import { exportIssues, lineText, lockLines, setTranslation } from "../lib/pipeline/lock";
+import { exportIssues, lineText, lockNew, setTranslation } from "../lib/pipeline/lock";
 import { type ZhRowChoice, keepWords, msWritten, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import { translationSetup } from "../lib/pipeline/translateSetup";
 import type { LineRecord } from "../lib/pipeline/types";
@@ -45,7 +45,7 @@ export function malayStatus(lines: LineRecord[], fromZh = false): { missing: num
 export function malayCost(lines: LineRecord[], o: { presetId: PresetId; glossary: Glossary; people: string[]; keys: Keys; model?: string; fromZh?: boolean }): number | null {
   const model = o.model ?? DEFAULT_MODEL[providerFor(o.keys)];
   const setup = translationSetup(o.glossary, { preset: o.presetId, extraPeople: o.people });
-  const plan = planTranslation(lockLines(lines), { target: "bilingual", zhRow: zhRowOf(o.presetId), keep: keepWords(setup), fromZh: o.fromZh });
+  const plan = planTranslation(lockNew(lines), { target: "bilingual", zhRow: zhRowOf(o.presetId), keep: keepWords(setup), fromZh: o.fromZh });
   return translateLinesCost(model, plan, lockedSystemPrompt({ ...setup, fromZh: o.fromZh }).length, NO_THINKING.has(model) ? 0 : undefined);
 }
 
@@ -109,7 +109,8 @@ export default function MalayPanel({
     setRunning(true);
     onBusy?.(true);
     try {
-      const locked = lockLines(lines);
+      // 只鎖還沒鎖的：整份重鎖會把校對好的中文行換回轉錄的原話
+      const locked = lockNew(lines);
       const opts = {
         apiKey,
         provider,
@@ -166,7 +167,7 @@ export default function MalayPanel({
   function answer(l: LineRecord, text: string) {
     const ms = text.trim();
     if (!ms) return;
-    if (ms !== l.ms?.text || l.ms?.unsure) onLines(lines.map((x) => (x.id === l.id ? setTranslation(lockLines([x])[0], "ms", { text: ms, model: l.ms?.model ?? "human" }, { spoken: fromZh }) : x)));
+    if (ms !== l.ms?.text || l.ms?.unsure) onLines(lines.map((x) => (x.id === l.id ? setTranslation(lockNew([x])[0], "ms", { text: ms, model: l.ms?.model ?? "human" }, { spoken: fromZh }) : x)));
     setOkd((s) => new Set(s).add(`${l.id}|${ms}`));
   }
 
