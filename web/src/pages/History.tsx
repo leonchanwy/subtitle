@@ -59,12 +59,13 @@ export async function openEntry(e: HistoryEntry): Promise<string> {
     const d = e.data;
     const workId = e.id.replace(/^transcribe-/, "");
     const now = loadWork();
-    if (now && now.id === workId && now.savedAt >= e.updatedAt) {
+    // 下載後紀錄比自動存檔晚寫不到一秒，內容一樣：自動存檔比較完整（有逐字時間），用自動存檔的
+    if (now && now.id === workId && now.savedAt + 5000 >= e.updatedAt) {
       // 同一份工作，自動存檔比紀錄新：用自動存檔的，不要蓋掉後來改的
     } else {
       // 現在的自動存檔是別份工作：先存進紀錄，不會不見
       if (now && now.id !== workId) await recordTranscribe(now).catch(() => {});
-      saveWork({ id: workId, fileName: d.fileName, fileSize: d.fileSize, fileModified: d.fileModified, step: 4, presetId: d.presetId, language: d.language, mode: d.mode, cues: d.cues, result: null, second: null, downloaded: true, ...(d.script ? { script: d.script } : {}), ...(d.highlights?.length ? { highlights: d.highlights } : {}) });
+      saveWork({ id: workId, fileName: d.fileName, fileSize: d.fileSize, fileModified: d.fileModified, step: 4, presetId: d.presetId, language: d.language, mode: d.mode, cues: d.cues, result: null, second: null, downloaded: true, ...(d.script ? { script: d.script } : {}), ...(d.highlights?.length ? { highlights: d.highlights } : {}), ...(d.episode ? { episode: d.episode } : {}), ...(d.runMeta ? { runMeta: d.runMeta } : {}), ...(d.output ? { output: d.output } : {}) });
       await workSaved();
     }
     return "#/transcribe/4";

@@ -80,7 +80,7 @@ export function saveHighlights(f: File, highlights: Highlight[]): void {
   const w = loadWork();
   if (!w || !sameFile(f, w)) return;
   saveWork({ ...w, highlights });
-  if (w.id) void setEntryHighlights(w.id, highlights).catch(() => {});
+  if (w.id) void setEntryHighlights(w.id, highlights, loadWork()?.savedAt).catch(() => {});
 }
 
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;

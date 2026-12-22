@@ -86,6 +86,7 @@ import {
 } from "../lib/transcribe";
 import { breakerFor, thirdAgain } from "../lib/pipeline/breaks";
 import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highlights";
+import { speechTimes } from "../lib/pipeline/speechTimes";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
@@ -1514,9 +1515,16 @@ export default function Transcribe() {
     // 存進「紀錄」：實際下載的內容和用的服務
     markDownloaded({ srt: text, service: serviceText(), fileName: file?.name });
   }
-  /** 挑短片：只拿那一段，時間從 0 開始。寫什麼語言和主要的下載按鈕一樣，不帶顏色（短片的字是白的） */
-  function highlightSrt(h: Highlight) {
-    const lines = linesIn(bilingualFlow ? linesFor({ ...episode!, lines: exportLines }, to) : exportLines, h);
+  // 挑短片用的句子：字是畫面上的，時間是真正講話的（字幕會貼齊鏡頭，照字幕切會切掉第一個字）
+  const clipCues = useMemo(() => {
+    const src = new Map(exportLines.map((l) => [l.id, l.source]));
+    const said = step > PROOF ? speechTimes(cues.map((c) => ({ start: c.start, end: c.end, text: (c.id && src.get(c.id)) || c.text })), result?.words ?? []) : cues;
+    return cues.map((c, i) => ({ id: c.id, text: c.text, start: said[i].start, end: said[i].end }));
+  }, [cues, exportLines, result, step]);
+  /** 挑短片：只拿留下來的那幾段，時間從 0 開始。寫什麼語言和主要的下載按鈕一樣，不帶顏色（短片的字是白的） */
+  function highlightSrt(h: Highlight, whole: boolean) {
+    const said = new Map(clipCues.map((c) => [c.id, c]));
+    const lines = linesIn(bilingualFlow ? linesFor({ ...episode!, lines: exportLines }, to) : exportLines, h, whole, (l) => said.get(l.id) ?? l);
     return linesToSrt(lines, bilingualFlow ? "bilingual" : zhMain && out.kind === "zh" ? "zh" : "source", bilingualFlow ? otherRows() : {});
   }
   /** 交給翻譯頁：帶 SRT（原話版）、每句的語言和每句一筆資料 */
@@ -2749,12 +2757,21 @@ export default function Transcribe() {
               key={fileKey(file)}
               name={name}
               file={file}
-              cues={cues}
+              cues={clipCues}
               ccy={ccyStyle}
               keys={{ openai: keys.openai, google: keys.google }}
               found={highlights}
               wait={bilingualFlow && (malay.missing > 0 || translating) ? `${toName}寫好就能下載字幕。` : null}
+              note={
+                bilingualFlow && malay.stale > 0
+                  ? `有 ${malay.stale} 句改過中文，${toName}還沒跟著更新。要一樣的話，先在上面按更新再交。`
+                  : !newFlow && ccyStyle && mode === "opus" && out.kind === "to"
+                    ? "這份是從舊紀錄打開的，只存了中文，短片字幕也只會有中文。"
+                    : null
+              }
+              seconds={minutes == null ? null : minutes * 60}
               srtOf={highlightSrt}
+              onChange={setHighlights}
             />
           )}
           {preset.look && (

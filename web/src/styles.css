@@ -3543,11 +3543,90 @@ button.watch-line:hover {
   border-radius: 10px;
   background: var(--panel-2);
 }
-.highlights video {
+.highlights .pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.highlights input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+/* 打開的那一支：左邊照拼好的順序播，右邊點句子 */
+.clip-cut {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 14px;
+}
+.clip-cut video {
+  display: block;
   width: 100%;
   max-height: 46vh;
   background: #000;
   border-radius: 10px;
+}
+.clip-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+.clip-parts button {
+  min-width: 44px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.clip-parts button.on {
+  background: var(--accent);
+  color: #fff;
+}
+.clip-lines {
+  max-height: 46vh;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: var(--panel);
+}
+.clip-lines label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 15px;
+  cursor: pointer;
+}
+.clip-lines label.off span {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.clip-lines label.now {
+  background: var(--accent-soft);
+}
+.clip-lines label.back {
+  border-top: 2px dashed var(--border);
+}
+.clip-cut .undo {
+  margin-top: 10px;
+}
+.clip-lines .link-btn {
+  display: block;
+  padding: 6px 10px 6px 36px;
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .clip-cut {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .highlights ol {
   display: grid;
@@ -3563,6 +3642,9 @@ button.watch-line:hover {
   gap: 12px;
   padding: 10px 8px;
   border-radius: 10px;
+}
+.highlights li {
+  scroll-margin-top: 72px;
 }
 .highlights li + li {
   border-top: 1px solid var(--border);
