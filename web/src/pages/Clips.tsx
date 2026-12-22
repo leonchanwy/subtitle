@@ -1,13 +1,14 @@
 // 「挑短片」獨立頁：放字幕（SRT 或 Premiere 專案檔）和影片，直接挑，不用重新轉錄。
 // 挑選、預覽、交給 Claude 和下載頁用的是同一個面板（HighlightsPanel）。
 import { useEffect, useMemo, useState } from "react";
-import { Alert, FileDrop, NeedKeys, PageHeader, Section, Segmented } from "../components";
+import { Advanced, Alert, FileDrop, NeedKeys, PageHeader, Section, Segmented } from "../components";
 import { IconScissors } from "../icons";
 import { type ClipLine, type ClipSource, clipsId, linesFromSequence, linesFromSrt, loadClips, longSequences, mainRow, saveClips } from "../lib/clipSource";
 import { type HistoryEntry, listHistory } from "../lib/history";
 import { useKeys } from "../lib/keys";
 import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highlights";
 import { DEFAULT_PRESET, isCcy } from "../lib/presets";
+import { parsePastShorts, savePastShorts, usePastShorts } from "../lib/pastShorts";
 import { type PrSequence, ProjectError, readProject } from "../lib/prproj";
 import { formatClock } from "../lib/ranges";
 import { baseName, readFileText } from "../lib/srt";
@@ -45,6 +46,7 @@ export default function Clips() {
   const [choices, setChoices] = useState<PrSequence[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [past, setPast] = useState<HistoryEntry[]>([]);
+  const scores = usePastShorts();
   useEffect(() => {
     void listHistory()
       .then((all) => setPast(all.filter((e) => e.data?.kind === "transcribe" && endOf(e.data.cues.map((c) => ({ ...c, rows: [] }))) >= HIGHLIGHTS_FROM).slice(0, 5)))
@@ -63,6 +65,14 @@ export default function Clips() {
   async function take(f: File | null) {
     if (!f) return;
     setError(null);
+    if (/\.json$/i.test(f.name)) {
+      try {
+        await savePastShorts(parsePastShorts(await f.text()));
+      } catch (e) {
+        setError((e as Error).message);
+      }
+      return;
+    }
     if (!/\.(srt|prproj)$/i.test(f.name)) {
       set({ media: f, seconds: null });
       const n = await lengthOf(f);
@@ -131,6 +141,14 @@ export default function Clips() {
             ))}
           </div>
         )}
+        <Advanced title="頻道成績" summary={scores ? `${scores.name} ${scores.list.length} 支短片，到 ${scores.until}` : "放一次，AI 會和以前的短片比，猜哪支會紅"}>
+          <FileDrop compact accept=".json" label={scores ? "換新的成績檔" : "頻道成績檔"} hint="只存在這個瀏覽器" file={null} onFile={(f) => void take(f)} />
+          {scores && (
+            <button className="link-btn" onClick={() => void savePastShorts(null)}>
+              拿掉
+            </button>
+          )}
+        </Advanced>
       </Section>
       {source && (
         <Section step={2} title="看過再選">

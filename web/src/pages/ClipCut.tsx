@@ -1,5 +1,5 @@
 // 一支短片的預覽：照 AI 拼的順序連著播，下面列出每一句，點一下拿掉或加回來。只改「留哪幾句」，不動字幕本身。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type Highlight, asPicked, cutRows, cutsOf, partsOf, toggleRow } from "../lib/pipeline/highlights";
 import { formatClock } from "../lib/ranges";
 
@@ -9,7 +9,7 @@ const OUT = -2;
 /** 中間一次跳過很多句時，只列頭尾幾句 */
 const EDGE = 3;
 
-export default function ClipCut({ file, cues, h, onChange }: { file: File | null; cues: Cue[]; h: Highlight; onChange: (h: Highlight) => void }) {
+export default function ClipCut({ file, cues, h, onChange, children }: { file: File | null; cues: Cue[]; h: Highlight; onChange: (h: Highlight) => void; children?: ReactNode }) {
   const video = useRef<HTMLVideoElement>(null);
   const cuts = useMemo(() => partsOf(h), [h]);
   const rows = useMemo(() => cutRows(cues, h), [cues, h]);
@@ -164,6 +164,7 @@ export default function ClipCut({ file, cues, h, onChange }: { file: File | null
             回到 AI 拼的
           </button>
         )}
+        {children}
       </div>
       <div className="clip-lines" ref={list} role="group" aria-label="留哪幾句" onWheel={touch} onTouchMove={touch} onPointerDown={touch} onKeyDown={touch}>
         {shown.map((k, n) => {

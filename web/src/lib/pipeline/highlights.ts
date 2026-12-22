@@ -4,11 +4,12 @@
 import { llmCost } from "../cost";
 import type { ApiProvider } from "../llm";
 import { formatClock } from "../ranges";
+import type { Guess } from "./forecast";
 import { type AskFn, askWithRetry, defaultAsk } from "./translate";
 
 export type Part = { start: number; end: number };
 /** start、end 是用到的最前面和最後面；parts 是留下來的幾段，照播放順序。一整段連著就沒有 parts */
-export type Highlight = { start: number; end: number; title: string; why: string; parts?: Part[]; /** 人改過的話，AI 原本拼的（清單照它列，點掉的才加得回來） */ ai?: Part[]; /** 勾了要剪 */ picked?: true };
+export type Highlight = { start: number; end: number; title: string; why: string; parts?: Part[]; /** 人改過的話，AI 原本拼的（清單照它列，點掉的才加得回來） */ ai?: Part[]; /** 勾了要剪 */ picked?: true; /** 和頻道以前的短片比，猜會不會紅 */ guess?: Guess };
 /** 只看時間的時候用 */
 type Span = Pick<Highlight, "start" | "end" | "parts">;
 type Cue = { start: number; end: number; text: string };
