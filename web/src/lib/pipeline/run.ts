@@ -16,7 +16,7 @@ import { buildRunResult } from "./runResult";
 import { type SegmentOptions, applyVariants, cleanText } from "../presets";
 import { cleanForLang } from "../lang";
 import { type TimeRange, rangesSeconds } from "../ranges";
-import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyChinese, transcribeChunks } from "../transcribe";
+import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, canTraditional, chunksFor, transcribeChunks } from "../transcribe";
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
 import { judgeCostFor, llmCost, readCostFor, sttCost } from "../cost";
 import { type PipelineBreaker, asksBreaks } from "./breaks";
@@ -335,11 +335,14 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
     stopped = { stage, message: `${what}估計要 US$${(est ?? 0).toFixed(2)}，加上已經花的 US$${spent().toFixed(2)} 會超過預算 US$${(opts.budgetUsd ?? 0).toFixed(2)}，所以停在這裡。前面做完的部分照樣保留。` };
   };
   const replacements = input.replacements ?? [];
+  /** 給各家當提示的人名：不要放「聽錯的寫法」，等於教它寫錯。旗標要認得錯的寫法，照用全部 */
+  const wrong = new Set(replacements.map(([from]) => from));
+  const rightNames = (input.names ?? []).filter((n) => !wrong.has(n));
   const norm: NormalizeOptions = { toTraditional: deps.toTraditional, replacements };
   const conv = input.toTraditional ? (deps.transcriptTraditional ?? deps.toTraditional ?? null) : null;
   const limits = () => ({ maxChars: input.limits?.maxChars ?? segment.maxChars, minDuration: input.limits?.minDuration ?? segment.minDuration, msMaxChars: input.limits?.msMaxChars });
   const flagCtx = () => ({ names: input.names ?? [], brands: input.brands ?? [], limits: limits(), normalize: norm });
-  const clipCtx: ClipContext = { general: !!input.writing && input.writing !== "ccy", show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
+  const clipCtx: ClipContext = { general: !!input.writing && input.writing !== "ccy", show: input.show, topic: input.topic, names: rightNames, terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
   const hints = clipKeywords(clipCtx);
   const background = judgeBackground(input);
 
@@ -407,7 +410,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   if (!mainRaw0.words.length && !mainRaw0.segments.length) throw new PipelineError(`${deps.main.label ?? deps.main.provider} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
   const sample = mainRaw0.text || mainRaw0.words.map((w) => w.text).join("");
   if (typeof input.segment === "function") segment = input.segment(sample);
-  const toTrad = conv && (isMostlyChinese(sample) || input.mixed);
+  // 整份大半是英文、馬來文時，夾的簡體句子一樣要轉
+  const toTrad = conv && (input.mixed || canTraditional(sample));
   const mainRaw = toTrad ? traditional(tidy(mainRaw0), conv) : tidy(mainRaw0);
   const secondRaw = secondRaw0 && (toTrad ? traditional(tidy(secondRaw0), conv) : tidy(secondRaw0));
   if (!reuseMain) usage.push({ provider: deps.main.provider, model: deps.main.model, stage: "transcribe-main", seconds: Math.round(seconds * 10) / 10, costUsd: sttEst(deps.main) });
@@ -543,7 +547,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
       progress("relisten", label, 0);
       try {
         const out = await listener.listen(
-          { pcm: input.pcm, sampleRate: rate, lines, ids, names: input.names ?? [], terms: input.terms, show: input.show, topic: input.topic, summary: input.scriptSummary, general: input.writing === "general" },
+          { pcm: input.pcm, sampleRate: rate, lines, ids, names: rightNames, terms: input.terms, show: input.show, topic: input.topic, summary: input.scriptSummary, general: input.writing === "general" },
           { signal, onProgress: (f) => progress("relisten", label, f) },
         );
         check();

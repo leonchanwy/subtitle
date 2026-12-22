@@ -138,6 +138,15 @@ describe("新流程的編排", () => {
     expect(out.warnings).toEqual([]);
   });
 
+  it("整份大半是英文，夾的簡體句子照樣轉繁體；日文不轉。聽錯的人名不當成提示給第三家", async () => {
+    const run = async (main: ChunkResult) => (await runPipeline(input({ mixed: false, settings: {} }), { main: fakeStt("elevenlabs", "scribe_v3", main), toTraditional: simpleToTraditional })).result.episode.lines.map((l) => l.source).join("|");
+    expect(await run(chunk(words("Hello everyone welcome to the show tonight we have many guests", 0, 4), words("我们几点开始", 5, 6), words("Let us start now with the first question for you", 7, 11)))).toContain("我們");
+    expect(await run(chunk(words("これは国のことです", 0, 3)))).toContain("国");
+    const heard: { clips: Clip[]; ctx: ClipContext }[] = [];
+    await runPipeline(input({ settings: {}, names: ["阿花", "阿華"], replacements: [["阿華", "阿花"]] }), { main: fakeStt("elevenlabs", "scribe_v3", MAIN), second: fakeStt("gemini", "g", SECOND), third: fakeThird(heard), toTraditional: simpleToTraditional });
+    expect(heard[0].ctx.names).toEqual(["阿花"]);
+  });
+
   it("沒有第三家就跳過重聽；對照失敗時只用主稿繼續並說明一行；只有一家時 Opus 只看人名、數字這些句子", async () => {
     const asked: string[][] = [];
     const out = await runPipeline(

@@ -284,6 +284,20 @@ describe("影音轉字幕（合併 ExactSub）", () => {
     localStorage.removeItem("atsub.thirdListen");
   });
 
+  it("沒有寫字幕的 key，只依停頓斷句：連講兩三次的字也只留一次，和有 key 的流程一樣", async () => {
+    const text = "一個被被被看到。你等住你等住我来";
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(JSON.stringify({ text, words: elevenWords(text, [7]) }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    try {
+      setKey("elevenlabs", "el-test");
+      localStorage.setItem("atsub.preset", "ccy-long");
+      await uploadAndRun("#/transcribe");
+      expect(cueTexts()).toEqual(["一個被看到", "你等住我來"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   it("CCY 長影片：依停頓斷句、轉繁體、不加標點、句句相接，預覽可以合併", async () => {
     const text = "對，今天我们去吉隆坡吃饭。然后回家";
     const words = elevenWords(text, [0, 12]);
@@ -311,8 +325,8 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       await toDownload();
       const srt = srtText();
       expect(srt).not.toMatch(/[，。]/);
-      // 「對」每句最短 0.8 秒，延長後和下一句只差 0.25 秒（不到 0.6 秒），就接到下一句
-      expect(srt.split("\n").slice(0, 3)).toEqual(["1", "00:00:00,000 --> 00:00:01,050", "對"]);
+      // 「對」每句最短 0.8 秒，延長後和下一句只差 0.5 秒（不到 0.6 秒），就接到下一句。逗號的時間是停頓，不算進下一句
+      expect(srt.split("\n").slice(0, 3)).toEqual(["1", "00:00:00,000 --> 00:00:01,300", "對"]);
       expect(srt).toContain("今天我們去吉隆坡吃飯然後回家");
       // 下載後存進「紀錄」，內容是下載的那份
       const realUrl = URL.createObjectURL;

@@ -41,6 +41,7 @@ import {
 } from "../lib/script";
 import { llmCost, lockedTranslateCost, translateLinesCost, readCostFor } from "../lib/cost";
 import { DEFAULT_TRANSLATE_MODEL, setClientOverridesForTests } from "../lib/llm";
+import { defaultLanguage } from "../lib/lang";
 import type { LineRecord, RunResult } from "../lib/pipeline/types";
 import { judgeFiles, loadOpenCc } from "./judgeCli";
 
@@ -126,7 +127,7 @@ export const DEFAULT_BUDGET = 3;
 const LANGS = ["zh+ms", "zh", "ms", "en", ""];
 
 export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: false; error: string; help?: boolean } {
-  const a: Omit<CliArgs, "input"> = { writing: null, ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "zh+ms", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
+  const a: Omit<CliArgs, "input"> = { writing: null, ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "auto", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
   const files: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
@@ -279,6 +280,8 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
     const r = parseRanges(a.ranges);
     if (r.errors.length) return { ok: false, error: r.errors.join(" ") };
   }
+  // 沒給就照風格，和網站一樣
+  if (a.language === "auto") a.language = defaultLanguage(a.preset);
   return { ok: true, args: { ...a, input: files[0] } };
 }
 
@@ -412,12 +415,21 @@ export function decodeWav(bytes: Uint8Array): Float32Array {
   return out;
 }
 
+/** 寫進字幕的簡轉繁：和網站用同一個（看前後文）。評分時比對用的是 loadOpenCc，那個只動一定是簡體的字 */
+async function writeTraditional(io: Pick<CliIo, "toTraditional">, say: (s: string) => void): Promise<((s: string) => string) | undefined> {
+  if (io.toTraditional !== undefined) return io.toTraditional ?? undefined;
+  return loadTranscriptTraditional().catch(() => (say("（沒有載入簡轉繁，寫出來可能有簡體字。在 web 資料夾跑 npm install 可以解決。）"), undefined));
+}
+
 /** 範圍前後多解幾秒，第三家重聽和斷句碰到範圍邊緣時有聲音可用 */
 const RANGE_PAD = 15;
 
+/** 和瀏覽器一樣：聲音晚開始就在前面補靜音（不然整份字幕會早那幾秒）；左右聲道平均，不要加大到破音 */
+const MONO = `aresample=${TARGET_SAMPLE_RATE}:async=1:first_pts=0:ochl=mono:rematrix_maxval=1`;
+
 function ffmpegPcm(path: string, from: number | null, len: number | null): Promise<Float32Array> {
   return new Promise((ok, fail) => {
-    const args = ["-nostdin", "-v", "error", ...(from != null ? ["-ss", String(from)] : []), "-i", path, ...(len != null ? ["-t", String(len)] : []), "-vn", "-ac", "1", "-ar", String(TARGET_SAMPLE_RATE), "-f", "f32le", "pipe:1"];
+    const args = ["-nostdin", "-v", "error", ...(from != null ? ["-ss", String(from)] : []), "-i", path, ...(len != null ? ["-t", String(len)] : []), "-vn", "-af", MONO, "-f", "f32le", "pipe:1"];
     const p = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
     const chunks: Buffer[] = [];
     let errText = "";
@@ -463,6 +475,8 @@ export type EpisodeContext = {
   names: string[];
   /** 評分用的人名：只有使用者給的這集人名和名詞表的人名，不含腳本找到的（開不開 --organize-script 都用同一份比） */
   scoreNames: string[];
+  /** 這集的人名，只有正確的寫法：交給翻譯用 */
+  episodeNames: string[];
   terms: string[];
   brands: string[];
   replacements: [string, string][];
@@ -525,10 +539,11 @@ export function contextFrom(inputs: EpisodeInputs, script: ScriptState | null = 
   const people = entries.filter((e) => e.group === "people").flatMap((e) => [e.zh, e.ms, ...e.misheard]).filter(Boolean);
   const scoreNames = [...new Set([...names, ...people])];
   return {
-    names: [...new Set([...scoreNames, ...(script ? confirmedPeople(script) : [])].map((n) => n.trim()).filter(Boolean))],
+    names: [...new Set([...names, ...(script ? confirmedPeople(script) : []), ...people].map((n) => n.trim()).filter(Boolean))],
     scoreNames,
+    episodeNames: [...new Set([...names, ...(script ? confirmedPeople(script) : [])].map((n) => n.trim()).filter(Boolean))],
     terms: fields.terms,
-    brands: entries.filter((e) => e.group === "brands").map((e) => e.zh),
+    brands: [...new Set(entries.filter((e) => e.group === "brands").flatMap((e) => [e.zh, e.ms]).filter(Boolean))],
     replacements: rules.replacements,
     ...(fields.scriptSummary ? { scriptSummary: fields.scriptSummary, scriptSummaryBy: script?.summaryBy ?? "program" } : {}),
     notes: inputs.notes,
@@ -767,7 +782,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     const translate = composing && a.translate === "zh" && !a.keep && !a.reread ? null : a.translate;
     if (a.translate && !translate) say(`「${PLAN_LABEL[picked.plan]}」的方案本來就會寫全中文版，不用另外翻。`);
     if (translate && !keys.anthropic) throw new Error("--translate 要有 Claude 的 key。");
-    const translateOpts = (spent: number) => ({ target: a.translate!, apiKey: keys.anthropic!, glossary: inputs.glossary, names: ctx.scoreNames, preset: a.preset, spent, say, fetch: io.fetch });
+    const translateOpts = (spent: number) => ({ target: a.translate!, apiKey: keys.anthropic!, glossary: inputs.glossary, names: ctx.episodeNames, preset: a.preset, spent, say, fetch: io.fetch });
     const score = async (out: string) => {
       if (!a.score) return;
       if (!io.exists(a.score)) throw new Error(`找不到定稿 ${a.score}`);
@@ -791,7 +806,8 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       const mode = both ? "bilingual" : a.translate === "zh" || (ccy && wrote) ? "zh" : "source";
       io.write(a.srt, linesToSrt(lines, mode, both && ccy && a.preset === "ccy-long" ? { color: CCY_COLOR } : {}));
       const missing = mode === "source" ? 0 : exportIssues(lines, mode).missing;
-      say(`字幕存到 ${a.srt}（${{ bilingual: "雙語", zh: "全中文", source: "原話" }[mode]}）。${missing ? `注意：有 ${missing} 句還沒翻，檔案裡寫「${MISSING}」。` : ""}`);
+      const blank = lines.filter((l) => exportIssues([l], mode).missing).slice(0, 8).map((l) => `${Math.floor(l.start / 60)}:${String(Math.floor(l.start % 60)).padStart(2, "0")}`);
+      say(`字幕存到 ${a.srt}（${{ bilingual: "雙語", zh: "全中文", source: "原話" }[mode]}）。${missing ? `注意：有 ${missing} 句還沒翻，檔案裡寫「${MISSING}」（${blank.join("、")}${missing > blank.length ? "…" : ""}），上片前要自己補。` : ""}`);
     };
 
     // --reread：句子照結果檔，整集通讀一遍；沒改到的句子留著原本的翻譯
@@ -807,7 +823,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
         say("預估超過上限，這次沒有跑。");
         return 2;
       }
-      const conv = io.toTraditional === null ? undefined : (io.toTraditional ?? (await loadOpenCc(say)));
+      const conv = await writeTraditional(io, say);
       if (io.fetch) setClientOverridesForTests({ fetch: io.fetch });
       const read = await readThrough(kept.episode.lines, { apiKey: keys.anthropic, terms: ctx.terms, scriptSummary: ctx.scriptSummary, toTraditional: conv, ...(a.judgeEffort ? { effort: a.judgeEffort } : {}) }).finally(() => {
         if (io.fetch) setClientOverridesForTests({});
@@ -822,7 +838,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       const spent = read.usage.costUsd ?? 0;
       let next: RunResult = { ...kept, episode: { ...kept.episode, lines }, usage: [judgeUsageRow(read.usage)], settings: { ...kept.settings, costUsd: spent, names: ctx.scoreNames } };
       if (a.translate) {
-        const usd = keepCost(lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset, true) ?? 0;
+        const usd = keepCost(lines, a.translate, inputs.glossary, ctx.episodeNames, a.preset, true) ?? 0;
         if (spent + usd > a.budget) say(`翻譯估計要 ${usdText(usd)}，加上已經花的會超過上限，先不做。`);
         else next = await translateRun(next, translateOpts(spent));
       }
@@ -842,7 +858,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       // 舊的結果檔沒有 zhMain：有 composer 又是 CCY 寫法，中文行就是定稿
       const wrote = kept.settings.writing as string | undefined;
       const zhMain = kept.episode.zhMain ?? (!!(kept.settings.services as { composer?: unknown } | undefined)?.composer && (wrote ? wrote !== "general" : a.preset === "ccy-long"));
-      const usd = keepCost(kept.episode.lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset, false, zhMain);
+      const usd = keepCost(kept.episode.lines, a.translate, inputs.glossary, ctx.episodeNames, a.preset, false, zhMain);
       say(`只翻譯 ${n} 句，預估約 ${usdText(usd)}；花費上限：${budgetText(a.budget)}`);
       if (a.dryRun) return 0;
       if ((usd ?? 0) > a.budget) {
@@ -905,8 +921,9 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       say(ff ? "用 ffmpeg 解成 16 kHz 單聲道…" : "讀 WAV…");
       samples = ff ? await io.audio.decode(a.input, duration, ranges) : decodeWav(io.readBytes(a.input));
     }
-    const toTraditional = io.toTraditional === null ? undefined : (io.toTraditional ?? (await loadOpenCc(say)));
-    const transcriptTraditional = toTraditional && !io.toTraditional ? await loadTranscriptTraditional() : undefined;
+    // 轉錄和寫好的字都用同一個，和網站一樣
+    const toTraditional = await writeTraditional(io, say);
+    const transcriptTraditional = toTraditional;
 
     let appVersion = "cli";
     try {
@@ -967,7 +984,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     let result = io.createdAt ? { ...run.result, createdAt: io.createdAt } : run.result;
     if (translate && run.main && !run.stopped) {
       const spent = (result.settings as { costUsd?: number }).costUsd ?? 0;
-      const usd = keepCost(result.episode.lines, translate, inputs.glossary, ctx.scoreNames, a.preset, composing, result.episode.zhMain) ?? 0;
+      const usd = keepCost(result.episode.lines, translate, inputs.glossary, ctx.episodeNames, a.preset, composing, result.episode.zhMain) ?? 0;
       if (spent + usd > a.budget) say(`全中文版估計要 ${usdText(usd)}，加上已經花的會超過上限，先不做。可以之後用 --reuse ${a.out ?? "結果檔"} --keep --translate ${translate} 補。`);
       else result = await translateRun(result, translateOpts(spent));
     }

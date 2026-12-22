@@ -5,6 +5,8 @@ import type { Subtitle, Translation } from "./srt";
 export type SpokenLang = "zh" | "ms" | "en";
 export const SPOKEN_LANGS: SpokenLang[] = ["zh", "ms", "en"];
 export const MIXED = "zh+ms";
+/** 沒選語言時照風格：一般長片當中文，其他當華馬混講 */
+export const defaultLanguage = (preset: string) => (preset === "long" ? "zh" : MIXED);
 /** 混講時把馬來文翻成中文的風格 */
 export const MIXED_ZH_STYLE = "自然的繁體中文口語，照馬來西亞華人的說法，不要逐字翻";
 export const LANG_LABEL: Record<SpokenLang, string> = { zh: "華", ms: "馬", en: "英" };
