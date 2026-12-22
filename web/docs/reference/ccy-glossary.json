@@ -1,0 +1,142 @@
+{
+  "format": "subtitle-glossary",
+  "version": 1,
+  "entries": [
+    {
+      "group": "people",
+      "zh": "CCY",
+      "ms": "CCY",
+      "misheard": []
+    },
+    {
+      "group": "people",
+      "zh": "Zaza",
+      "ms": "Zaza",
+      "misheard": []
+    },
+    {
+      "group": "people",
+      "zh": "Dayana",
+      "ms": "Dayana",
+      "misheard": [
+        "Diana"
+      ]
+    },
+    {
+      "group": "people",
+      "zh": "Fatin",
+      "ms": "Fatin",
+      "misheard": []
+    },
+    {
+      "group": "people",
+      "zh": "Ruben",
+      "ms": "Ruben",
+      "misheard": [
+        "Reuben"
+      ]
+    },
+    {
+      "group": "people",
+      "zh": "Erika",
+      "ms": "Erika",
+      "misheard": [
+        "Erica"
+      ]
+    },
+    {
+      "group": "people",
+      "zh": "Kamilia",
+      "ms": "Kamilia",
+      "misheard": [
+        "Camilla",
+        "Camilia"
+      ]
+    },
+    {
+      "group": "people",
+      "zh": "Keisha",
+      "ms": "Keisha",
+      "misheard": []
+    },
+    {
+      "group": "people",
+      "zh": "Caedon",
+      "ms": "Caedon",
+      "misheard": [
+        "Kaden",
+        "Caden"
+      ]
+    },
+    {
+      "group": "people",
+      "zh": "Carmen",
+      "ms": "Carmen",
+      "misheard": [
+        "卡門"
+      ]
+    },
+    {
+      "group": "people",
+      "zh": "Luqman",
+      "ms": "Luqman",
+      "misheard": [
+        "Lukman"
+      ]
+    },
+    {
+      "group": "people",
+      "zh": "Quencie",
+      "ms": "Quencie",
+      "misheard": []
+    },
+    {
+      "group": "people",
+      "zh": "Izzati",
+      "ms": "Izzati",
+      "misheard": []
+    },
+    {
+      "group": "brands",
+      "zh": "種族奇事",
+      "ms": "Race Wonderland",
+      "misheard": []
+    },
+    {
+      "group": "brands",
+      "zh": "KAUM",
+      "ms": "KAUM",
+      "misheard": []
+    },
+    {
+      "group": "brands",
+      "zh": "Spritzer",
+      "ms": "Spritzer",
+      "misheard": []
+    },
+    {
+      "group": "brands",
+      "zh": "Julie's",
+      "ms": "Julie's",
+      "misheard": []
+    },
+    {
+      "group": "brands",
+      "zh": "AJINOMOTO",
+      "ms": "AJINOMOTO",
+      "misheard": []
+    },
+    {
+      "group": "brands",
+      "zh": "Village Park",
+      "ms": "Village Park",
+      "misheard": []
+    },
+    {
+      "group": "brands",
+      "zh": "Burung Hantu",
+      "ms": "Burung Hantu",
+      "misheard": []
+    }
+  ]
+}

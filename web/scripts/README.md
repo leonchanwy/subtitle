@@ -303,3 +303,12 @@ node scripts/judge-run.mjs 第12集.run.json 第12集定稿.srt --names 名單.c
 Node 22.18 以上預設會拿掉 TypeScript 的型別直接執行，所以命令列工具直接讀 `src` 裡的程式。`run-pipeline.mjs` 和 `judge-run.mjs` 會重新啟動自己一次，登記一個小的載入規則（`scripts/lib/ts-hooks.mjs`），讓不寫副檔名的 import 找得到 `.ts` 檔，不用另外裝套件或先建置。
 
 拿掉型別的模式讀不了建構子參數屬性（`constructor(private x)`）、`enum` 這類要轉換的寫法，所以 `tsconfig.json` 開了 `erasableSyntaxOnly`，`npx tsc --noEmit` 會擋下這些寫法。以前用的 `--experimental-transform-types` 在 Node 26 已經拿掉，不再使用。
+
+## 從 Premiere 專案檔抽字幕
+
+```bash
+node web/scripts/prproj-captions.mjs 專案資料夾 --out 定稿資料夾
+```
+
+每個有字幕軌的序列存一個 SRT（中文、馬來文照原樣），檔名是「專案名__序列名」。Premiere 的自動存檔會跳過；不到 8 句的序列不存（`--min` 可以改）。
+抽出來的是公司的字幕內容，不要放進這個 repo。程式在 `web/src/lib/prproj.ts`，網站紀錄頁「放剪完的定稿」用的是同一套。

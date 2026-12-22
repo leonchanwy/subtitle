@@ -130,6 +130,8 @@ export function normalizeTokens(text: string, o: NormalizeOptions = {}): string[
   let t = text.normalize("NFKC");
   if (o.toTraditional) t = o.toTraditional(t);
   for (const [from, to] of o.replacements ?? []) if (from) t = t.split(from).join(to);
+  // 讀音一樣、聽聲音分不出來的字不算分歧，寫哪個由寫字幕的模型看前後文決定
+  t = t.replace(/[她它牠祂]/g, "他").replace(/妳/g, "你");
   t = t.toLowerCase();
   // 先拿掉數字中間的千分位逗號（1,000 → 1000），再換中文數字
   t = t.replace(/(\d),(?=\d{3}\b)/g, "$1");

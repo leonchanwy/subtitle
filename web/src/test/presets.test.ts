@@ -184,10 +184,21 @@ describe("CCY 長影片的馬來文規則、用字表、語助詞", () => {
     savePresetEdits("ccy-long", null);
   });
 
+  it("以前改過用字表的人：舊預設的「她=他、它=他」拿掉一次，自己加的留著；之後自己再加回來的不動", async () => {
+    const { getPreset, savePresetEdits, variantPairs } = await import("../lib/presets");
+    const from = () => variantPairs(getPreset("ccy-long").variants).map(([a]) => a);
+    savePresetEdits("ccy-long", { variants: "什麽=什麼\n她=他\n它=他\n牠=他\n部落格=博客" });
+    expect(from()).toEqual(["什麽", "部落格"]);
+    savePresetEdits("ccy-long", { variants: "她=他\n它=他\n牠=他" });
+    expect(from()).toEqual(["她", "它", "牠"]);
+    savePresetEdits("ccy-long", null);
+    localStorage.clear();
+  });
+
   it("用字表一行一組「錯=對」，格式不對的行略過", async () => {
     const { applyVariants, getPreset, variantPairs } = await import("../lib/presets");
     const house = variantPairs(getPreset("ccy-long").variants);
-    expect(applyVariants("她說它很好吃喔 那個叁巴咧", house)).toBe("他說他很好吃哦 那個參巴呢");
+    expect(applyVariants("她說它很好吃喔 那個叁巴咧", house)).toBe("她說它很好吃哦 那個參巴呢"); // 她、它照原樣，不換成他
     const pairs = variantPairs("什麽=什麼\n沒有等號\n=空的\n禮劵 = 禮券");
     expect(pairs).toEqual([
       ["什麽", "什麼"],

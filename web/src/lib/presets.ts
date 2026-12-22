@@ -214,8 +214,9 @@ const CCY_STYLE = {
   // 2026-12-22 量過兩集定稿 2,524 句：長度 95% 在 49 字元內、每秒 90–95% 在 33–39 字元內。
   // 以前照一般標準設 42 字元、每秒 20，定稿有一半超過，AI 為了縮短把意思刪掉；放寬後和定稿的字元差異從約 42% 降到 33%
   malay: { maxChars: 50, cpsTarget: 24, cpsMax: 35, minChars: 24, rules: CCY_MALAY_RULES, register: "formal", contLower: false },
-  // 「網路」以後是剪輯組《SRT SOP》的統一用詞（2026-12-09 版）。中間是 CCY 定稿的固定寫法（2026-12-21 對過兩集、2,500 多句）：人、動物、東西都寫「他」，語助詞寫「哦、咯、呢」
-  variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼", "她=他", "它=他", "牠=他", "喔=哦", "囉=咯", "咧=呢", "豔=艷", "嚐=嘗", "叁巴=參巴", "叁峇=參巴", "參峇=參巴", "網路=網絡", "視頻=影片", "青色=綠色", "身分=身份", "幼稚園=幼兒園", "姊=姐", "兇=凶", "觀衆=觀眾", "抽煙=抽菸", "發布=發佈"].join("\n"),
+  // 「網路」以後是剪輯組《SRT SOP》的統一用詞（2026-12-09 版）。中間是 CCY 定稿的固定寫法（2026-12-21 對過兩集、2,500 多句）：語助詞寫「哦、咯、呢」。
+  // 「他、她、它」不統一：原本照那兩集一律換成「他」，2026-12-22 對過 11 集長片、82 支短片的定稿，女生寫「她」、東西寫「它」才是多數，那兩集是例外（規則寫在 compose.ts 第 8 條）
+  variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼", "牠=它", "喔=哦", "囉=咯", "咧=呢", "豔=艷", "嚐=嘗", "叁巴=參巴", "叁峇=參巴", "參峇=參巴", "網路=網絡", "視頻=影片", "青色=綠色", "身分=身份", "幼稚園=幼兒園", "姊=姐", "兇=凶", "觀衆=觀眾", "抽煙=抽菸", "發布=發佈"].join("\n"),
   fillers: ["嗯", "哦", "對", "喔", "噢"],
 } satisfies Partial<Preset>;
 
@@ -320,11 +321,26 @@ export function loadPresetEdits(id: PresetId): PresetEdits {
   migrateLegacyKey(id, editKey);
   try {
     const v = JSON.parse(localStorage.getItem(editKey(id)) ?? "null") as PresetEdits | null;
-    if (v && typeof v === "object") return v;
+    if (v && typeof v === "object") return dropOldPronouns(id, v);
   } catch {
     // 用預設值
   }
   return {};
+}
+
+/**
+ * 改過用字表的人，存的是整張舊表，裡面有「她=他、它=他、牠=他」（2026-12-22 拿掉的預設）。
+ * 三條都在就是舊的預設，拿掉一次；之後自己再加回來的照留。
+ */
+function dropOldPronouns(id: PresetId, e: PresetEdits): PresetEdits {
+  const done = `${editKey(id)}.pronouns`;
+  const old = ["她=他", "它=他", "牠=他"];
+  const lines = e.variants?.split("\n") ?? [];
+  if (localStorage.getItem(done) || !old.every((o) => lines.some((l) => l.replace(/\s/g, "") === o))) return e;
+  const next = { ...e, variants: lines.filter((l) => !old.includes(l.replace(/\s/g, ""))).join("\n") };
+  localStorage.setItem(done, "1");
+  localStorage.setItem(editKey(id), JSON.stringify(next));
+  return next;
 }
 
 export function savePresetEdits(id: PresetId, e: PresetEdits | null) {
@@ -467,7 +483,7 @@ export function variantPairs(text = ""): [string, string][] {
 }
 
 /** 用字表裡屬於「習慣寫法」的左邊：自動套用就好，人自己打的不算錯，交片前檢查不列出來 */
-export const HABIT_VARIANTS = new Set(["她", "它", "牠", "喔", "囉", "咧"]);
+export const HABIT_VARIANTS = new Set(["牠", "喔", "囉", "咧"]);
 
 export function applyVariants(text: string, pairs: [string, string][]): string {
   let t = text;
