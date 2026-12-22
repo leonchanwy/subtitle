@@ -144,9 +144,9 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
     () =>
       live.map((l) => {
         const [zh, ms] = lineText(l, "bilingual", { zhRow });
-        return { start: l.start, end: l.end, text: zh, lang: l.lang, ms: output === "bilingual" && l.ms?.text?.trim() ? ms : undefined };
+        return { start: l.start, end: l.end, text: zh, lang: fromZh ? "zh" : l.lang, ms: output === "bilingual" && l.ms?.text?.trim() ? ms : undefined };
       }),
-    [live, zhRow, output],
+    [live, zhRow, output, fromZh],
   );
   const issues = useMemo<Issue[]>(() => {
     if (!translated) return [];

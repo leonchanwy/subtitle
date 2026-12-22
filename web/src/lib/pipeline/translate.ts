@@ -72,6 +72,8 @@ export type TranslateLinesOptions = {
   budgetOf?: (sec: number) => number;
   /** 從中文行翻（Episode.zhMain）：中文行是人校對過的定稿，不送出去重寫；原話只當參考 */
   fromZh?: boolean;
+  /** 模型回空白的行也記下來（unsure 有原因、text 空的），由人填；沒開就下次再送一次 */
+  keepBlank?: boolean;
   /** 只處理這些 id */
   ids?: string[];
   /** 只處理原文改過、翻譯要更新的句子（retranslateStale 用） */
@@ -158,8 +160,8 @@ export const hasAmount = (text: string) => {
 /** fill：這次要由程式寫入的行；need：要送模型的行；spoken：直接用原話、不送模型的行（講的語言那一行） */
 type LinePlan = { fill: Row[]; need: Row[]; spoken?: Row[] };
 
-/** 中文行有定稿可以翻 */
-const zhDone = (l: LineRecord) => !!l.zh?.text?.trim() && !l.zh.stale;
+/** 從中文行翻的時候翻哪些字：和校對頁顯示的一樣，沒寫成的句子就是原話 */
+const zhShown = (l: LineRecord) => l.zh?.text?.trim() || l.source;
 /** 從中文行翻的時候，馬來文行寫過了沒有 */
 export const msWritten = (l: LineRecord) => settled(l.ms) && ((l.lang ?? "zh") !== "ms" || !!l.ms?.model);
 
@@ -171,7 +173,8 @@ export function lineNeeds(l: LineRecord, o: { target: TranslateTarget; zhRow?: Z
   if (!canTranslate(l)) return { fill: [], need: [] };
   if (o.onlyStale && !(l.zh?.stale || l.ms?.stale)) return { fill: [], need: [] };
   // 中文行就是定稿：不管講哪種語言，只差馬來文行。講馬來文的句子，直接抄轉錄的原話不算寫過
-  if (o.fromZh && zhDone(l)) return { fill: [], need: o.target === "bilingual" && !msWritten(l) ? ["ms"] : [] };
+  // 沒寫成的句子（中文行是空的）：剪輯看到的、按沒問題的就是原話，照那份填
+  if (o.fromZh) return { fill: l.zh?.text?.trim() ? [] : ["zh"], need: o.target === "bilingual" && !msWritten(l) ? ["ms"] : [] };
   const plan = needsOf(l, o);
   const lang = langOf(l);
   const spoken: Row[] = [];
@@ -245,7 +248,7 @@ export function planTranslation(
     for (const r of fill) p.filled[r]++;
     for (const r of spoken ?? []) p.spoken[r]++;
     if (!need.length) continue;
-    const c = countText(o.fromZh && zhDone(l) ? l.zh!.text : l.source);
+    const c = countText(o.fromZh ? zhShown(l) : l.source);
     p.send++;
     p.ids.push(l.id);
     p.cjk += c.cjk;
@@ -368,9 +371,10 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
   const live = input.map((l, idx) => ({ l, idx })).filter(({ l }) => canTranslate(l));
   live.sort((a, b) => a.l.start - b.l.start || a.idx - b.idx);
   const plans: LinePlan[] = live.map(({ l }) => (only && !only.has(l.id) ? { fill: [], need: [] } : lineNeeds(l, { target: opts.target, zhRow: opts.zhRow, keep, onlyStale: opts.onlyStale, fromZh: opts.fromZh })));
-  const base = live.map(({ l }) => {
-    const zh = !!opts.fromZh && zhDone(l);
-    return { text: zh ? l.zh!.text : l.source, start: l.start, end: l.end, lang: zh ? ("zh" as const) : langOf(l), ...(zh && l.source !== l.zh!.text && /[A-Za-z]/.test(l.source) ? { heard: l.source } : {}) };
+  const base = live.map(({ l }): { text: string; start: number; end: number; lang: Lang; heard?: string } => {
+    if (!opts.fromZh) return { text: l.source, start: l.start, end: l.end, lang: langOf(l) };
+    const text = zhShown(l);
+    return { text, start: l.start, end: l.end, lang: "zh" as const, ...(l.source !== text && /[A-Za-z]/.test(l.source) ? { heard: l.source } : {}) };
   });
   const groups = markGroups(base);
   const cues: ZhMsCue[] = live.map(({ l }, i) => {
@@ -497,7 +501,7 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
     }
     if (r && !failedIdx.has(i)) {
       // 從人看過的中文行翻、而且寫出來了：AI 對中文起疑的不用再問一次
-      const wrote = !!opts.fromZh && zhDone(l) && !!fin.ms && fin.ms !== UNCLEAR_MARKER;
+      const wrote = !!opts.fromZh && !!fin.ms && fin.ms !== UNCLEAR_MARKER;
       const lineFlags = fin.flags.filter((f) => !(wrote && f.kind === "unclear" && f.msg.startsWith("可能是轉錄錯"))).map((f) => ({ kind: f.kind, msg: f.msg }));
       const msg = (kinds: TranslateFlagKind[]) =>
         lineFlags
@@ -509,13 +513,16 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
         const zh = r.zh.trim() ? finishZhMeaning(r.zh, l.source, setup.variants) : "";
         const unsure = zh ? (plan.need.includes("ms") ? undefined : msg(["unclear"])) : c.lang === "zh" ? "沒有寫出全中文的中文行，先用原話" : "外語句沒有中文意思";
         if (zh) rec = setTranslation(rec, "zh", { text: zh, model: opts.model, ...(unsure ? { unsure } : {}) }, { spoken: c.lang === "zh" });
-        else flags.push({ id: l.id, row: "zh", kind: "zhMissing", msg: unsure! });
+        else {
+          if (opts.keepBlank) rec = setTranslation(rec, "zh", { text: "", model: opts.model, unsure: "AI 沒有寫出中文意思" }, { spoken: c.lang === "zh" });
+          flags.push({ id: l.id, row: "zh", kind: "zhMissing", msg: unsure! });
+        }
         if (zh && unsure) flags.push({ id: l.id, row: "zh", kind: "unclear", msg: unsure });
       }
       if (plan.need.includes("ms")) {
         asked.ms++;
-        const unsure = msg(["unclear", "long", "glossary", "name"]);
         const ms = fin.ms && fin.ms !== UNCLEAR_MARKER ? fin.ms : "";
+        const unsure = msg(["unclear", "long", "glossary", "name"]) ?? (!ms && opts.keepBlank ? "AI 沒有寫出這句" : undefined);
         if (ms || unsure) rec = setTranslation(rec, "ms", { text: ms, model: opts.model, ...(unsure ? { unsure } : {}) }, { spoken: true });
         else flags.push({ id: l.id, row: "ms", kind: "unclear", msg: "模型沒有寫這句的馬來文，下次翻譯會再送一次" });
         for (const f of lineFlags) if (f.kind !== "zhMissing") flags.push({ id: l.id, row: "ms", kind: f.kind, msg: f.msg });

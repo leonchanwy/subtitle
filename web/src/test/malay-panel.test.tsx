@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultGlossary } from "../lib/glossary";
 import { clearKeys, setKey } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
-import { editZh, lockLines } from "../lib/pipeline/lock";
+import { editZh, linesToSrt, lockNew } from "../lib/pipeline/lock";
+import { translateLines } from "../lib/pipeline/translate";
 import { type LineRecord, emptyLine } from "../lib/pipeline/types";
 import MalayPanel, { MALAY_MODEL, malayStatus } from "../pages/MalayPanel";
 
@@ -21,7 +22,7 @@ const reply: Record<string, { ms: string; unclear?: string }> = {
   l0003: { ms: "Angin kuat" },
 };
 const line = (n: number, zh: string, o: Partial<LineRecord> = {}): LineRecord => ({ ...emptyLine(`l000${n}`, n * 2, n * 2 + 2), source: zh, zh: { text: zh, model: "composer" }, lang: "zh", ...o }) as LineRecord;
-const start = () => lockLines([line(1, "我們去海邊"), line(2, "嘰哩咕嚕"), line(3, "風很大", { source: "angin kuat", lang: "ms" })]);
+const start = () => lockNew([line(1, "我們去海邊"), line(2, "嘰哩咕嚕"), line(3, "風很大", { source: "angin kuat", lang: "ms" })]);
 
 beforeEach(() => {
   container = document.createElement("div");
@@ -49,10 +50,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function Host({ auto, lines: init = start() }: { auto: () => boolean; lines?: LineRecord[] }) {
+function Host({ auto, lines: init = start(), general = false }: { auto: () => boolean; lines?: LineRecord[]; general?: boolean }) {
   const [lines, setLines] = useState(init);
   now = lines;
-  return <MalayPanel lines={lines} onLines={setLines} presetId="ccy-long" glossary={defaultGlossary("ccy-long")} people={[]} fromZh takeAuto={auto} onLeft={(n) => (left = n)} />;
+  return <MalayPanel lines={lines} onLines={setLines} presetId={general ? "long" : "ccy-long"} glossary={defaultGlossary("ccy-long")} people={[]} fromZh={!general} takeAuto={auto} onLeft={(n) => (left = n)} />;
 }
 const tick = (ms = 60) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 const text = () => container.textContent!;
@@ -65,7 +66,7 @@ describe("馬來文面板", () => {
     expect(sent[0]).toEqual({ model: MALAY_MODEL, effort: "none", ids: ["l0001", "l0002", "l0003"] });
     expect(now[2].ms!.text).toBe("Angin kuat");
     expect(malayStatus(now, true)).toEqual({ missing: 1, stale: 0 });
-    expect(text()).toContain("剩 1 句 AI 看不懂，請你填");
+    expect(text()).toContain("剩 1 句 AI 寫不出來，請你填");
     expect(text()).not.toContain("補寫");
     expect(left).toBe(1);
     const box = container.querySelector<HTMLInputElement>(".malay-ask input")!;
@@ -109,5 +110,80 @@ describe("馬來文面板", () => {
     expect(sent.map((s) => s.ids)).toEqual([["l0001"]]);
     expect(now[0].zh!.text).toBe("我們去河邊");
     expect(now[0].ms!.text).toBe("Kami pergi ke pantai");
+  });
+
+  const typeIn = async (v: string) => {
+    const box = container.querySelector<HTMLInputElement>(".malay-ask input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, v);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  };
+
+  it("更新一句時，其他句的馬來文（連講馬來文的、人自己填的）都不動，也不重送", async () => {
+    const lines = start().map((l) => ({ ...l, ms: { text: `Ayat ${l.id}`, model: l.id === "l0003" ? "human" : "m" } }) as LineRecord);
+    lines[0] = editZh(lines[0], "我們去河邊");
+    await act(async () => root.render(<Host auto={() => true} lines={lines} />));
+    await tick(200);
+    expect(sent.map((x) => x.ids)).toEqual([["l0001"]]);
+    expect(now.map((l) => l.ms!.text)).toEqual(["Kami pergi ke pantai", "Ayat l0002", "Ayat l0003"]);
+  });
+
+  it("沒寫成的英文、馬來文句：照剪輯看到的原話填中文行，不會寫成「待翻譯」，也不會一直重送", async () => {
+    const lines = lockNew([line(1, "我們去海邊"), { ...line(3, "", { source: "the wind is so strong", lang: "en" }), zh: undefined }]);
+    await act(async () => root.render(<Host auto={() => true} lines={lines} />));
+    await tick(200);
+    expect(now[1].zh!.text).toBe("the wind is so strong");
+    expect(now[1].ms!.text).toBe("Angin kuat");
+    expect(malayStatus(now, true)).toEqual({ missing: 0, stale: 0 });
+    expect(linesToSrt(now, "bilingual")).not.toContain("待翻譯");
+  });
+
+  it("模型回空白又沒說原因：給人填，不是一直按補寫付錢", async () => {
+    const old = reply.l0002;
+    reply.l0002 = { ms: "" };
+    try {
+      await act(async () => root.render(<Host auto={() => true} />));
+      await tick(200);
+      const calls = sent.length;
+      expect(text()).toContain("AI 沒有寫出這句");
+      expect(text()).not.toContain("補寫");
+      await typeIn("Haha");
+      expect(malayStatus(now, true)).toEqual({ missing: 0, stale: 0 });
+      expect(sent).toHaveLength(calls);
+    } finally {
+      reply.l0002 = old;
+    }
+  });
+
+  it("講馬來文、中文行是問句：馬來文寫對了就不問", async () => {
+    const old = reply.l0003;
+    reply.l0003 = { ms: "Awak nak makan apa?" };
+    try {
+      await act(async () => root.render(<Host auto={() => true} lines={lockNew([line(3, "你要吃什麼？", { source: "awak nak makan apa", lang: "ms" })])} />));
+      await tick(200);
+      expect(text()).toContain("馬來文寫好了");
+      expect(left).toBe(0);
+    } finally {
+      reply.l0003 = old;
+    }
+  });
+
+  it("一般長片：AI 寫的中文意思沒把握也要問，可以直接改中文", async () => {
+    const lines = lockNew([line(1, "我們去海邊", { ms: { text: "Kami pergi ke pantai", model: "m" } }), line(3, "他去了香港", { source: "dia pergi dulu", lang: "ms", zh: { text: "他去了香港", model: "m", unsure: "像是人名聽錯" } })]);
+    await act(async () => root.render(<Host general auto={() => false} lines={lines} />));
+    await tick();
+    expect(text()).toContain("像是人名聽錯");
+    expect(container.querySelector(".malay-zh")!.textContent).toBe("dia pergi dulu");
+    await typeIn("他先走了");
+    expect(now[1].zh).toMatchObject({ text: "他先走了" });
+    expect(left).toBe(0);
+  });
+
+  it("沒開 keepBlank 的地方（翻譯頁）照舊：空白的不記，下次再送", async () => {
+    const setup = { rules: [], register: "formal" as const, contLower: false, pairs: [], misheard: [], variants: [], people: [] };
+    const r = await translateLines(lockNew([line(1, "哈哈哈")]), { apiKey: "k", provider: "OpenAI", model: "m", target: "bilingual", setup: setup as never, ask: async () => ({ text: '{"items":[{"id":"l0001","ms":""}]}' }) });
+    expect(r.lines[0].ms).toBeUndefined();
   });
 });

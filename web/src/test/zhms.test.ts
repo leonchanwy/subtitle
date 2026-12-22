@@ -270,17 +270,17 @@ describe.each(["Claude", "OpenAI"] as const)("%s：只翻馬來文的整個流�
 });
 
 describe("馬來文行不能有中文字", () => {
-  const c = cue("1", "你知道拉完了的意思嗎？");
+  const c = cue("1", "你知道絕了的意思嗎？");
   it("還有中文字就再送一次修正，改好就不標", () => {
-    const l = finishLines([c], [raw("Awak tahu maksud “拉完了”?")], setup(), noGap);
-    expect(fixItems([c], l)[0].fix).toEqual(["馬來文行不能有中文字：把「拉完了」換成馬來文的意思"]);
-    const ok = applyFixes([c], l, new Map([["1", "Awak tahu maksud teruk gila?"]]), setup(), noGap);
+    const l = finishLines([c], [raw("Awak tahu maksud “絕了”?")], setup(), noGap);
+    expect(fixItems([c], l)[0].fix).toEqual(["馬來文行不能有中文字：把「絕了」換成馬來文的意思"]);
+    const ok = applyFixes([c], l, new Map([["1", "Awak tahu maksud memang terbaik?"]]), setup(), noGap);
     expect(ok[0].flags).toEqual([]);
   });
   it("改不掉就標成要人看；講馬來文的原話不檢查", () => {
-    const l = finishLines([c], [raw("Awak tahu maksud “拉完了”?")], setup(), noGap);
-    expect(applyFixes([c], l, new Map(), setup(), noGap)[0].flags.map((f) => f.msg)).toEqual(["馬來文行還有中文字「拉完了」"]);
-    const m = cue("2", "saya nak 拉完了", { lang: "ms" });
+    const l = finishLines([c], [raw("Awak tahu maksud “絕了”?")], setup(), noGap);
+    expect(applyFixes([c], l, new Map(), setup(), noGap)[0].flags.map((f) => f.msg)).toEqual(["馬來文行還有中文字「絕了」"]);
+    const m = cue("2", "saya nak 絕了", { lang: "ms" });
     expect(fixItems([m], finishLines([m], [null], setup(), noGap))).toEqual([]);
   });
 });
@@ -290,6 +290,7 @@ describe("程式改得準的不用問人", () => {
   it("中文行不是問句就拿掉 ?；sahaja 寫 saja；金額不加逗號", () => {
     expect(fin("誰不能", "Siapa tak boleh?")).toBe("Siapa tak boleh");
     expect(fin("誰不能？", "Siapa tak boleh")).toBe("Siapa tak boleh?");
+    expect(fin("誰不能?", "Siapa tak boleh?")).toBe("Siapa tak boleh?"); // 半形問號也是問句
     expect(fin("只有一個", "Satu sahaja")).toBe("Satu saja");
     expect(fin("我要十萬", "Saya nak RM100,000")).toBe("Saya nak RM100000");
   });

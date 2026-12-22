@@ -313,6 +313,7 @@ export default function Transcribe() {
   /** 按了「寫馬來文」才自動開始寫；只是點步驟回來不會自己花錢 */
   const autoMalay = useRef(false);
   const [malayLeft, setMalayLeft] = useState(0);
+  const writingMalay = useRef(false);
   const [dual, setDual] = useState(true);
   const [secondId, setSecondId] = useState<ProviderId>("gemini");
   // 重聽：各家不一致的句子，請能直接聽聲音的模型比對各家寫法再聽一次（預設開，最貴也最有用的一步）
@@ -528,6 +529,11 @@ export default function Transcribe() {
       if (!onThisPage()) return;
       if (rewriting.current) {
         window.history.replaceState(null, "", "#/transcribe");
+        return;
+      }
+      // 正在寫馬來文：按瀏覽器的上一頁也留在這一步，不然改的字會被寫回來的結果蓋掉
+      if (writingMalay.current) {
+        window.history.replaceState(null, "", `#/transcribe/${reachableRef.current}`);
         return;
       }
       const n = stepFromHash();
@@ -1303,13 +1309,15 @@ export default function Transcribe() {
     <Alert kind="warn">已經送出去了，但這個瀏覽器存不下進度（可能是無痕模式或空間滿了）：請不要關掉分頁，關掉就接不回來。</Alert>
   ) : null;
   // 切到別頁：這一頁要留著跑完、存好，才不會付了錢卻沒拿到。沒做完也留著，回來才看得到為什麼
+  // 寫馬來文也一樣，等的時候可以去別頁
+  const busy = running || translating;
   useEffect(() => {
-    if (running) return setRunState("running");
+    if (busy) return setRunState("running");
     if (getRunState() !== "running") return;
     if (error && !onThisPage()) return setRunState("failed");
     const t = setTimeout(() => void workSaved().then(() => getRunState() === "running" && setRunState(onThisPage() ? "off" : "done")), 1500);
     return () => clearTimeout(t);
-  }, [running, error]);
+  }, [busy, error]);
   useEffect(() => () => {
     if (getRunState() === "running") setRunState("off");
   }, []);
@@ -1321,7 +1329,7 @@ export default function Transcribe() {
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
-  useLeaveWarning((running && !canLeave) || (!!result && cues.length > 0 && !downloaded));
+  useLeaveWarning((running && !canLeave) || translating || (!!result && cues.length > 0 && !downloaded));
   useRunSignals(running, stage ? progress : 0, stage, !!error);
   const name = file ? baseName(file.name) : "subtitle";
   /** 到了下載（或交給翻譯）就鎖定原文：鎖定後再改字，翻譯會標成要更新 */
@@ -2260,7 +2268,10 @@ export default function Transcribe() {
                 glossary={glossary}
                 people={episodePeople}
                 fromZh={zhMain}
-                onBusy={setTranslating}
+                onBusy={(on) => {
+                  writingMalay.current = on;
+                  setTranslating(on);
+                }}
                 takeAuto={() => {
                   const on = autoMalay.current;
                   autoMalay.current = false;

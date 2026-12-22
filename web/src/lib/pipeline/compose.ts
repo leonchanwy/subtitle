@@ -835,6 +835,8 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       source: source || zh,
       locked: true,
       zh: { text: zh, model: o.model },
+      // 補寫沒寫成的句子時已經有馬來文：中文換了，馬來文要跟著更新
+      ...(l.ms && (l.zh?.text?.trim() || l.source) !== zh ? { ms: { ...l.ms, stale: true } } : {}),
       status: check ? ("needs_review" as const) : ("auto" as const),
       decision: { by: "opus" as const, picked: near?.source ?? null, confidence: check ? ("low" as const) : ("high" as const), ...(check ? { reason: odd !== null ? oddReason(odd) : UNSURE } : {}) },
     };

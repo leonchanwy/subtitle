@@ -34,6 +34,9 @@ const providerFor = (keys: Keys): ApiProvider => PICK.find((p) => !!keys[KEY_OF[
 /** CCY 長影片的定稿：雙語的中文行用全中文 */
 const zhRowOf = (id: PresetId): ZhRowChoice => (id === "ccy-long" ? "zh" : "source");
 
+/** AI 寫不出來、留給人填的 */
+const blank = (t: LineRecord["ms"]) => !!t?.unsure && !t.text?.trim() && !t.stale;
+
 /** 馬來文行寫好了沒有：還沒寫幾句、改過中文要更新幾句 */
 export function malayStatus(lines: LineRecord[], fromZh = false): { missing: number; stale: number } {
   const stale = staleLineIds(lines, "bilingual").length;
@@ -97,7 +100,7 @@ export default function MalayPanel({
   // 還沒開始寫：講華文、英文的句子都還沒有馬來文（講馬來文的句子本來就有）
   const started = live.some((l) => (fromZh ? !!l.ms?.model : (l.lang ?? "zh") !== "ms") && !!l.ms?.text?.trim());
   // AI 說聽不懂、留空的句子：再送也一樣，只能由人填（下面會問）
-  const askable = live.filter((l) => l.ms?.unsure && !l.ms.text?.trim()).length;
+  const askable = live.filter((l) => blank(l.ms) || (!fromZh && blank(l.zh))).length;
 
   async function run(onlyStale: boolean) {
     if (!apiKey || abort.current) return;
@@ -118,6 +121,7 @@ export default function MalayPanel({
         target: "bilingual" as const,
         zhRow,
         fromZh,
+        keepBlank: true,
         setup,
         budgetOf: (sec: number) => malayBudget(sec, malay).max,
         signal: ctrl.signal,
@@ -144,31 +148,36 @@ export default function MalayPanel({
     if (!done && takeAuto?.()) void run(missing === 0);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 寫好之後只看馬來文這一行：AI 標出來的，加上太長、標點、對照表
+  // 寫好之後只問 AI 標出來的，加上標點、對照表。中文行也是 AI 寫的時候（一般長片的馬來文句、英文句），中文行也問
   const [okd, setOkd] = useState<ReadonlySet<string>>(() => new Set());
-  const okKey = (l: LineRecord) => `${l.id}|${l.ms?.text ?? ""}`;
-  const review = useMemo(() => {
+  const review = useMemo<AskItem[]>(() => {
     if (!started || running) return [];
+    const out: AskItem[] = [];
     const cues = live.map<CheckCue>((l) => {
       const [zh, ms] = lineText(l, "bilingual", { zhRow });
-      return { start: l.start, end: l.end, text: zh, lang: l.lang, ms: l.ms?.text?.trim() ? ms : undefined };
+      return { start: l.start, end: l.end, text: zh, lang: fromZh ? "zh" : l.lang, ms: l.ms?.text?.trim() ? ms : undefined };
     });
-    const why = new Map<number, string[]>();
-    const add = (i: number, m: string) => why.set(i, [...(why.get(i) ?? []), m]);
-    live.forEach((l, i) => l.ms?.unsure && add(i, l.ms.unsure));
-    for (const x of runChecks(cues, getPreset(presetId), { pairs: setup.pairs, toTraditional: toTrad })) if (ASK_KINDS.has(x.kind) && !live[x.i].ms?.unsure && (fromZh || (live[x.i].lang ?? "zh") !== "ms")) add(x.i, x.msg);
-    return [...why].sort((a, b) => a[0] - b[0]).map(([i, m]) => ({ line: live[i], zh: cues[i].text, why: m.join("；") }));
-  }, [started, running, live, zhRow, presetId, setup, toTrad]);
-  // 沒有馬來文的不能跳過，不然下載不了
-  const left = review.filter((r) => !r.line.ms?.text?.trim() || !okd.has(okKey(r.line)));
+    const found = new Map<number, string[]>();
+    for (const x of runChecks(cues, getPreset(presetId), { pairs: setup.pairs, toTraditional: toTrad })) if (ASK_KINDS.has(x.kind)) found.set(x.i, [...(found.get(x.i) ?? []), x.msg]);
+    live.forEach((l, i) => {
+      if (!fromZh && l.zh?.unsure && !l.zh.stale) out.push({ line: l, row: "zh", over: l.source, text: l.zh.text ?? "", why: l.zh.unsure });
+      const why = l.ms?.stale ? undefined : (l.ms?.unsure ?? (fromZh || (l.lang ?? "zh") !== "ms" ? found.get(i)?.join("；") : undefined));
+      if (why) out.push({ line: l, row: "ms", over: cues[i].text, text: l.ms?.text ?? "", why });
+    });
+    return out;
+  }, [started, running, live, zhRow, fromZh, presetId, setup, toTrad]);
+  const okKey = (x: Pick<AskItem, "line" | "row" | "text">) => `${x.line.id}|${x.row}|${x.text}`;
+  // 空白的不能跳過，不然下載不了
+  const left = review.filter((x) => !x.text.trim() || !okd.has(okKey(x)));
   useEffect(() => {
     onLeft?.(running ? 0 : left.length);
   }, [left.length, running]); // eslint-disable-line react-hooks/exhaustive-deps
-  function answer(l: LineRecord, text: string) {
-    const ms = text.trim();
-    if (!ms) return;
-    if (ms !== l.ms?.text || l.ms?.unsure) onLines(lines.map((x) => (x.id === l.id ? setTranslation(lockNew([x])[0], "ms", { text: ms, model: l.ms?.model ?? "human" }, { spoken: fromZh }) : x)));
-    setOkd((s) => new Set(s).add(`${l.id}|${ms}`));
+  function answer(x: AskItem, typed: string) {
+    const text = typed.trim();
+    if (!text) return;
+    const was = x.line[x.row];
+    if (text !== was?.text || was?.unsure) onLines(lines.map((l) => (l.id === x.line.id ? setTranslation(lockNew([l])[0], x.row, { text, model: was?.model ?? "human" }, { spoken: true }) : l)));
+    setOkd((s) => new Set(s).add(okKey({ ...x, text })));
   }
 
   return (
@@ -187,7 +196,7 @@ export default function MalayPanel({
                   : missing > 0
                     ? missing > askable
                       ? `還有 ${missing} 句沒有馬來文。`
-                      : `剩 ${missing} 句 AI 看不懂，請你填。`
+                      : `剩 ${missing} 句 AI 寫不出來，請你填。`
                     : `有 ${stale} 句改過中文，馬來文要跟著更新。`}
           </small>
         </div>
@@ -212,7 +221,7 @@ export default function MalayPanel({
       {!apiKey && !done && <NeedKeys ids={[KEY_OF[provider]]} />}
       {running && <Progress value={progress} label="寫馬來文中…" />}
       {error && <Alert kind="error">{error}</Alert>}
-      {left.length > 0 && <Ask key={okKey(left[0].line)} zh={left[0].zh} ms={left[0].line.ms?.text ?? ""} why={left[0].why} left={left.length} onOk={(t) => answer(left[0].line, t)} onAll={() => setOkd(new Set([...okd, ...left.map((r) => okKey(r.line))]))} />}
+      {left.length > 0 && <Ask key={okKey(left[0])} item={left[0]} left={left.length} onOk={(t) => answer(left[0], t)} onAll={() => setOkd(new Set([...okd, ...left.map(okKey)]))} />}
       {!done && (
         <Advanced title="換翻譯的 AI" summary={`${provider} ${model}`}>
           <Segmented
@@ -240,9 +249,13 @@ export default function MalayPanel({
   );
 }
 
+/** 要人看的一句：row 是哪一行要看，over 是對照的那一行 */
+type AskItem = { line: LineRecord; row: "zh" | "ms"; over: string; text: string; why: string };
+
 /** 一次問一句：看中文和馬來文，改一改或按沒問題 */
-function Ask({ zh, ms, why, left, onOk, onAll }: { zh: string; ms: string; why: string; left: number; onOk: (text: string) => void; onAll: () => void }) {
-  const [text, setText] = useState(ms);
+function Ask({ item, left, onOk, onAll }: { item: AskItem; left: number; onOk: (text: string) => void; onAll: () => void }) {
+  const { over, why, text: was } = item;
+  const [text, setText] = useState(was);
   return (
     <div className="malay-ask" role="group" aria-label="看這句馬來文">
       <p className="malay-ask-head">
@@ -251,7 +264,7 @@ function Ask({ zh, ms, why, left, onOk, onAll }: { zh: string; ms: string; why: 
           還有 {left} 句看一下：{why}
         </span>
       </p>
-      <p className="malay-zh">{zh}</p>
+      <p className="malay-zh">{over}</p>
       <input
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -260,14 +273,15 @@ function Ask({ zh, ms, why, left, onOk, onAll }: { zh: string; ms: string; why: 
           e.preventDefault();
           onOk(text);
         }}
-        aria-label="馬來文"
+        aria-label={item.row === "zh" ? "中文" : "馬來文"}
+        placeholder={item.row === "zh" ? "這句的中文" : "這句的馬來文"}
       />
       <div className="actions">
         <button type="button" className="btn primary" onClick={() => onOk(text)} disabled={!text.trim()}>
           <IconCheck size={18} />
-          {text.trim() === ms ? "沒問題" : "改好了"}
+          {text.trim() === was ? "沒問題" : "改好了"}
         </button>
-        {!!ms && left > 1 && (
+        {!!was && left > 1 && (
           <button type="button" className="link-btn" onClick={onAll}>
             全部沒問題
           </button>

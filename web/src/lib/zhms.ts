@@ -154,7 +154,7 @@ ${rules}
 ${reg.prompt}
 ${setup.style ? `風格：${setup.style}\n` : ""}- 不超過 max 個字元；寫不下就先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法，寫意思就好。
 - 中文是問句（結尾是「？」），馬來文結尾也用 ?。
-- 馬來文行不能有中文字：網路用語、語助詞也要寫成馬來文的意思，例如「拉完了」寫 Teruk gila。`;
+- 馬來文行不能有中文字：網路用語、語助詞也要寫成馬來文的意思，例如「絕了」寫 Memang terbaik。`;
 }
 
 export function zhmsSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
@@ -480,7 +480,7 @@ export function finishLines(cues: ZhMsCue[], raw: (ZhMsRaw | null)[], setup: ZhM
     }
     ms = cleanMalayPunct(ms, keep);
     const nextCont = lines[i + 1]?.cont ?? false;
-    const zhQ = /？\s*$/.test(l.zh);
+    const zhQ = /[？?]\s*$/.test(l.zh);
     if (nextCont && !zhQ) ms = ms.replace(/[.?!,]+$/, "");
     if (zhQ && !/\?$/.test(ms)) ms = `${ms}?`;
     // 兩行要一致：中文行不是問句，馬來文也不加 ?；用詞照規則統一寫 saja。都是程式改得準的，不用問人

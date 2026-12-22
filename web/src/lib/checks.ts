@@ -113,7 +113,7 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       if (/\b(sahaja|saje)\b/i.test(msLine)) add(i, "msWord", "統一用 saja");
       if (/RM\s+\d/.test(msLine)) add(i, "money", "RM 和數字之間不加空格");
       if (zhLine != null && c.ms != null) {
-        const zq = /？\s*$/.test(zhLine);
+        const zq = /[？?]\s*$/.test(zhLine);
         const mq = /\?\s*$/.test(msLine);
         if (zq !== mq) add(i, "msQ", zq ? "中文是問句，馬來文也要加 ?" : "中文不是問句，馬來文不要加 ?");
         for (const [zh, ms] of opts.pairs ?? []) {
