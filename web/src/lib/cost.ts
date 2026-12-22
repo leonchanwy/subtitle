@@ -171,7 +171,7 @@ export function estimate(o: {
   /** 新流程：Opus 只判斷要看的句子（取代 opus 的整份校對估算） */
   judge?: boolean;
   /** 一次寫定稿（取代重聽和判斷） */
-  composer?: { model: string; label: string } | null;
+  composer?: { model: string; label: string; flex?: boolean } | null;
   mixed?: boolean;
   terms?: boolean;
   script?: { model: string; label: string; chars: number } | null;
@@ -186,7 +186,7 @@ export function estimate(o: {
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes, { terms: o.terms }));
   if (o.third) add(o.third.label, sttCost(o.third.id, o.third.model, o.minutes * (o.third.share ?? THIRD_SHARE)));
   if (o.listener) add(o.listener.label, listenCost(o.minutes, o.listener.model));
-  if (o.composer) add(o.composer.label, composeCostFor(Math.round(o.minutes * LINES_PER_MINUTE), o.minutes, o.composer.model));
+  if (o.composer) add(o.composer.label, composeCostFor(Math.round(o.minutes * LINES_PER_MINUTE), o.minutes, o.composer.model, { flex: o.composer.flex }));
   if (o.judge) add("Claude Opus", judgeCost(o.minutes, { second: !!o.second, third: !!o.third, thirdAll: (o.third?.share ?? THIRD_SHARE) >= 1, listener: !!o.listener }));
   else if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
   if (o.script) add(o.script.label, scriptCost(o.script.model, o.script.chars));
@@ -222,21 +222,26 @@ export function llmCost(model: string, inputTokens: number, outputTokens: number
 /** 讀快取的 token 是輸入價的幾倍（各家官方定價頁，2026-12-21） */
 const CACHED_RATE: Record<string, number> = { "gpt-6.3-astra": 0.05, "gemini-helium": 0.05 };
 
-/** 一次寫定稿（pipeline/compose.ts）的實際費用：inputTokens 包含讀快取的部分 */
-export function composeModelCost(model: string, u: { inputTokens: number; outputTokens: number; cachedTokens: number }): number | null {
-  return llmCost(model, u.inputTokens - u.cachedTokens * (1 - (CACHED_RATE[model] ?? 0.1)), u.outputTokens);
+/** 寫進快取的 token 多收的部分：GPT-5.6 之後是輸入價的 1.25 倍（官方 prompt caching 文件，2026-12-22）；Gemini 不另外收 */
+const CACHE_WRITE_EXTRA = 0.25;
+
+/** 一次寫定稿（pipeline/compose.ts）的實際費用：inputTokens 包含讀快取和寫快取的部分 */
+export function composeModelCost(model: string, u: { inputTokens: number; outputTokens: number; cachedTokens: number; cacheWriteTokens?: number }): number | null {
+  return llmCost(model, u.inputTokens - u.cachedTokens * (1 - (CACHED_RATE[model] ?? 0.1)) + (u.cacheWriteTokens ?? 0) * CACHE_WRITE_EXTRA, u.outputTokens);
 }
 
 /**
  * 一次寫定稿跑之前的估算。2026-12-21 用兩集 CCY 長影片實測：
  * 固定提示每批約 2,300 token；聲音每分鐘 GPT-6.3 Astra 約 1,200、Gemini 約 1,920 token；
  * 每句送出約 20、寫回約 10 token（Gemini 加上思考約 18）。
+ * 固定提示的快取折扣沒有算進去，實際會再低一點。flex 是 Gemini 的半價慢速通道。
  */
-export function composeCostFor(lines: number, minutes: number, model: string): number | null {
+export function composeCostFor(lines: number, minutes: number, model: string, o: { flex?: boolean } = {}): number | null {
   if (lines <= 0) return 0;
   const gemini = model.startsWith("gemini");
   const batches = Math.max(1, Math.ceil(Math.max(lines / 200, minutes / 4)));
-  return llmCost(model, minutes * (gemini ? 1920 : 1200) + batches * 2300 + lines * 20, lines * (gemini ? 18 : 10));
+  const usd = llmCost(model, minutes * (gemini ? 1920 : 1200) + batches * 2300 + lines * 20, lines * (gemini ? 18 : 10));
+  return usd != null && o.flex && gemini ? usd / 2 : usd;
 }
 
 /** 從 SRT 文字算字幕條數和字數（不含編號和時間）。 */

@@ -113,9 +113,10 @@ export function fakeFetch(o: FakeOptions, offsets: { elevenlabs?: number; gemini
 export function composeReply(body: unknown, write: FakeOptions["compose"] = (_n, heard) => heard.replace(/^.*?A(?:B|C)*\s?/, "").split(" ┃ ")[0]) {
   type Part = { text?: string; type?: string; inlineData?: unknown };
   const b = body as { instructions?: string; input?: { content: Part[] }[]; systemInstruction?: { parts: Part[] }; contents?: { parts: Part[] }[] } | null;
-  const system = b?.instructions ?? b?.systemInstruction?.parts[0]?.text ?? "";
+  const developer = (b?.input as { role?: string; content: Part[] }[] | undefined)?.find((m) => m.role === "developer")?.content[0]?.text;
+  const system = developer ?? b?.systemInstruction?.parts[0]?.text ?? "";
   if (!system.includes("字幕定稿員")) return null;
-  const parts = b!.input?.[0].content ?? b!.contents![0].parts;
+  const parts = (b!.input as { role?: string; content: Part[] }[] | undefined)?.find((m) => m.role === "user")?.content ?? b!.contents![0].parts;
   const user = parts.find((p) => p.text)!.text!;
   const audio = parts.some((p) => p.type === "input_audio" || p.inlineData);
   const asked = user.slice(Math.max(user.indexOf("要寫的 "), 0)).split("\n").slice(1);
@@ -127,8 +128,8 @@ export function composeReply(body: unknown, write: FakeOptions["compose"] = (_n,
       return [t.startsWith("?") ? `${m[1]}?|${t.slice(1)}` : `${m[1]}|${t}`];
     })
     .join("\n");
-  return b!.instructions
-    ? { output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 4000, output_tokens: 100, input_tokens_details: { cached_tokens: 1000 } } }
+  return b!.input
+    ? { output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 4000, output_tokens: 100, input_tokens_details: { cached_tokens: 1000, cache_write_tokens: 0 } } }
     : { candidates: [{ content: { parts: [{ text: "想一下", thought: true }, { text }] } }], usageMetadata: { promptTokenCount: 4000, candidatesTokenCount: 80, thoughtsTokenCount: 20 } };
 }
 

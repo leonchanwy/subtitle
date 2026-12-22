@@ -531,6 +531,8 @@ async function callOpenAiOnce(
         model,
         store: false,
         reasoning: { effort },
+        // 每段聲音都不一樣，不用快取；沒指定的話 OpenAI 會把整份輸入寫進快取、收 1.25 倍
+        prompt_cache_options: { mode: "explicit" },
         instructions: system,
         input: [{ role: "user", content: [{ type: "input_audio", audio_url: `data:audio/wav;base64,${audioB64}` }, { type: "input_text", text: user }] }],
         text: { format: { type: "json_schema", name: "relisten", strict: true, schema } },
