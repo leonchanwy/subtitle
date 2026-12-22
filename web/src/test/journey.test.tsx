@@ -617,6 +617,9 @@ describe("挑短片", () => {
       window.location.hash = h;
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
+  /** 不壓縮的 zip：直接當文字看，找檔名後面那一段 */
+  const zipText = async () => new TextDecoder().decode(await S.blobs[S.blobs.length - 1].arrayBuffer());
+  const clipSrt = (zip: string, file: string) => zip.split(file)[1].split("PK")[0];
   /** 第一次按就等著，叫 go 才回來 */
   const held = () => {
     const h = { go: (_: unknown[]) => {}, clips: () => new Promise<unknown[]>((r) => (h.go = r)) };
@@ -629,13 +632,19 @@ describe("挑短片", () => {
     await wait(() => list().length === 2, "列出來");
     expect(list()).toEqual(["夜市買三個帶回家", "一開口就說馬來文"]);
     expect(S.container.querySelector(".highlights")!.textContent).toContain("2:30–3:23（53 秒） · 有共鳴");
-    await act(async () => S.container.querySelector<HTMLButtonElement>('[aria-label="下載「夜市買三個帶回家」的字幕"]')!.click());
-    const srt = await lastText();
+    // 剪輯要的是時間：貼進 Premiere 就會跳過去
+    const wrote: string[] = [];
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText: async (t: string) => void wrote.push(t) } }));
+    await click("複製時間");
+    await click("複製整張清單");
+    expect(wrote).toEqual(["00:02:30:00", "00:00:00:00 – 00:01:43:00（103 秒）一開口就說馬來文｜反差\n00:02:30:00 – 00:03:23:00（53 秒）夜市買三個帶回家｜有共鳴"]);
+    // 另外剪才要的字幕：只有那一段、時間從 0 開始
+    await click("下載每一段的字幕（.zip）");
+    const srt = clipSrt(await zipText(), "02_夜市買三個帶回家.srt");
     expect(srt).toMatch(/^1\n00:00:00,000 --> /);
     expect(srt).toContain("這個真的很好吃");
     expect(srt).toContain("我想買三個帶回家");
     expect(srt).not.toContain("今天我們去夜市");
-    expect(srt.trim().split("\n\n")).toHaveLength(2);
     // 播那一段：跳到開頭，播到結尾自動停
     await act(async () => S.container.querySelector<HTMLButtonElement>('[aria-label="播放「夜市買三個帶回家」"]')!.click());
     await wait(() => !!S.container.querySelector(".highlights video"), "播放器");
@@ -692,12 +701,13 @@ describe("挑短片", () => {
     await done(() => CLIPS, "翻譯");
     await click("找出適合剪短片的片段");
     await wait(() => list().length === 2, "挑好");
-    const dl = () => S.container.querySelector<HTMLButtonElement>('[aria-label="下載「夜市買三個帶回家」的字幕"]')!;
+    const dl = () => btn("下載每一段的字幕（.zip）")!;
     await wait(() => !btn("下載雙語 SRT")!.disabled === !dl().disabled, "和主要的下載一起開放");
     await wait(() => !btn("下載雙語 SRT")!.disabled, "寫好");
     await act(async () => dl().click());
-    expect(await lastText()).toContain("Terjemahan");
-    expect(await lastText()).not.toContain("<font");
+    const srt = clipSrt(await zipText(), "02_夜市買三個帶回家.srt");
+    expect(srt).toContain("Terjemahan");
+    expect(srt).not.toContain("<font");
   }, 40000);
 
   it("挑到一半又重新做同一支：舊字幕挑的不會貼到新的上面", async () => {

@@ -550,11 +550,12 @@ export function Result({
   );
 }
 
-export function CopyButton({ text, label = "複製" }: { text: string; label?: string }) {
+export function CopyButton({ text, label = "複製", small, title }: { text: string; label?: string; small?: boolean; title?: string }) {
   const [done, setDone] = useState(false);
   return (
     <button
-      className="btn"
+      className={small ? "btn small" : "btn"}
+      title={title}
       onClick={() => {
         void navigator.clipboard?.writeText(text);
         setDone(true);
