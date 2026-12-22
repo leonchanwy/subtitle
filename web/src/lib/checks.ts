@@ -108,7 +108,7 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       if (cps > m.cpsMax && n > most) add(i, "msFast", `每秒 ${cps.toFixed(0)} 個字元，上限 ${m.cpsMax}（這句 ${dur.toFixed(1)} 秒最多 ${most} 個）`);
       if (/[.。]\s*$/.test(msLine)) add(i, "msPunct", "句尾不加句號");
       if (/？/.test(msLine)) add(i, "msPunct", "馬來文用半形 ?");
-      if (/[,，;；]|[^\d.]\.\s+\S|(?<!\d):|:(?!\d)/.test(msLine)) add(i, "msPunct", "句子中間不用逗號、句號，停頓用空格");
+      if (/,(?!\d)|(?<!\d),|[，;；]|[^\d.]\.\s+\S|(?<!\d):|:(?!\d)/.test(msLine)) add(i, "msPunct", "句子中間不用逗號、句號，停頓用空格");
       if (/^[a-z]/.test(msLine.trim()) && !c.cont) add(i, "msCase", "句首要大寫");
       if (/\b(sahaja|saje)\b/i.test(msLine)) add(i, "msWord", "統一用 saja");
       if (/RM\s+\d/.test(msLine)) add(i, "money", "RM 和數字之間不加空格");

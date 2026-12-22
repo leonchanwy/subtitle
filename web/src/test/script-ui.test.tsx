@@ -21,6 +21,9 @@ let root: Root;
 const realFetch = globalThis.fetch;
 
 beforeEach(() => {
+  // 走「整份清單」和打開的設定；預設的「看一遍」在 watch-ui.test.tsx
+  localStorage.setItem("atsub.setupOpen", "on");
+  localStorage.setItem("atsub.proofView", "list");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);

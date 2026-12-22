@@ -1,7 +1,8 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import { KeyDrawer, openKeys, useKeyCount } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
 import Home from "./pages/Home";
+import { IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
 import { setRunState, useRunState } from "./lib/busy";
@@ -29,15 +30,15 @@ if (typeof window !== "undefined") {
   });
 }
 
-export type Route = { path: string; icon: string; label: string; desc: string; group: "make" | "edit" | "mine" };
+export type Route = { path: string; icon: ReactNode; label: string; desc: string; group: "make" | "edit" | "mine" };
 
 export const ROUTES: Route[] = [
-  { path: "transcribe", icon: "🎙️", label: "影音轉字幕", desc: "長片、短片都可以，選好風格，在影片上預覽", group: "make" },
-  { path: "translate", icon: "🌐", label: "雙語字幕翻譯", desc: "一次翻成兩種語言，五種下載格式", group: "edit" },
-  { path: "correct", icon: "📝", label: "錯字修正", desc: "依詞彙表修正人名、地名和錯字", group: "edit" },
-  { path: "sync", icon: "⏱️", label: "時間軸同步", desc: "字幕對齊到剪接 XML 的剪接點", group: "edit" },
-  { path: "resize", icon: "📏", label: "雙語字幕大小", desc: "上下兩行不同字級，輸出 TTML", group: "edit" },
-  { path: "history", icon: "🗂️", label: "紀錄", desc: "做過的字幕都在這裡：重新下載、接著改", group: "mine" },
+  { path: "transcribe", icon: <IconMic size={18} />, label: "影音轉字幕", desc: "放影片、看一遍、下載", group: "make" },
+  { path: "translate", icon: <IconGlobe size={18} />, label: "雙語字幕翻譯", desc: "一次翻成兩種語言，五種下載格式", group: "edit" },
+  { path: "correct", icon: <IconSpell size={18} />, label: "錯字修正", desc: "依詞彙表修正人名、地名和錯字", group: "edit" },
+  { path: "sync", icon: <IconClock size={18} />, label: "時間軸同步", desc: "字幕對齊到剪接 XML 的剪接點", group: "edit" },
+  { path: "resize", icon: <IconTextSize size={18} />, label: "雙語字幕大小", desc: "上下兩行不同字級，輸出 TTML", group: "edit" },
+  { path: "history", icon: <IconFolder size={18} />, label: "紀錄", desc: "做過的字幕都在這裡：重新下載、接著改", group: "mine" },
 ];
 
 export const GROUPS: { id: Route["group"]; label: string }[] = [
@@ -119,7 +120,7 @@ export default function App() {
           Audit 網頁版
         </a>
         <button className="icon-btn" aria-label="API Key" onClick={() => openKeys()}>
-          🔑
+          <IconKey size={18} />
         </button>
       </header>
       {menuOpen && <div className="backdrop mobile-only" onClick={() => setMenuOpen(false)} />}
@@ -153,7 +154,7 @@ export default function App() {
         </nav>
         <div className="sidebar-foot">
           <button className="key-btn" onClick={() => openKeys()}>
-            <span aria-hidden>🔑</span>
+            <IconKey size={18} />
             <span>API Key</span>
             <span className={`pill ${keyCount ? "ok" : ""}`}>{keyCount ? `已填 ${keyCount}` : "未填"}</span>
           </button>

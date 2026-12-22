@@ -29,6 +29,9 @@ const realRevoke = URL.revokeObjectURL;
 let blobs: Blob[] = [];
 
 beforeEach(() => {
+  // 走「整份清單」和打開的設定；預設的「看一遍」在 watch-ui.test.tsx
+  localStorage.setItem("atsub.setupOpen", "on");
+  localStorage.setItem("atsub.proofView", "list");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -159,14 +162,20 @@ function mockApis(): Calls {
           status: 200,
           headers: { "content-type": "application/json" },
         });
-      const content = body.messages?.[0]?.content;
+      // 馬來文行預設用 OpenAI：system 在第一則，題目在第二則
+      const gpt = /\/chat\/completions/.test(String(input instanceof Request ? input.url : input));
+      const content = body.messages?.[gpt ? 1 : 0]?.content;
       const user = typeof content === "string" ? content : Array.isArray(content) ? content.map((b: { text?: string }) => b.text ?? "").join("") : "";
       // 交片步驟寫馬來文行：照每句要的寫（馬來文寫 Terjemahan、外語句的中文寫中文意思）
       const at = user.indexOf("翻譯以下字幕 (JSON):\n");
       if (at >= 0) {
         const items = JSON.parse(user.slice(at + "翻譯以下字幕 (JSON):\n".length).split("\n\n")[0]) as { id: string; need?: string[] }[];
         calls.translate.push(items.map((it) => it.id));
-        return claude(JSON.stringify({ items: items.map((it) => ({ id: it.id, ...(it.need?.includes("ms") ? { ms: `Terjemahan ${it.id}` } : {}), ...(it.need?.includes("zh") ? { zh: "中文意思" } : {}) })) }));
+        const reply = (text: string) =>
+          gpt
+            ? new Response(JSON.stringify({ id: "c", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20 } }), { status: 200, headers: { "content-type": "application/json" } })
+            : claude(text);
+        return reply(JSON.stringify({ items: items.map((it) => ({ id: it.id, ...(it.need?.includes("ms") ? { ms: `Terjemahan ${it.id}` } : {}), ...(it.need?.includes("zh") ? { zh: "中文意思" } : {}) })) }));
       }
       if (!body.output_config) return claude('{"items":[]}');
       calls.judge.push({ system: (body.system ?? []).map((b: { text: string }) => b.text).join("\n"), user: String(body.messages?.[0]?.content ?? "") });
@@ -310,9 +319,9 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     const adv = Array.from(container.querySelectorAll<HTMLElement>("button, summary")).find((b) => b.textContent!.includes("進階設定"))!;
     if (!container.querySelector(".glossary-group textarea")) await act(async () => adv.click());
     expect(container.querySelector<HTMLTextAreaElement>(".glossary-group textarea")!.value).toContain("小胖");
-    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("校對"))!.click());
-    await clickText("校對好了，下一步：交片");
-    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
+    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("看一遍"))!.click());
+    await clickText("寫馬來文");
+    await wait(() => !!container.querySelector('section[aria-label="下載"]'));
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("下載結果檔"))!.click());
     const r = JSON.parse(await lastBlobText()) as RunResult;
     expect(r.episode.lines[2].source).toBe("今天我們去夜市吧");
@@ -320,13 +329,14 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     expect((r.settings.services as { third: unknown }).third).toBeNull();
   }, 30000);
 
-  it("交片：雙語 SRT 要先寫馬來文行，在交片這一步直接寫；寫好下載深藍字的雙語 SRT；全中文、原話版也能下載", async () => {
+  it("下載：雙語 SRT 要先寫馬來文行，在這一步直接寫，點步驟過來不會自己花錢；寫好下載深藍字的雙語 SRT；全中文、原話版也能下載", async () => {
     const calls = mockApis();
     await toStep3();
     await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
-    await clickText("校對好了，下一步：交片");
-    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
+    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("下載"))!.click());
+    await wait(() => !!container.querySelector('section[aria-label="下載"]'));
+    expect(calls.translate).toEqual([]);
 
     // 原話版收在「其他格式」
     await clickText("下載原話 SRT");
@@ -343,13 +353,12 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
 
     // 雙語要先寫馬來文行：不用跳到翻譯頁
     expect(button("下載雙語 SRT")!.disabled).toBe(true);
-    expect(container.textContent).toContain("先寫好馬來文行才能下載");
-    expect(container.textContent).toContain("講馬來文的句子直接用原話");
+    expect(container.textContent).toContain("馬來文寫好就能下載");
     await clickText("寫馬來文");
     await wait(() => !button("下載雙語 SRT")!.disabled);
     // 講馬來文的那句不送 AI 寫馬來文
     expect(calls.translate.flat()).toHaveLength(3);
-    expect(container.textContent).toContain("3 句都有馬來文了");
+    expect(container.textContent).toContain("AI 寫了 2 句馬來文");
     await clickText("下載雙語 SRT");
     const bi = await lastBlobText();
     // 和 CCY 定稿一樣：中文在上、馬來文在下，每行深藍字
@@ -389,8 +398,14 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await wait(() => loadWork()?.episode?.lines[1].zh?.text === "你想吃什麼？", 3000);
     expect(loadWork()!.episode!.lines[1].source).toBe("kau nak makan apa");
 
-    await clickText("校對好了，下一步：交片");
-    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
+    // 按「寫馬來文」過去就自動寫，不用再按一次
+    await clickText("寫馬來文");
+    await wait(() => !!container.querySelector('section[aria-label="下載"]'));
+    await wait(() => calls.translate.length > 0 && !button("下載雙語 SRT")!.disabled);
+    // 三句都從校對好的中文行翻；講馬來文的那句也是，不直接用轉錄的原話
+    expect(calls.translate.flat()).toEqual(["l0001", "l0002", "l0003"]);
+    await clickText("下載雙語 SRT");
+    expect(await lastBlobText()).toContain("你想吃什麼？</font>\n<font color=#32347CFF>Terjemahan l0002?</font>");
     await clickText("下載全中文 SRT");
     const zh = await lastBlobText();
     expect(zh).toContain("你想吃什麼？");
@@ -678,7 +693,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await wait(() => !!container.querySelector(".cue-list"), 15000);
     await clickText("回到準備");
     await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, "Amiera");
-    await clickText("回到校對");
+    await clickText("回去看字幕");
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".view-tab")).find((b) => b.textContent!.startsWith("全部"))!.click());
     const last = container.querySelectorAll<HTMLInputElement>(".cue-text")[2];
     await act(async () => last.focus());
@@ -711,7 +726,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await clickText("回到準備");
     await clickText("只重寫字幕");
     await wait(() => container.textContent!.includes("原本的字幕沒有變"), 15000);
-    await clickText("回到校對");
+    await clickText("回去看字幕");
     await wait(() => !!container.querySelector(".cue-list"));
     expect(loadWork()!.episode!.lines.map((l) => l.zh?.text)).toEqual(["大家好我是 Amira", "人手改過的", "今天我們去夜市"]);
   }, 40000);
@@ -724,7 +739,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     const nameBox = async (v: string) => {
       await clickText("回到準備");
       await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, v);
-      await clickText("回到校對");
+      await clickText("回去看字幕");
       await wait(() => !!container.querySelector(".names-fix button"), 3000);
     };
     await nameBox("Amiera");

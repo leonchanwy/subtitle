@@ -2,6 +2,7 @@
 // 也可以把全部紀錄匯出成一個檔案備份、再匯入。
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Field, PageHeader, Section } from "../components";
+import { IconFolder } from "../icons";
 import {
   DEFAULT_LIMIT,
   type HistoryEntry,
@@ -145,7 +146,7 @@ export default function History() {
   const usage = status?.usage;
   return (
     <div>
-      <PageHeader icon="🗂️" title="紀錄" desc="做好的字幕會自動存在這裡，之後可以重新下載，或打開回原本的工具接著改。" />
+      <PageHeader icon={<IconFolder size={24} />} title="紀錄" desc="做好的字幕會自動存在這裡，之後可以重新下載，或打開回原本的工具接著改。" />
 
       <Section>
         <p className="history-where" role="note">

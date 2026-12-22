@@ -284,3 +284,19 @@ describe("馬來文行不能有中文字", () => {
     expect(fixItems([m], finishLines([m], [null], setup(), noGap))).toEqual([]);
   });
 });
+
+describe("程式改得準的不用問人", () => {
+  const fin = (zh: string, ms: string, o: Partial<ZhMsCue> = {}) => finishLines([cue("1", zh, o)], [raw(ms)], setup(), noGap)[0].ms;
+  it("中文行不是問句就拿掉 ?；sahaja 寫 saja；金額不加逗號", () => {
+    expect(fin("誰不能", "Siapa tak boleh?")).toBe("Siapa tak boleh");
+    expect(fin("誰不能？", "Siapa tak boleh")).toBe("Siapa tak boleh?");
+    expect(fin("只有一個", "Satu sahaja")).toBe("Satu saja");
+    expect(fin("我要十萬", "Saya nak RM100,000")).toBe("Saya nak RM100000");
+  });
+  it("縮短過還是多一點點不問人；超過兩成五才問", () => {
+    const c = cue("1", "我問一下你們", { max: 24 });
+    const flags = (ms: string) => applyFixes([c], finishLines([c], [raw(ms)], setup(), noGap), new Map(), setup(), noGap)[0].flags.map((f) => f.kind);
+    expect(flags("Saya nak tanya kamu semua")).toEqual([]);
+    expect(flags("Saya nak tanya kamu semua sekarang")).toEqual(["long"]);
+  });
+});

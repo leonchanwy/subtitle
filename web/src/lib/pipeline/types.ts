@@ -121,6 +121,8 @@ export type Episode = {
   /** 跑過哪些時間範圍（整集時為 null） */
   ranges: { start: number; end: number }[] | null;
   lines: LineRecord[];
+  /** 中文行就是全中文版的定稿、人校對的是中文行（CCY 一次寫定稿）：翻譯從中文行翻，不從沒校對過的原話翻 */
+  zhMain?: boolean;
   /** 這集的名詞（名詞表加這集人名加腳本抽出的），送給轉錄和 Opus 的就是這份 */
   terms: string[];
   /** 腳本濃縮後的摘要（不是整份腳本） */

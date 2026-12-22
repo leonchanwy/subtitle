@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Alert, Field, FileDrop, PageHeader, Result, RunButton, Section } from "../components";
+import { IconTextSize } from "../icons";
 import { baseName, downloadText, readFileText } from "../lib/srt";
 import { srtToTtml } from "../lib/ttml";
 import { recordOutput } from "../lib/history";
@@ -28,7 +29,7 @@ export default function Resize() {
 
   return (
     <div>
-      <PageHeader icon="📏" title="雙語字幕大小" desc="雙語字幕的上下兩行用不同字級，輸出剪接軟體可以匯入的 TTML（XML）。" />
+      <PageHeader icon={<IconTextSize size={24} />} title="雙語字幕大小" desc="雙語字幕的上下兩行用不同字級，輸出剪接軟體可以匯入的 TTML（XML）。" />
       <Section step={1} title="上傳雙語 SRT">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="每條字幕兩行：第一行和第二行會用不同字級" file={file} onFile={(f) => (setFile(f), setXml(null))} />
       </Section>

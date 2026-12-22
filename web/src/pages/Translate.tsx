@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { IconGlobe } from "../icons";
 import { translateCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import {
@@ -281,7 +282,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
 
   return (
     <div>
-      <PageHeader icon="🌐" title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。下載時自己選第一行、第二行放什麼。" />
+      <PageHeader icon={<IconGlobe size={24} />} title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。下載時自己選第一行、第二行放什麼。" />
 
       {handoff?.langs && <Alert kind="info">已接上剛才的混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文；講英文的句子中文和馬來文都用翻譯。下載時預設就是上中文、下馬來文的深藍字。</Alert>}
       {ccy && !handoff?.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：中文行照原樣保留、只翻馬來文，下載時預設就是上中文、下馬來文的深藍字。</Alert>}

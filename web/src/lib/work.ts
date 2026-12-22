@@ -31,6 +31,8 @@ export type SavedWork = {
   /** 轉錄的原始結果；太大就不存（只影響重新斷句） */
   result?: ChunkResult | null;
   second?: ChunkResult | null;
+  /** 「看一遍」看到第幾秒，下次從這裡接著看 */
+  seen?: number;
   /** 這份字幕下載過了沒有 */
   downloaded: boolean;
   /** 這集的腳本（可不填；舊存檔沒有）。全文超過 script.ts 的 SCRIPT_SAVE_MAX_CHARS 只存摘要和名詞 */

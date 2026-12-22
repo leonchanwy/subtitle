@@ -597,7 +597,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   return finish(mainRaw, secondRaw, lines, thirdClips, secondUsed);
 
   function finish(m: ChunkResult | null, s: ChunkResult | null, ls: LineRecord[], clips: typeof thirdClips = [], secondUsed: PipelineTranscriber | null = null): PipelineRun {
-    episode = { ...episode, lines: ls };
+    // CCY 一次寫定稿：人校對的是中文行，之後的馬來文要從中文行翻
+    episode = { ...episode, lines: ls, ...(deps.composer && input.writing !== "general" ? { zhMain: true } : {}) };
     const result = buildRunResult({
       appVersion: input.appVersion,
       sourceName: input.sourceName,

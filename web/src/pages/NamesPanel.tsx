@@ -1,5 +1,6 @@
 // 校對頁最上面的「這集的名字」：寫法不一致、或名單裡沒有的名字，勾選要改的、填一次正確寫法就整集改好。不花錢，可以復原。
 import { useRef, useState } from "react";
+import { IconPerson } from "../icons";
 import type { NameGroup } from "../lib/nameCheck";
 
 type Props = {
@@ -10,9 +11,11 @@ type Props = {
   /** 改完名字之後還沒動過別的，才能整份復原 */
   canUndo: boolean;
   disabled?: boolean;
+  /** 看一遍的第一張卡：直接攤開，不用點 */
+  flat?: boolean;
 };
 
-export default function NamesPanel({ groups, onRename, onUndo, canUndo, disabled }: Props) {
+export default function NamesPanel({ groups, onRename, onUndo, canUndo, disabled, flat }: Props) {
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
   const [remember, setRemember] = useState(true);
@@ -24,7 +27,7 @@ export default function NamesPanel({ groups, onRename, onUndo, canUndo, disabled
   const [open, setOpen] = useState<boolean | null>(null);
   if (!groups.length && !done) return null;
   return (
-    <div className="names-check">
+    <div className={`names-check ${flat ? "flat" : ""}`}>
       {done && (
         <p className="names-done" role="status">
           {done}
@@ -44,8 +47,9 @@ export default function NamesPanel({ groups, onRename, onUndo, canUndo, disabled
         </p>
       )}
       {groups.length > 0 && (
-        <details open={open ?? first.current ?? false} onToggle={(e) => setOpen(e.currentTarget.open)}>
-          <summary>
+        <details open={flat || (open ?? first.current ?? false)} onToggle={(e) => !flat && setOpen(e.currentTarget.open)}>
+          <summary onClick={(e) => flat && e.preventDefault()}>
+            {flat && <IconPerson size={22} />}
             <strong>這集的名字寫對了嗎？</strong> <small>{mixed ? `有 ${mixed} 個名字寫法不一致` : `${groups.length} 個名字不在名單裡`}</small>
           </summary>
           <ul className="learn-list">

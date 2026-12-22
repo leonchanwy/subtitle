@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { IconFilm, IconKey, IconUpload } from "./icons";
 import { type Provider, clearKeys, setKey, setRemember, useKeys } from "./lib/keys";
 import { CHECKABLE, type CheckResult, cachedCheck, checkKey, rememberCheck } from "./lib/keycheck";
 import { PRICES_CHECKED, aboutUsd, formatUsd, per1000Chars, srtStats } from "./lib/cost";
@@ -89,14 +90,17 @@ export const KEY_GROUPS: { title: string; fields: KeyField[] }[] = [
 
 const KEY_LABEL: Record<string, string> = Object.fromEntries(KEY_GROUPS.flatMap((g) => g.fields.map((f) => [f.id, f.label])));
 
-let drawerState: { open: boolean; focus: Provider | null } = { open: false, focus: null };
+/** 預設的做法（最準確）只要這兩把，馬來文也用 OpenAI 這把 */
+const DEFAULT_NEED: Provider[] = ["elevenlabs", "openai"];
+let drawerState: { open: boolean; focus: Provider | null; need: Provider[] } = { open: false, focus: null, need: DEFAULT_NEED };
 const drawerListeners = new Set<() => void>();
-export function openKeys(focus?: Provider) {
-  drawerState = { open: true, focus: focus ?? null };
+/** need：這次要用的那幾把，排最前面，其他收起來 */
+export function openKeys(focus?: Provider, need?: Provider[]) {
+  drawerState = { open: true, focus: focus ?? null, need: need ?? DEFAULT_NEED };
   drawerListeners.forEach((l) => l());
 }
 function closeKeys() {
-  drawerState = { open: false, focus: null };
+  drawerState = { ...drawerState, open: false, focus: null };
   drawerListeners.forEach((l) => l());
 }
 function useDrawer() {
@@ -196,7 +200,7 @@ function KeyInput({ f, value, endpoint, autoFocus }: { f: KeyField; value: strin
 }
 
 export function KeyDrawer() {
-  const { open, focus } = useDrawer();
+  const { open, focus, need } = useDrawer();
   const { keys, remember } = useKeys();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeKeys();
@@ -205,6 +209,11 @@ export function KeyDrawer() {
   }, [open]);
   if (!open) return null;
   const anyKey = Object.values(keys).some(Boolean);
+  const fields = KEY_GROUPS.flatMap((g) => g.fields);
+  const first = need.map((id) => fields.find((f) => f.id === id)).filter((f): f is KeyField => !!f);
+  const rest = fields.filter((f) => !first.includes(f));
+  const input = (f: KeyField) => <KeyInput key={f.id} f={f} value={keys[f.id]} endpoint={keys.azureEndpoint} autoFocus={focus === f.id} />;
+  const left = first.filter((f) => !keys[f.id]).length;
   return (
     <div className="drawer-wrap" role="dialog" aria-modal="true" aria-label="API Key">
       <div className="backdrop" onClick={closeKeys} />
@@ -212,30 +221,28 @@ export function KeyDrawer() {
         <header className="drawer-head">
           <div>
             <h2>API Key</h2>
-            <p>只存在你的瀏覽器，直接送到各家 AI 服務，不經過我們的伺服器。只要填你會用到的。</p>
+            <p>{left ? `填這 ${left} 把就能開始。` : "都填好了，可以開始。"}只存在你的瀏覽器，不經過我們的伺服器。</p>
           </div>
           <button className="icon-btn" onClick={closeKeys} aria-label="關閉">
             ✕
           </button>
         </header>
         <div className="drawer-body">
-          {KEY_GROUPS.map((g) => (
-            <section key={g.title} className="key-group">
-              <h3>{g.title}</h3>
-              {g.fields.map((f) => (
-                <KeyInput key={f.id} f={f} value={keys[f.id]} endpoint={keys.azureEndpoint} autoFocus={focus === f.id} />
-              ))}
-            </section>
-          ))}
+          <section className="key-group">
+            {first.map(input)}
+            <label className={`check key-remember ${remember ? "" : "warn"}`}>
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+              <span>
+                記住在這台電腦
+                <small>{remember ? "下次打開不用再填" : "沒勾的話，關掉分頁就要重填。別人也會用的電腦不要勾"}</small>
+              </span>
+            </label>
+          </section>
+          <Advanced title="其他服務" summary="用別的做法才需要" open={rest.some((f) => f.id === focus)}>
+            <section className="key-group">{rest.map(input)}</section>
+          </Advanced>
         </div>
         <footer className="drawer-foot">
-          <label className="check">
-            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-            <span>
-              記住在這台電腦
-              <small>{remember ? "關掉瀏覽器也會保留" : "關掉分頁就會清除"}</small>
-            </span>
-          </label>
           <div className="drawer-actions">
             {anyKey && (
               <button className="ghost danger" onClick={clearKeys}>
@@ -259,9 +266,11 @@ export function NeedKeys({ ids }: { ids: Provider[] }) {
   if (!missing.length) return null;
   return (
     <div className="need-key">
-      <span className="need-key-icon">🔑</span>
+      <span className="need-key-icon">
+        <IconKey size={18} />
+      </span>
       <span>還需要 {missing.map((m) => KEY_LABEL[m]).join("、")} 的 API Key</span>
-      <button className="btn small" onClick={() => openKeys(missing[0])}>
+      <button className="btn small" onClick={() => openKeys(missing[0], ids)}>
         填入
       </button>
     </div>
@@ -313,7 +322,7 @@ export function RowPicker<T extends string>({ choices, rows, onRows, disabled }:
 
 // ---------- 版面元件 ----------
 
-export function PageHeader({ icon, title, desc, beta }: { icon: string; title: string; desc: string; beta?: boolean }) {
+export function PageHeader({ icon, title, desc, beta }: { icon: ReactNode; title: string; desc: string; beta?: boolean }) {
   return (
     <header className="page-header">
       <span className="page-icon" aria-hidden>
@@ -456,7 +465,7 @@ export function FileDrop({
         }}
       />
       <span className="drop-icon" aria-hidden>
-        {file ? "📄" : "↑"}
+        {file ? <IconFilm size={22} /> : <IconUpload size={22} />}
       </span>
       {file ? (
         <span className="drop-text">

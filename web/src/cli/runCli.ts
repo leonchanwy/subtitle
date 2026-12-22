@@ -594,6 +594,7 @@ async function translateRun(result: RunResult, o: { target: TranslateTarget; api
       model: DEFAULT_TRANSLATE_MODEL,
       target: o.target,
       zhRow: "zh",
+      fromZh: result.episode.zhMain,
       setup: translationSetup(o.glossary, { preset: o.preset, extraPeople: o.names }),
       budgetOf: (sec) => malayBudget(sec, malay).max,
     });

@@ -24,6 +24,9 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  // 走「整份清單」和打開的設定；預設的「看一遍」在 watch-ui.test.tsx
+  localStorage.setItem("atsub.setupOpen", "on");
+  localStorage.setItem("atsub.proofView", "list");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -191,8 +194,8 @@ async function uploadAndRun(hash: string, opts: { opus?: boolean; dualWith?: str
 }
 
 async function toDownload() {
-  await clickText("校對好了，下一步：交片");
-  await wait(() => !!container.querySelector('section[aria-label="交片"]'));
+  await clickText("去下載");
+  await wait(() => !!container.querySelector('section[aria-label="下載"]'));
 }
 
 const cueTexts = () => Array.from(container.querySelectorAll<HTMLInputElement>(".cue-text")).map((i) => i.value);
@@ -325,7 +328,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(rec.service).toContain("ElevenLabs");
       expect(rec.files[0].content).toBe(srt);
       // 回到校對，改過的字幕還在
-      await clickText("回到校對");
+      await clickText("回去看字幕");
       expect(cueTexts()).toEqual(["對", "今天我們去吉隆坡吃飯然後回家"]);
     } finally {
       globalThis.fetch = realFetch;
@@ -490,7 +493,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(cueTexts()).toEqual(["吃飯然後回去"]);
       expect(container.querySelector(".level-chip")!.textContent).toBe("信心低");
       expect(container.querySelector(".heard")!.textContent).toContain("「吃飯然後回家」");
-      expect(button("校對好了，下一步：交片")).toBeTruthy();
+      expect(button("寫馬來文")).toBeTruthy();
       await clickText("沒問題");
       expect(container.textContent).toContain("AI 已經處理好 2 句，沒有要你確認的句子");
       expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);
@@ -599,7 +602,7 @@ describe("CCY 長影片字幕標準", () => {
         el.dispatchEvent(new Event("input", { bubbles: true }));
       });
     };
-    expect(field("規則：馬來文最多字元").value).toBe("42");
+    expect(field("規則：馬來文最多字元").value).toBe("50");
     await setVal(field("規則：馬來文最多字元"), "36");
     await setVal(field("規則：用字表"), "什麽=什麼\n部份=部分");
     await setVal(field("規則：語助詞"), "嗯, 啊，喔");
@@ -611,7 +614,7 @@ describe("CCY 長影片字幕標準", () => {
     expect(container.textContent).toContain("馬來文最多 36 個字元");
     await clickText("恢復 CCY 長影片 的預設規則");
     expect(getPreset("ccy-long")).toEqual(basePreset("ccy-long"));
-    expect(field("規則：馬來文最多字元").value).toBe("42");
+    expect(field("規則：馬來文最多字元").value).toBe("50");
     expect(field("規則：語助詞").value).toBe("嗯, 哦, 對, 喔, 噢");
   });
 
@@ -662,7 +665,7 @@ describe("CCY 長影片字幕標準", () => {
     const first = bodies[0].messages.at(-1).content as string;
     expect(first).toContain("小胖 → Lim Li");
     const sent = JSON.parse(first.split("(JSON):\n")[1].split("\n\n請直接")[0]);
-    expect(sent.map((d: { max: number }) => d.max)).toEqual([20, 40, 30]);
+    expect(sent.map((d: { max: number }) => d.max)).toEqual([35, 50, 50]);
     expect(sent.map((d: { sec: number }) => d.sec)).toEqual([1, 2, 1.5]);
     // 第二次是修正請求：只送沒照對照表的第 1 句
     expect(bodies).toHaveLength(2);
@@ -726,7 +729,7 @@ describe("轉錄品質：人名、影片資訊、混講", () => {
       await pickProvider("ElevenLabs");
       // CCY 長影片預設用混講
       expect(container.querySelector<HTMLSelectElement>('select[aria-label="語言"]')!.value).toBe("zh+ms");
-      expect(container.querySelector('input[aria-label="這一集的人名"]')!.getAttribute("placeholder")).toContain("來賓的名字最常被聽錯");
+      expect(container.querySelector('input[aria-label="這一集的人名"]')!.getAttribute("placeholder")).toContain("最常被聽錯");
       // 不擋：開始按鈕還是可以按
       expect(button("開始做字幕")!.disabled).toBe(false);
       const type = async (label: string, value: string) => {

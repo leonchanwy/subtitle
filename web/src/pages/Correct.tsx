@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { IconSpell } from "../icons";
 import { correctCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
@@ -69,7 +70,7 @@ export default function Correct() {
 
   return (
     <div>
-      <PageHeader icon="📝" title="錯字修正" desc="依你的詞彙表修正人名、地名、民族名和明顯錯字，並轉成繁體。每一處修改都可以再手動調整。" />
+      <PageHeader icon={<IconSpell size={24} />} title="錯字修正" desc="依你的詞彙表修正人名、地名、民族名和明顯錯字，並轉成繁體。每一處修改都可以再手動調整。" />
       <Section step={1} title="上傳字幕">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
         <Advanced title="詞彙表" summary={`${termList().length} 個詞`}>

@@ -2,6 +2,7 @@
 // 講的語言那一行直接用原話，不送模型；原話版、全中文版、雙語版都從同一份資料輸出。
 import { useMemo, useRef, useState } from "react";
 import { Alert, CopyButton, Field, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
+import { IconGlobe } from "../icons";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
 import { PRICES_CHECKED, formatUsd, translateLinesCost } from "../lib/cost";
@@ -83,14 +84,15 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   const used = normalizePresetId(preset) ?? "ccy-long";
   const setup = useMemo(() => lockedSetup(used), [used]);
   const keep = useMemo(() => keepWords(setup), [setup]);
+  const fromZh = !!episode.zhMain;
   const malay = getPreset("ccy-long").malay!;
   const live = useMemo(() => lines.filter((l) => l.source.trim()), [lines]);
   const unlocked = live.filter((l) => !l.locked).length;
   const langCount = { zh: 0, ms: 0, en: 0 };
   for (const l of live) langCount[l.lang ?? "zh"]++;
-  const plan = useMemo(() => planTranslation(lines, { target, zhRow, keep }), [lines, target, zhRow, keep]);
+  const plan = useMemo(() => planTranslation(lines, { target, zhRow, keep, fromZh }), [lines, target, zhRow, keep, fromZh]);
   const stale = staleLineIds(lines, target);
-  const systemChars = useMemo(() => lockedSystemPrompt(setup).length, [setup]);
+  const systemChars = useMemo(() => lockedSystemPrompt({ ...setup, fromZh }).length, [setup, fromZh]);
   const cost = translateLinesCost(model, plan, systemChars);
 
   async function run(onlyStale: boolean) {
@@ -108,6 +110,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
         model,
         target,
         zhRow,
+        fromZh,
         setup,
         budgetOf: (sec: number) => malayBudget(sec, malay).max,
         signal: ctrl.signal,
@@ -154,7 +157,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
 
   return (
     <div>
-      <PageHeader icon="🌐" title="雙語字幕翻譯" desc="照鎖定的原文翻中文行和馬來文行。講華文的句子中文行直接用原話、講馬來文的句子馬來文行直接用原話，只翻另一行。" />
+      <PageHeader icon={<IconGlobe size={24} />} title="雙語字幕翻譯" desc="照鎖定的原文翻中文行和馬來文行。講華文的句子中文行直接用原話、講馬來文的句子馬來文行直接用原話，只翻另一行。" />
       <Alert kind="info">
         已接上剛才校對好的 {live.length} 句：華文 {langCount.zh} 句、馬來文 {langCount.ms} 句、英文 {langCount.en} 句。原話版、全中文版、雙語版都從這份資料產生，不會各翻一次。
       </Alert>

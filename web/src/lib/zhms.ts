@@ -43,6 +43,8 @@ export type ZhMsCue = {
   group?: number;
   /** 新框架：這句要模型寫哪幾行（沒給時照 lang 決定，舊的 SRT 流程） */
   need?: ("zh" | "ms")[];
+  /** 從中文行翻的時候：這句實際講的話（夾了馬來文或英文才給） */
+  heard?: string;
 };
 
 /** 模型回傳的一句；cont 是 null 時用程式的分組 */
@@ -184,8 +186,32 @@ ${malayWriting(setup)}
 /**
  * 新框架（每句一筆資料、原文鎖定後才翻譯）用的提示詞：每句帶 need，說這句要寫中文行、馬來文行還是兩行都要。
  * 講的語言那一行由程式直接用原話，不送模型；馬來文從原話翻，不從中文翻。
+ * fromZh：中文行才是人校對過的那一行（一次寫定稿的全中文版），馬來文從中文行翻，原話只當參考。
  */
-export function lockedSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
+export function lockedSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "style"> & { fromZh?: boolean }): string {
+  if (setup.fromZh)
+    return `你是馬來西亞節目的字幕翻譯。輸入是人已經校對好的中文字幕，要在每句下面寫一行馬來文，做成雙語字幕。
+
+每句輸入有：
+- id：編號
+- text：校對好的中文字幕
+- heard：這句實際講出來的話，只有夾了馬來文或英文時才有；是機器轉錄的，可能有聽錯的字
+- sec：這句在畫面上停留幾秒
+- max：這句馬來文最多幾個字元（含空格），照停留時間的閱讀速度算的
+- g：組號。組號一樣的連續幾句是同一句話被切開，要整組一起理解，翻成一句完整的馬來文，再照中文的切法分回各行，每行對應自己那段中文的意思
+
+怎麼寫：
+- 意思、人名、數字以 text 為準。
+- heard 整句是馬來文時，馬來文行用他原本講的話，只改掉聽錯的字；heard 和 text 意思不一樣，就照 text 寫。
+- ${CONT_RULE}
+- 中文已經有人對著影片看過，不用懷疑；只有半句、語氣詞、網路用語也照上下文寫出意思。
+- unclear：完全不知道在講什麼、寫不出馬來文時，ms 留空字串，用一句中文寫原因；寫得出來就留空字串。
+
+${malayWriting(setup)}
+
+只輸出 JSON，格式：
+{"items":[{"id":"編號","ms":"馬來文"},{"id":"編號","ms":"馬來文","cont":true}]}
+每一句都要回傳，id 要和輸入一樣。cont 只有 true 才寫，unclear 只有寫不出來才寫。`;
   return `你是馬來西亞節目的字幕翻譯。輸入是已經校對、鎖定的原話字幕：照實際講的話寫，華文、馬來文、英文可能混著講。要做的是中文行（全中文版用）和馬來文行（雙語字幕用）。
 
 每句輸入有：
@@ -219,7 +245,7 @@ export function buildZhMsUser(batch: ZhMsCue[], context: ZhMsCue[] | null, pairs
   if (people.length) parts.push(`這集出現的人（中文 → 馬來文）：${people.join("、")}`);
   if (pairs.length) parts.push(`對照表（中文行有左邊的詞，馬來文一律寫右邊）：\n${pairs.map(([a, b]) => `${a} → ${b}`).join("\n")}`);
   if (context?.length) parts.push(`【前情提要，只供參考，不用翻】\n${context.map((c) => `[${c.id}] ${c.text}`).join("\n")}`);
-  const data = batch.map((c) => ({ id: c.id, text: c.text, lang: c.lang, ...(c.need ? { need: c.need } : {}), sec: c.sec, max: c.max, ...(c.group !== undefined ? { g: c.group } : {}) }));
+  const data = batch.map((c) => ({ id: c.id, text: c.text, lang: c.lang, ...(c.need ? { need: c.need } : {}), ...(c.heard ? { heard: c.heard } : {}), sec: c.sec, max: c.max, ...(c.group !== undefined ? { g: c.group } : {}) }));
   parts.push(`翻譯以下字幕 (JSON):\n${JSON.stringify(data)}`);
   return parts.join("\n\n");
 }
@@ -457,6 +483,13 @@ export function finishLines(cues: ZhMsCue[], raw: (ZhMsRaw | null)[], setup: ZhM
     const zhQ = /？\s*$/.test(l.zh);
     if (nextCont && !zhQ) ms = ms.replace(/[.?!,]+$/, "");
     if (zhQ && !/\?$/.test(ms)) ms = `${ms}?`;
+    // 兩行要一致：中文行不是問句，馬來文也不加 ?；用詞照規則統一寫 saja。都是程式改得準的，不用問人
+    if (c.lang === "zh") {
+      if (!zhQ) ms = ms.replace(/\?+$/, "").trimEnd();
+      ms = ms.replace(/\b(s)aha?ja\b/gi, (_, s: string) => `${s}aja`);
+      // 金額照定稿寫 RM1500，不加逗號
+      ms = ms.replace(/RM\d{1,3}(?:,\d{3})+/g, (m) => m.replace(/,/g, ""));
+    }
     ms = l.cont && setup.contLower ? lowerFirst(ms, keep) : upperFirst(ms);
     // 講馬來文的句子是原話：只整理標點和大小寫，不換字
     if (c.lang === "ms") return { ...l, ms };
@@ -490,6 +523,9 @@ export function fixItems(cues: ZhMsCue[], lines: ZhMsLine[]): FixItem[] {
   return out;
 }
 
+/** 縮短過還是超過上限，多一點點就算了：定稿也有 5–10% 超過。超過兩成五才要人看 */
+const LONG_OK = 1.25;
+
 /** 修正回來之後重新整理那一行，再檢查一次；還是不行就標成要確認 */
 export function applyFixes(cues: ZhMsCue[], lines: ZhMsLine[], fixed: Map<string, string>, setup: ZhMsSetup, timeGap: (i: number) => number): ZhMsLine[] {
   const raw: (ZhMsRaw | null)[] = lines.map((l, i) => {
@@ -503,7 +539,7 @@ export function applyFixes(cues: ZhMsCue[], lines: ZhMsLine[], fixed: Map<string
     const glossary = l.flags.filter((f) => f.kind === "glossary");
     const n = [...l.ms].length;
     const long: TranslateFlag[] =
-      cues[i].lang !== "ms" && l.ms && l.ms !== UNCLEAR_MARKER && n > cues[i].max
+      cues[i].lang !== "ms" && l.ms && l.ms !== UNCLEAR_MARKER && n > cues[i].max * LONG_OK
         ? [{ i, kind: "long", msg: `縮短後還是 ${n} 個字元，這句 ${cues[i].sec} 秒最多 ${cues[i].max} 個` }]
         : [];
     const han = cues[i].lang !== "ms" && l.ms !== UNCLEAR_MARKER ? hanIn(l.ms) : "";

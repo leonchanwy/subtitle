@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Segmented } from "../components";
 import ShortOverlay from "../ShortOverlay";
+import WatchPanel, { type WatchNext } from "./WatchPanel";
+import { IconPlay } from "../icons";
+import type { Issue } from "../lib/checks";
+import { lineAt, loadWatchSpeed, nextSpeed, saveWatchSpeed, stopCrossed, stopKey, stopsFor } from "../lib/watch";
 import type { Card } from "../lib/cards";
 import type { ShortLook } from "../lib/shortStyle";
 import { displayLength, mergeCues, splitCue } from "../lib/presets";
@@ -137,6 +141,8 @@ function playMedia(el: HTMLMediaElement) {
 }
 
 const speedLabel = (v: number) => `${v}×`;
+/** 看一遍時還能用的清單快捷鍵 */
+const WATCH_ACTIONS: ReadonlySet<Action> = new Set<Action>(["undo", "redo", "speedUp", "speedDown"]);
 
 /** 清單看哪些句子：要你確認的、信心中等的、全部 */
 type View = "check" | "medium" | "all";
@@ -159,6 +165,7 @@ export default function SubtitlePreview({
   changed,
   glossary,
   onAddGlossary,
+  watch,
 }: {
   file: File;
   cues: ProofCue[];
@@ -187,7 +194,19 @@ export default function SubtitlePreview({
   glossary?: Glossary;
   /** 使用者按了「加進名詞表」 */
   onAddGlossary?: (s: GlossarySuggestion) => void;
+  /** 「看一遍」：像看片一樣播，播到要看的句子自動停；沒給就是整份清單 */
+  watch?: {
+    /** 交片前檢查找到的（值得停的才停，見 lib/watch.ts） */
+    issues: Issue[];
+    /** 上次看到第幾秒 */
+    seen: number;
+    onSeen: (t: number) => void;
+    /** 開始看之前先確認的東西 */
+    intro?: ReactNode;
+    next: WatchNext;
+  };
 }) {
+  const watching = !!watch;
   const [fallback, setFallback] = useState<Blob | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -234,14 +253,29 @@ export default function SubtitlePreview({
   }, [url, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const media = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const [time, setTime] = useState(0);
+  const [time, setTime] = useState(watch?.seen ?? 0);
   const [aspect, setAspect] = useState(kind === "short" ? 9 / 16 : 16 / 9);
   const [selected, setSelected] = useState(0);
+  // 看一遍：自動停在哪一句、正在改哪一句、開始看了沒、看完了沒、哪些說過沒問題
+  const watchingRef = useRef(watching);
+  watchingRef.current = watching;
+  const [playing, setPlaying] = useState(false);
+  const [stopAt, setStopAt] = useState<number | null>(null);
+  const [editing, setEditing] = useState<number | null>(null);
+  const watchEdit = useRef<number | null>(null);
+  const [begun, setBegun] = useState(false);
+  const [ended, setEnded] = useState(() => !!watch && !!cues.length && watch.seen >= cues[cues.length - 1].end - 0.5);
+  const [okd, setOkd] = useState<ReadonlySet<string>>(() => new Set());
+  const seenRef = useRef(watch?.seen ?? 0);
+  const toldSeen = useRef(watch?.seen ?? 0);
+  const stoppedAt = useRef(0);
+  const lastT = useRef(0);
+  const watchTick = useRef<(el: HTMLMediaElement) => void>(() => {});
   /** 使用者點的分頁；還沒點過就自動：有要確認的先看要確認的，確認完了看全部 */
   const [pickedView, setView] = useState<View | null>(null);
   /** 只看使用者按 M 標記的句子 */
   const [onlyMarks, setOnlyMarks] = useState(false);
-  const [speed, setSpeedState] = useState(() => loadSpeed());
+  const [speed, setSpeedState] = useState(() => (watching ? loadWatchSpeed() : loadSpeed()));
   const speedRef = useRef(speed);
   speedRef.current = speed;
   /** 改的像名詞時，提示加進名詞表 */
@@ -300,19 +334,28 @@ export default function SubtitlePreview({
     let raf = 0;
     const tick = () => {
       setTime(el.currentTime);
+      watchTick.current(el);
       if (!el.paused) raf = requestAnimationFrame(tick);
     };
     const onPlay = () => {
+      setPlaying(true);
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(tick);
     };
-    const onSeek = () => setTime(el.currentTime);
+    const onPause = () => setPlaying(false);
+    // 分頁在背景時 requestAnimationFrame 不會跑，靠 timeupdate 停在該停的地方
+    const onSeek = () => {
+      setTime(el.currentTime);
+      watchTick.current(el);
+    };
     el.addEventListener("play", onPlay);
+    el.addEventListener("pause", onPause);
     el.addEventListener("seeked", onSeek);
     el.addEventListener("timeupdate", onSeek);
     return () => {
       cancelAnimationFrame(raf);
       el.removeEventListener("play", onPlay);
+      el.removeEventListener("pause", onPause);
       el.removeEventListener("seeked", onSeek);
       el.removeEventListener("timeupdate", onSeek);
     };
@@ -327,7 +370,7 @@ export default function SubtitlePreview({
   }, [speed, url]);
   function setSpeed(v: number) {
     setSpeedState(v);
-    saveSpeed(v);
+    (watching ? saveWatchSpeed : saveSpeed)(v);
   }
 
   useEffect(() => {
@@ -338,7 +381,8 @@ export default function SubtitlePreview({
   });
 
   const active = findCue(cues, time);
-  const shown = active >= 0 ? cues[active] : null;
+  // 自動停住、正在改的時候，畫面上顯示那一句，不是下一句
+  const shown = cues[editing ?? stopAt ?? active] ?? null;
   const flagged = cues.map((c, i) => (needsCheck(c) ? i : -1)).filter((i) => i >= 0);
   const marks = markedIndexes(cues);
   const medium = cues.flatMap((c, i) => (isMedium(c) ? [i] : []));
@@ -363,6 +407,7 @@ export default function SubtitlePreview({
     const el = media.current;
     const v = Math.max(0, t);
     if (el) el.currentTime = v;
+    lastT.current = v;
     setTime(v);
   };
   function seek(i: number) {
@@ -374,6 +419,11 @@ export default function SubtitlePreview({
   useEffect(() => {
     if (!jumpTo || !cues[jumpTo.i]) return;
     if (!needsCheck(cues[jumpTo.i])) setView("all");
+    if (watching) {
+      setBegun(true);
+      setStopAt(null);
+      setEnded(false);
+    }
     seek(jumpTo.i);
   }, [jumpTo?.n]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = () => (active >= 0 ? active : Math.min(selected, cues.length - 1));
@@ -509,7 +559,10 @@ export default function SubtitlePreview({
       }
     };
     el.addEventListener("timeupdate", onTime);
-    stopWatch.current = () => el.removeEventListener("timeupdate", onTime);
+    stopWatch.current = () => {
+      el.removeEventListener("timeupdate", onTime);
+      stopWatch.current = null;
+    };
   }
   /** 只播這一句，播完停下 */
   function playCue(i: number) {
@@ -933,6 +986,210 @@ export default function SubtitlePreview({
   const runRef = useRef(run);
   runRef.current = run;
 
+  // ---------- 看一遍 ----------
+
+  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, okd) : new Map<number, string>()), [watching, cues, watch?.issues, okd]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lastEnd = cues[cues.length - 1]?.end ?? 0;
+  /** 影片和聲音都播不了：沒辦法自動停，改成一句一句直接問 */
+  const dead = !!mediaError && !fallback;
+  const saySeen = (t = seenRef.current) => {
+    seenRef.current = Math.min(lastEnd, Math.max(seenRef.current, t));
+    watch?.onSeen(seenRef.current);
+  };
+  function stopOn(i: number) {
+    media.current?.pause();
+    stoppedAt.current = Date.now();
+    setStopAt(i);
+    setSelected(i);
+    saySeen(cuesRef.current[i].end);
+  }
+  watchTick.current = (el) => {
+    if (!watch) return;
+    const now = el.currentTime;
+    const prev = lastT.current;
+    lastT.current = now;
+    // 拉時間軸、暫停、再聽一次的時候都不自動停
+    if (el.seeking || el.paused || stopWatch.current) return;
+    const hit = stopCrossed(cuesRef.current, stops, prev, now);
+    if (prev <= seenRef.current + 0.5) seenRef.current = Math.max(seenRef.current, now);
+    if (hit >= 0) return stopOn(hit);
+    if (lastEnd && now >= lastEnd + 0.3) {
+      el.pause();
+      setEnded(true);
+      saySeen(lastEnd);
+    } else if (now - toldSeen.current > 5 || now < toldSeen.current) {
+      toldSeen.current = now;
+      saySeen();
+    }
+  };
+  const okCue = (c: ProofCue) => setOkd((s) => new Set(s).add(stopKey(c)));
+  function watchPlay(from?: number) {
+    const el = media.current;
+    setBegun(true);
+    setStopAt(null);
+    setEnded(false);
+    if (!el) return;
+    stopWatch.current?.();
+    if (from !== undefined && Math.abs(el.currentTime - from) > 0.3) seekTo(from);
+    lastT.current = el.currentTime;
+    el.playbackRate = speedRef.current;
+    playMedia(el);
+  }
+  /** 這句沒問題：記下來，接著播。播不了的檔案就直接到下一句要看的 */
+  function watchOk(i: number) {
+    const c = cuesRef.current[i];
+    if (!c) return;
+    if (needsCheck(c)) {
+      const next = cuesRef.current.slice();
+      next[i] = confirmCue(c);
+      commit(next);
+    }
+    okCue(c);
+    if (dead) watchNextStop(i);
+    else watchPlay(c.end);
+  }
+  function watchNextStop(after: number) {
+    const to = [...stops.keys()].find((k) => k > after);
+    setBegun(true);
+    if (to === undefined) {
+      setStopAt(null);
+      setEnded(true);
+      saySeen(lastEnd);
+    } else {
+      seekTo(cuesRef.current[to].end - 0.01);
+      stopOn(to);
+    }
+  }
+  /** 空白鍵和大按鈕：開始、暫停、繼續，停住時是「沒問題」 */
+  function watchGo() {
+    const el = media.current;
+    if (watchEdit.current !== null) return;
+    if (stopAt !== null) {
+      // 剛好要按暫停時自動停了：這一下不算「沒問題」
+      if (Date.now() - stoppedAt.current < 400) return;
+      return watchOk(stopAt);
+    }
+    if (dead) return watchNextStop(-1);
+    if (el && !el.paused) {
+      stopWatch.current?.();
+      el.pause();
+      saySeen();
+      return;
+    }
+    if (ended) return;
+    watchPlay();
+  }
+  function watchStartEdit(i: number) {
+    if (!cuesRef.current[i]) return;
+    stopWatch.current?.();
+    media.current?.pause();
+    setBegun(true);
+    setEnded(false);
+    if (stopAt !== i) setStopAt(null);
+    watchEdit.current = i;
+    setEditing(i);
+    setSelected(i);
+  }
+  function watchEndEdit() {
+    watchEdit.current = null;
+    setEditing(null);
+  }
+  /** 改好一句：清空就是刪掉這句。go 是接著從這句播，讓人聽一次改對了沒有 */
+  function watchSave(i: number, text: string, go: boolean) {
+    if (watchEdit.current !== i) return; // 按 Enter 存過了，輸入框消失時又來一次
+    watchEndEdit();
+    const c = cuesRef.current[i];
+    if (!c) return;
+    const t = text.trim();
+    if (!t && cuesRef.current.length > 1) {
+      remove(i);
+      setStopAt(null);
+      if (go && !dead) watchPlay(c.end);
+      return;
+    }
+    if (t && t !== c.text) watchReplace(i, t);
+    else if (go) return watchOk(i);
+    if (!go) return;
+    if (dead) watchNextStop(i);
+    else watchPlay(c.start);
+  }
+  function watchReplace(i: number, text: string) {
+    const c = cuesRef.current[i];
+    const now = confirmCue({ ...c, text });
+    const next = cuesRef.current.slice();
+    next[i] = now;
+    commit(next);
+    okCue(now);
+    noteCorrection(i, c.text, text);
+  }
+  /** 太長的一句：從游標切成兩句 */
+  function watchSplit(i: number, text: string, pos: number) {
+    if (watchEdit.current !== i) return;
+    const c = cuesRef.current[i];
+    const r = splitCue({ ...c, text: text.trim() }, pos);
+    if (!r) return;
+    watchEndEdit();
+    const keep = { ...(c.lang ? { lang: c.lang } : {}), ...(c.speaker ? { speaker: c.speaker } : {}), ...(c.marked ? { marked: true } : {}) };
+    const next = cuesRef.current.slice();
+    next.splice(i, 1, { ...confirmCue({ ...c, ...r[0] }), end: r[0].end }, { ...keep, start: r[1].start, end: r[1].end, text: r[1].text });
+    commit(next);
+    if (dead) watchNextStop(i + 1);
+    else watchPlay(c.start);
+  }
+  function watchLang(i: number, lang: NonNullable<ProofCue["lang"]>) {
+    const next = cuesRef.current.slice();
+    next[i] = { ...next[i], lang, langUnsure: false };
+    commit(next);
+  }
+  /** 再聽一次：停住的那句連前面一點一起播，播完還停在這句 */
+  function watchAgain() {
+    const i = watchAt;
+    const c = cues[i];
+    if (!c) return;
+    if (stopAt === null && editing === null) return watchPlay(c.start);
+    playRange(Math.max(0, c.start - 1), c.end);
+  }
+  function watchBack() {
+    const i = Math.max(0, watchAt - (stopAt !== null || !playing || time - (cues[watchAt]?.start ?? 0) < 1 ? 1 : 0));
+    watchPlay(cues[i]?.start ?? 0);
+  }
+  const watchAt = Math.min(cues.length - 1, editing ?? stopAt ?? lineAt(cues, time));
+  function watchKey(e: KeyboardEvent): boolean {
+    if (e.metaKey || e.ctrlKey || e.altKey) return false;
+    switch (e.key) {
+      case " ":
+        watchGo();
+        return true;
+      case "Enter":
+        if (!begun || (ended && !playing)) return false;
+        watchStartEdit(watchAt);
+        return true;
+      case "ArrowLeft":
+        watchBack();
+        return true;
+      case "r":
+      case "R":
+        watchAgain();
+        return true;
+      default:
+        return false;
+    }
+  }
+  const watchKeyRef = useRef(watchKey);
+  watchKeyRef.current = watchKey;
+  // 離開這一頁（下一步、換成清單）前記下看到哪
+  const sayRef = useRef(saySeen);
+  sayRef.current = saySeen;
+  useEffect(() => () => sayRef.current(), []);
+  // 看一遍和清單的速度分開記
+  useEffect(() => {
+    setSpeedState(watching ? loadWatchSpeed() : loadSpeed());
+    if (!watching) {
+      setStopAt(null);
+      watchEndEdit();
+    }
+  }, [watching]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // 鍵盤：在清單或影片上都可以用；正在打字時只接 Esc 和 Enter
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -940,9 +1197,15 @@ export default function SubtitlePreview({
       const typingNow = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
       if (typingNow) return; // 打字中：每一句的輸入框自己處理按鍵
       if (document.querySelector(".drawer")) return; // API key 面板開著
-      if (document.querySelector(".cue-list")?.closest("[hidden]")) return; // 人在別頁，這一頁只是在背景跑
+      if (media.current?.closest("[hidden]")) return; // 人在別頁，這一頁只是在背景跑
+      if (watchingRef.current) {
+        // 用 Tab 選到按鈕時，空白鍵和 Enter 是按那顆鈕
+        if ((e.key === " " || e.key === "Enter") && t?.closest?.("button, a, summary, label")) return;
+        if (watchKeyRef.current(e)) return e.preventDefault();
+      }
       const a = actionFor(e, bindings);
-      if (!a) return;
+      // 看一遍只留復原、重做和速度；其他鍵是清單用的
+      if (!a || (watchingRef.current && !WATCH_ACTIONS.has(a))) return;
       e.preventDefault();
       runRef.current(a);
     };
@@ -970,7 +1233,7 @@ export default function SubtitlePreview({
   const duration = Math.max(media.current?.duration || 0, cues[cues.length - 1]?.end ?? 0, 1);
 
   return (
-    <div className={`preview-wrap ${aspect < 1 ? "vertical" : ""}`}>
+    <div className={`preview-wrap ${aspect < 1 ? "vertical" : ""} ${watching ? "watching" : ""}`}>
       <div className="preview-main">
         {mediaError && (
           <div className="alert warn media-error" role="status">
@@ -982,13 +1245,15 @@ export default function SubtitlePreview({
             <video
               ref={media}
               src={url || undefined}
-              controls
+              controls={!watching}
+              onClick={watching ? watchGo : undefined}
               playsInline
               preload="metadata"
               onError={onMediaError}
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
                 setLoaded(true);
+                if (watching && time > 0) v.currentTime = time;
                 // 只有聲音、沒有畫面能解碼時，videoWidth 會是 0
                 if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
                 else onMediaError();
@@ -996,8 +1261,18 @@ export default function SubtitlePreview({
             />
           ) : (
             <>
-              <div className="audio-note">{fallback ? "只播聲音：邊聽邊看斷點" : "只有聲音的檔案：邊聽邊看斷點"}</div>
-              <audio ref={media} src={url || undefined} controls preload="metadata" onError={onMediaError} onLoadedMetadata={() => setLoaded(true)} />
+              <div className="audio-note">{watching ? "只有聲音" : fallback ? "只播聲音：邊聽邊看斷點" : "只有聲音的檔案：邊聽邊看斷點"}</div>
+              <audio
+                ref={media}
+                src={url || undefined}
+                controls={!watching}
+                preload="metadata"
+                onError={onMediaError}
+                onLoadedMetadata={(e) => {
+                  setLoaded(true);
+                  if (watching && time > 0) e.currentTarget.currentTime = time;
+                }}
+              />
             </>
           )}
           {look.safeArea && (
@@ -1005,7 +1280,12 @@ export default function SubtitlePreview({
               <span>短影片平台的按鈕和說明文字會蓋住這裡</span>
             </div>
           )}
-          {overlay && <ShortOverlay look={overlay.look} cards={overlay.cards} time={time} roles={overlay.roles} />}
+          {overlay && <ShortOverlay look={overlay.look} cards={overlay.cards} time={stopAt !== null && cues[stopAt] ? cues[stopAt].end - 0.01 : time} roles={overlay.roles} />}
+          {watching && !playing && !mediaError && (
+            <button type="button" className="stage-play" aria-label={begun ? "繼續播" : "開始看"} onMouseDown={(e) => e.preventDefault()} onClick={watchGo} hidden={stopAt !== null || editing !== null || ended}>
+              <IconPlay size={44} />
+            </button>
+          )}
           {!overlay && shown && (
             <div className={`sub-overlay look-${look.look}`} style={{ bottom: `${look.position}%`, fontSize: `max(14px, ${look.size}cqh)` }} data-testid="sub-overlay">
               <span>{shown.text}</span>
@@ -1013,6 +1293,7 @@ export default function SubtitlePreview({
           )}
         </div>
         <div className="play-bar">
+          {!watching && (
           <div className="speed-group" role="radiogroup" aria-label="播放速度">
             <span className="speed-label">速度</span>
             {SPEEDS.map((v) => (
@@ -1021,16 +1302,20 @@ export default function SubtitlePreview({
               </button>
             ))}
           </div>
+          )}
           <div
             className="mark-timeline"
             role="group"
             aria-label={`時間軸：${marks.length} 個標記、${flagged.length} 句要確認`}
             onClick={(e) => {
               const box = e.currentTarget.getBoundingClientRect();
-              if (box.width > 0) seekTo(((e.clientX - box.left) / box.width) * duration);
+              if (!(box.width > 0)) return;
+              setStopAt(null);
+              setEnded(false);
+              seekTo(((e.clientX - box.left) / box.width) * duration);
             }}
           >
-            {flagged.map((i) => (
+            {(watching ? [...stops.keys()] : flagged).map((i) => (
               <span key={`f${i}`} className="tick flag" style={{ left: `${(cues[i].start / duration) * 100}%` }} title={`第 ${i + 1} 句要確認`} />
             ))}
             {marks.map((i) => (
@@ -1047,6 +1332,7 @@ export default function SubtitlePreview({
             <span className="playhead" style={{ left: `${Math.min(100, (time / duration) * 100)}%` }} />
           </div>
         </div>
+        {!watching && (
         <div className="key-hints" aria-label="常用快捷鍵">
           {typing !== null ? (
             <>
@@ -1111,6 +1397,7 @@ export default function SubtitlePreview({
             </button>
           </span>
         </div>
+        )}
         {auto && (
           <p className={`auto-cut-msg ${auto.phase}`} role="status">
             {auto.text}
@@ -1273,6 +1560,37 @@ export default function SubtitlePreview({
         )}
       </div>
 
+      {watch ? (
+        <WatchPanel
+          cues={cues}
+          at={watchAt}
+          playing={playing}
+          begun={begun}
+          finished={ended}
+          stop={stopAt !== null && cues[stopAt] ? { why: stops.get(stopAt) ?? "再聽一次看看", others: otherHearings(cues[stopAt]) } : null}
+          editing={editing}
+          left={stops.size}
+          time={time}
+          duration={duration}
+          speed={speed}
+          intro={watch.intro}
+          next={watch.next}
+          onSpeed={() => setSpeed(nextSpeed(speed))}
+          onMain={watchGo}
+          onEdit={watchStartEdit}
+          onSave={watchSave}
+          onUse={(t) => {
+            watchReplace(watchAt, t);
+            watchPlay(cues[watchAt].start);
+          }}
+          onSplit={watchSplit}
+          onCancel={watchEndEdit}
+          onAgain={watchAgain}
+          onBack={watchBack}
+          onLeft={() => watchNextStop(-1)}
+          onLang={watchLang}
+        />
+      ) : (
       <div className="cue-panel">
         <div className="cue-panel-head">
           <div className="view-tabs" role="tablist" aria-label="看哪些句子">
@@ -1442,6 +1760,7 @@ export default function SubtitlePreview({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }
