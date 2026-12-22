@@ -141,7 +141,7 @@ export default function Clips() {
             ))}
           </div>
         )}
-        <Advanced title="頻道成績" summary={scores ? `${scores.name} ${scores.list.length} 支短片，到 ${scores.until}` : "放一次，AI 會和以前的短片比，猜哪支會紅"}>
+        <Advanced title="頻道成績" summary={scores ? `${scores.name} ${scores.list.length} 支短片，到 ${scores.until}` : "放一次，會列出以前類似的短片成績怎樣，給人參考"}>
           <FileDrop compact accept=".json" label={scores ? "換新的成績檔" : "頻道成績檔"} hint="只存在這個瀏覽器" file={null} onFile={(f) => void take(f)} />
           {scores && (
             <button className="link-btn" onClick={() => void savePastShorts(null)}>

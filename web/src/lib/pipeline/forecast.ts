@@ -1,6 +1,6 @@
-// 猜哪支短片會紅：先找頻道以前最像的幾支、各自成績怎樣，再讓模型看著猜。
-// 研究紀錄（方法、每次實驗的分數）在 Leon 的文件「短片會不會紅」。2026-12-22 拿 671 支考過：
-// 看過最像的八支 0.29，沒看過 0.18（順序相關，0 是亂猜）；兩支猜哪支比較紅，猜對 64%。只能當參考。
+// 猜哪支短片會紅：讓較強的模型只看標題打分數。另外找頻道以前類似的短片，只給人看，不影響分數。
+// 2026-12-22 拿西西歪 671 支考過（順序相關，0 是亂猜）：強模型只看標題 0.29；附以前類似的片和成績 0.29，一樣；
+// 附憑經驗寫的「什麼會紅」清單反而變差 0.24；便宜一級的模型 0.22。隨便兩支比，猜對大約六成，只能當參考。
 import type { AskFn } from "./translate";
 import { askWithRetry } from "./translate";
 
@@ -11,10 +11,8 @@ export type Like = Pick<PastShort, "title" | "score" | "url">;
 export type Guess = { score: number; like: Like[] };
 export type Embed = (texts: string[]) => Promise<number[][]>;
 
-/** 便宜的模型看了也學不會（0.15） */
 export const FORECAST_MODEL = "gpt-6.3-astra";
-const NEAR = 8;
-const TEXT = 900;
+const NEAR = 3;
 
 /** 最像的幾支 */
 export function nearest(v: number[], past: PastShorts, n = NEAR): PastShort[] {
@@ -52,23 +50,25 @@ const SCHEMA = {
 };
 const one = (s: string) => s.replace(/\s+/g, " ").trim();
 
-export const forecastPrompt = (name: string) =>
-  `你要猜「${name}」這個頻道的短片哪些會紅。
+export const FORECAST_PROMPT = `你要猜馬來西亞種族題材頻道（西西歪 CCY）的短片哪些會紅。
 
-下面是同一集剪出來的幾支短片，每支是「【編號】標題｜片裡講的話」，後面是這個頻道以前最像的短片標題和成績（0–100，贏過同期幾成的片；50 是平常）。成績只當參考，內容不一樣的不要硬套。
-給每一支 0 到 100 分（50 是這個頻道的平常水準，分數要拉開）。輸出 JSON：{"scores":[{"id":編號,"score":分數}]}`;
+下面每行是「編號|標題」。給每一支 0 到 100 分（50 是平常水準，分數要拉開），照內容猜觀看數比同期高還是低。輸出 JSON：{"scores":[{"id":編號,"score":分數}]}`;
 
-/** clips 照順序回傳猜測；模型漏掉的是 null */
-export async function forecast(clips: { title: string; text: string }[], past: PastShorts, o: { embed: Embed; ask: AskFn; signal?: AbortSignal; sleep?: (ms: number) => Promise<void> }): Promise<(Guess | null)[]> {
-  if (!clips.length || !past.list.length) return clips.map(() => null);
-  const vs = await o.embed(clips.map((c) => `${one(c.title)}\n${one(c.text).slice(0, 1500)}`));
-  const like = vs.map((v) => nearest(v, past));
-  const user = clips.map((c, i) => `【${i}】${one(c.title)}｜${one(c.text).slice(0, TEXT)}\n${like[i].map((p) => `    ${Math.round(p.score)}｜${one(p.title)}`).join("\n")}`).join("\n\n");
-  const res = await askWithRetry(o.ask, { system: forecastPrompt(past.name), user, schema: SCHEMA, kind: "translate" }, o);
+type Opts = { ask: AskFn; signal?: AbortSignal; sleep?: (ms: number) => Promise<void> };
+/** 照順序回傳猜測；模型漏掉的是 null */
+export async function forecast(titles: string[], o: Opts): Promise<(number | null)[]> {
+  if (!titles.length) return [];
+  const res = await askWithRetry(o.ask, { system: FORECAST_PROMPT, user: titles.map((t, i) => `${i}|${one(t)}`).join("\n"), schema: SCHEMA, kind: "translate" }, o);
   const rows = (JSON.parse(res.text.slice(res.text.indexOf("{"), res.text.lastIndexOf("}") + 1)) as { scores?: { id?: unknown; score?: unknown }[] }).scores ?? [];
   const by = new Map(rows.map((r) => [Number(r?.id), Number(r?.score)]));
-  return clips.map((_, i) => {
+  return titles.map((_, i) => {
     const s = by.get(i);
-    return s === undefined || !Number.isFinite(s) ? null : { score: Math.min(100, Math.max(0, Math.round(s))), like: like[i].slice(0, 3).map(({ title, score, url }) => ({ title, score, ...(url ? { url } : {}) })) };
+    return s === undefined || !Number.isFinite(s) ? null : Math.min(100, Math.max(0, Math.round(s)));
   });
+}
+
+/** 每一支以前類似的短片 */
+export async function similar(clips: { title: string; text: string }[], past: PastShorts, embed: Embed): Promise<Like[][]> {
+  const vs = await embed(clips.map((c) => `${one(c.title)}\n${one(c.text).slice(0, 1500)}`));
+  return vs.map((v) => nearest(v, past).map(({ title, score, url }) => ({ title, score, ...(url ? { url } : {}) })));
 }

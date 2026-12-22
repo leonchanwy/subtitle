@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parsePastShorts } from "../lib/pastShorts";
-import { forecast, nearest } from "../lib/pipeline/forecast";
+import { forecast, nearest, similar } from "../lib/pipeline/forecast";
 
 /** 三維的假向量：每個方向是一種題材 */
 const file = (rows: [string, number, number[], string?][], x: object = {}) =>
@@ -20,21 +20,23 @@ describe("和以前的短片比", () => {
   it("找最像的：照方向，不看長度", () => {
     expect(nearest([1, 0, 0], past, 2).map((p) => p.title)).toEqual(["移民官查護照", "過海關的技巧"]);
     expect(nearest([0, 0, -0.01], past, 1)[0].title).toBe("不會馬來文");
-    expect(nearest([1, 1, 1], past)).toHaveLength(4);
+    expect(nearest([1, 1, 1], past)).toHaveLength(3);
   });
 
-  it("送出去的有標題、講的話、最像的和成績；回來照編號對，漏掉的是空的，分數夾在 0–100", async () => {
+  it("猜會不會紅：只送標題；回來照編號對，漏掉的是空的，分數夾在 0–100", async () => {
     let sent = "";
+    const r = await forecast(["被移民官\n攔下", "去印度人家", "漏掉的"], { ask: async ({ system, user }) => ((sent = `${system}\n${user}`), { text: JSON.stringify({ scores: [{ id: 1, score: 140 }, { id: 0, score: 72.4 }] }) }) });
+    expect(sent).toContain("0|被移民官 攔下\n1|去印度人家\n2|漏掉的");
+    expect(sent).not.toContain("贏過同期");
+    expect(r).toEqual([72, 100, null]);
+    expect(await forecast([], { ask: async () => ({ text: "" }) })).toEqual([]);
+  });
+
+  it("以前類似的：照標題和講的話找，最多三支", async () => {
     const embedded: string[] = [];
-    const r = await forecast([{ title: "被移民官攔下", text: "我那天\n過關的時候" }, { title: "去印度人家", text: "哇" }, { title: "漏掉的", text: "" }], past, {
-      embed: async (t) => (embedded.push(...t), [[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
-      ask: async ({ system, user }) => ((sent = system + "\n" + user), { text: JSON.stringify({ scores: [{ id: 1, score: 140 }, { id: 0, score: 72 }] }) }),
-    });
-    expect(embedded[0]).toBe("被移民官攔下\n我那天 過關的時候");
-    expect(sent).toContain("「西西歪」");
-    expect(sent).toContain("【0】被移民官攔下｜我那天 過關的時候\n    80｜移民官查護照\n    71｜過海關的技巧");
-    expect(r.map((x) => x?.score)).toEqual([72, 100, undefined]);
-    expect(r[0]!.like).toEqual([{ title: "移民官查護照", score: 80, url: "https://y/1" }, { title: "過海關的技巧", score: 71 }, { title: expect.any(String), score: expect.any(Number) }]);
-    expect(await forecast([], past, { embed: async () => [], ask: async () => ({ text: "" }) })).toEqual([]);
+    const r = await similar([{ title: "被移民官攔下", text: "我那天\n過關的時候" }], past, async (t) => (embedded.push(...t), [[1, 0, 0]]));
+    expect(embedded).toEqual(["被移民官攔下\n我那天 過關的時候"]);
+    expect(r[0]).toHaveLength(3);
+    expect(r[0].slice(0, 2)).toEqual([{ title: "移民官查護照", score: 80, url: "https://y/1" }, { title: "過海關的技巧", score: 71 }]);
   });
 });

@@ -8,7 +8,7 @@ import { claudeLink, clipsPrompt } from "../lib/claudeClips";
 import { aboutUsd } from "../lib/cost";
 import { friendlyError } from "../lib/llm";
 import { embedWith, forecastUsd, usePastShorts } from "../lib/pastShorts";
-import { FORECAST_MODEL, forecast } from "../lib/pipeline/forecast";
+import { FORECAST_MODEL, forecast, similar } from "../lib/pipeline/forecast";
 import { type Highlight, cutsOf, findHighlights, highlighterFor, highlightsText, lengthOf, linesIn, settle, timecode } from "../lib/pipeline/highlights";
 import { defaultAsk } from "../lib/pipeline/translate";
 import { formatClock } from "../lib/ranges";
@@ -108,7 +108,8 @@ export default function HighlightsPanel({
   if (found) latest.set(id, found);
   const busy = job.stage !== null;
   const past = usePastShorts();
-  const canGuess = !!past && !!keys.openai;
+  // 只拿 CCY 的短片考過，其他影片不猜
+  const canGuess = ccy && !!keys.openai;
 
   async function run() {
     if (!finder || jobs.get(id)?.stage) return;
@@ -128,26 +129,27 @@ export default function HighlightsPanel({
     }
   }
 
-  /** 和頻道以前的短片比。挑好的已經存了，這一步失敗不影響 */
+  /** 猜哪支會紅，再找以前類似的。挑好的已經存了，這一步失敗不影響 */
   async function guess(list: Highlight[], n = ++runs) {
-    if (!past || !keys.openai) return;
+    if (!canGuess || !keys.openai) return;
     patchJob(id, { run: n, stage: "guess", error: null });
     const alive = () => jobs.get(id)?.run === n;
     try {
-      const got = await forecast(
-        list.map((h) => ({ title: h.title, text: linesIn(cues, h, false).map((l) => l.text).join(" ") })),
-        past,
-        { embed: embedWith(keys.openai, past), ask: defaultAsk({ apiKey: keys.openai, provider: "OpenAI", model: FORECAST_MODEL, reasoningEffort: "low" }) },
-      );
+      const clips = list.map((h) => ({ title: h.title, text: linesIn(cues, h, false).map((l) => l.text).join(" ") }));
+      const [scores, like] = await Promise.all([
+        forecast(clips.map((c) => c.title), { ask: defaultAsk({ apiKey: keys.openai, provider: "OpenAI", model: FORECAST_MODEL, reasoningEffort: "low" }) }),
+        past ? similar(clips, past, embedWith(keys.openai, past)).catch(() => []) : [],
+      ]);
       if (!alive()) return;
       const next = (latest.get(id) ?? list).map((h) => {
-        const g = got[list.findIndex((x) => x.title === h.title)];
-        return g ? { ...h, guess: g } : h;
+        const i = list.findIndex((x) => x.title === h.title);
+        const score = scores[i];
+        return i < 0 || score == null ? h : { ...h, guess: { score, like: like[i] ?? [] } };
       });
       save(next);
       patchJob(id, { found: next, stage: null });
     } catch (e) {
-      if (alive()) patchJob(id, { stage: null, error: `短片挑好了，但和以前的短片比沒有成功：${friendlyError(e)}` });
+      if (alive()) patchJob(id, { stage: null, error: `短片挑好了，但猜哪支會紅沒有成功：${friendlyError(e)}` });
     }
   }
 
@@ -209,14 +211,14 @@ export default function HighlightsPanel({
           <p className="hint">AI 挑了 {found.length} 支，越前面越有把握。按 ▶ 看它怎麼拼，不要的句子點掉。</p>
           {job.stage === "guess" ? (
             <p className="hint" role="status">
-              <span className="spinner" aria-hidden /> 正在和{past?.name}以前的 {past?.list.length} 支短片比…
+              <span className="spinner" aria-hidden /> 正在猜哪支會紅…
             </p>
           ) : found.some((h) => h.guess) ? (
-            <p className="hint">「看好」是和頻道以前的短片比出來的，50 是平常。只能參考：兩支猜哪支比較紅，猜對 64%。</p>
+            <p className="hint">「看好」是 AI 看標題猜的，50 是平常。只能參考：隨便兩支比，猜對大約六成。</p>
           ) : (
             canGuess && (
               <button className="link-btn" onClick={() => void guess(found)}>
-                和以前的短片比，猜哪支會紅（{aboutUsd(forecastUsd(found.length))}）
+                猜哪支會紅（{aboutUsd(forecastUsd(found.length))}）
               </button>
             )
           )}
@@ -253,9 +255,9 @@ export default function HighlightsPanel({
                   )}
                   {open?.k === k && (
                     <ClipCut key={open.n} file={file} cues={cues} h={h} onChange={(x) => change(k, x)}>
-                      {h.guess && (
+                      {!!h.guess?.like.length && (
                         <div className="like">
-                          <p>以前類似的短片</p>
+                          <p>以前類似的短片（贏過同期幾成的片）</p>
                           {h.guess.like.map((p, i) => (
                             <p key={i}>
                               <b>贏過 {Math.round(p.score)}%</b>{" "}

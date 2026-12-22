@@ -38,7 +38,8 @@ const go = async (hash: string) =>
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
 const go2 = go;
-const titles = () => Array.from(box.querySelectorAll(".highlights li strong")).map((x) => x.textContent);
+const titles = () => Array.from(box.querySelectorAll(".highlights li strong")).map((x) => x.firstChild!.textContent);
+const scores = () => Array.from(box.querySelectorAll(".highlights .guess")).map((x) => x.textContent);
 
 beforeEach(async () => {
   localStorage.clear();
@@ -87,6 +88,8 @@ describe("獨立的挑短片頁", () => {
     // 給 AI 看的只有中文那一行，不會付兩倍
     expect(asked[0]).toContain("第10句");
     expect(asked[0]).not.toContain("Baris 10");
+    // 沒放頻道成績也會猜，只是沒有以前類似的可以看
+    await wait(() => scores().length === 2, "猜好");
     const wrote: string[] = [];
     vi.stubGlobal("navigator", Object.create(navigator, { userAgent: { value: "Macintosh" }, clipboard: { value: { writeText: async (t: string) => void wrote.push(t) } } }));
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
@@ -126,21 +129,21 @@ describe("獨立的挑短片頁", () => {
   });
 
   it("放了頻道成績：挑好就先看得到，接著標出看好幾分和以前類似的；等的時候改的不會被蓋掉；失敗不影響挑好的", async () => {
-    const scores = JSON.stringify({ format: "atsub-past-shorts", version: 1, name: "西西歪", until: "2026-12-10", model: "m", dims: 3, rows: [["移民官查護照", "2026-01-01", 80, "https://y/1"], ["印度人的家", "2026-01-02", 97, null]], vectors: btoa(String.fromCharCode(127, 0, 0, 0, 127, 0)) });
+    const file = JSON.stringify({ format: "atsub-past-shorts", version: 1, name: "西西歪", until: "2026-12-10", model: "m", dims: 3, rows: [["移民官查護照", "2026-01-01", 80, "https://y/1"], ["印度人的家", "2026-01-02", 97, null]], vectors: btoa(String.fromCharCode(127, 0, 0, 0, 127, 0)) });
     await put(new File(["{}"], "錯的.json"));
     await wait(() => text().includes("不是頻道成績檔"), "說不對");
-    await put(new File([scores], "成績.json"));
+    await put(new File([file], "成績.json"));
     await wait(() => text().includes("西西歪 2 支短片，到 2026-12-10"), "放好");
     await put(new File([srt(120)], "新的一集.srt"));
     let go = () => {};
     guess.hold = new Promise<void>((r) => (go = r));
     await click("CCY 節目");
     await click("找出適合剪短片的片段");
-    await wait(() => titles().length === 2 && text().includes("正在和西西歪以前的 2 支短片比"), "挑好、還在比");
+    await wait(() => titles().length === 2 && text().includes("正在猜哪支會紅"), "挑好、還在比");
     await act(async () => box.querySelector<HTMLInputElement>('[aria-label="要剪「第二支」"]')!.click());
     await act(async () => go());
     await wait(() => text().includes("看好 81"), "比好");
-    expect(titles()).toEqual(["第一支看好 81", "第二支看好 35"]);
+    expect(scores()).toEqual(["看好 81", "看好 35"]);
     expect(box.querySelector<HTMLInputElement>('[aria-label="要剪「第二支」"]')!.checked).toBe(true);
     await act(async () => box.querySelector<HTMLButtonElement>(".play")!.click());
     expect(box.querySelector(".like")!.textContent).toContain("贏過 80% 移民官查護照");
@@ -152,13 +155,13 @@ describe("獨立的挑短片頁", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     guess = { fail: true };
     await click("重新挑");
-    await wait(() => text().includes("短片挑好了，但和以前的短片比沒有成功"), "說清楚");
+    await wait(() => text().includes("短片挑好了，但猜哪支會紅沒有成功"), "說清楚");
     expect(titles()).toEqual(["第一支", "第二支"]);
     guess = {};
-    await click("和以前的短片比，猜哪支會紅");
+    await click("猜哪支會紅");
     await wait(() => text().includes("看好 81"), "再按就好");
     await click("拿掉");
-    await wait(() => text().includes("放一次，AI 會和以前的短片比"), "拿掉了");
+    await wait(() => text().includes("放一次，會列出以前類似的"), "拿掉了");
   });
 
   it("以前在這裡做好的長片可以直接用，挑過的也帶過來；短片不列", async () => {
