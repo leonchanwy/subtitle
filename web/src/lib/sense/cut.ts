@@ -64,6 +64,14 @@ export function toCues(tokens: Token[], offset: number, until: number): Cue[] {
   return out;
 }
 
+/** 改過的文字稿還算不算電腦聽的：改幾個字算，整份換成自己的就不算 */
+export function stillHeard(before: string, after: string): boolean {
+  const words = (t: string) => t.split("\n").map((l) => l.trim()).filter((l) => l && !/^\d+$|-->/.test(l));
+  const old = new Set(words(before));
+  const now = words(after);
+  return now.length > 0 && now.filter((l) => old.has(l)).length >= now.length / 2;
+}
+
 const two = (n: number, w = 2) => String(Math.floor(n)).padStart(w, "0");
 const stamp = (t: number) => `${two(t / 3600)}:${two((t / 60) % 60)}:${two(t % 60)},${two((t * 1000) % 1000, 3)}`;
 export const cuesToText = (cues: Cue[]) => cues.map((c, i) => `${i + 1}\n${stamp(c.start)} --> ${stamp(c.end)}\n${c.text}\n`).join("\n");

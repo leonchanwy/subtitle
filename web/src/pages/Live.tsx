@@ -11,7 +11,7 @@ import { addMark, stamp, startRecording, stopRecording, useRecorder } from "../l
 import { SHEET, addSession, dropSession, getSession, patchSession, useDetour, useSaveFailed, useSessions } from "../lib/live/sessions";
 import { addChunk, readTake, saveRest, useUnsavedTape } from "../lib/live/tape";
 import { decodeToMono16k } from "../lib/audio";
-import { cuesToText } from "../lib/sense/cut";
+import { cuesToText, stillHeard } from "../lib/sense/cut";
 import { type Progress as Hearing, listen } from "../lib/sense/listen";
 import { type Manifest, findModel, hasModel, totalBytes } from "../lib/sense/store";
 import { kvGet, kvSet } from "../lib/store";
@@ -27,7 +27,7 @@ const today = () => {
 };
 const readHash = () => {
   const [, id, step] = window.location.hash.replace(/^#\/?/, "").split("/");
-  return { id: id ? decodeURIComponent(id) : null, step: Math.min(4, Math.max(1, Number(step) || 0)) || null };
+  return { id: id ? decodeURIComponent(id) : null, step: Number(step) ? Math.min(4, Math.max(1, Number(step))) : null };
 };
 const go = (id?: string, step?: number) => (window.location.hash = id ? `#/live/${encodeURIComponent(id)}${step ? `/${step}` : ""}` : "#/live");
 
@@ -232,6 +232,9 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       });
       const pcm = await decodeToMono16k(f);
       if (!mine()) return;
+      // 星星的時間是照對好的那個 1A 算的，聽別的檔會整份錯開。先擋，不要聽完才知道
+      const sec = pcm.length / 16000;
+      if (s.sync && Math.abs(sec - s.sync.fullSec) > 5) throw new Error(`這個檔長 ${hms(sec)}，和第 3 步對好的 1A（${hms(s.sync.fullSec)}）不一樣長，可能放錯檔了。1A 有換過的話，請先回第 3 步重新對。`);
       const { cues, missed } = await listen(pcm, model, { signal: me.signal, onProgress: (p) => mine() && setHearing(p) });
       if (!mine()) return;
       if (!cues.length) throw new Error("沒有聽到有人講話。請確認放的是 1A 的聲音。");
@@ -708,7 +711,7 @@ function Write({
   const { lines, parts, over } = read1;
   const merged = useMemo(() => (lines.length ? sheetWithMarks(lines, placedMarks(s)) : ""), [lines, s]);
   const timed = lines.some((l) => l.at !== null);
-  const setSheet = (v: string, byEar = heard && !!v) => {
+  const setSheet = (v: string, byEar = heard && stillHeard(sheet, v)) => {
     onSheet({ text: v, heard: byEar });
     setStarts([]);
     setSent(false);
@@ -756,13 +759,13 @@ function Write({
       <Section step={1} title="文字稿">
         {model && !hearing && (
           <>
-            {full ? (
+            {full && full.name === s.sync.fullName ? (
               <button className={`btn big ${merged ? "" : "primary"}`} onClick={() => (!sheet || window.confirm("要用電腦聽的換掉現在的文字稿嗎？")) && onHear(full, model.m)}>
                 <IconMic size={20} />
                 {heard ? "再聽一遍" : "讓電腦聽一遍，不用自己打"}
               </button>
             ) : (
-              <FileDrop compact accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.mov" label="再放一次 1A，讓電腦聽一遍" hint="不用自己打文字稿" file={null} onFile={(f) => f && (!sheet || window.confirm("要用電腦聽的換掉現在的文字稿嗎？")) && onHear(f, model.m)} />
+              <FileDrop compact accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.mov" label="再放一次 1A，讓電腦聽一遍" hint={`不用自己打文字稿。要放第 3 步對好的那個：${s.sync.fullName}`} file={null} onFile={(f) => f && (!sheet || window.confirm("要用電腦聽的換掉現在的文字稿嗎？")) && onHear(f, model.m)} />
             )}
             <p className="hint">
               不花錢、不用 key，聲音不會上傳。{!model.have && `第一次要下載 ${Math.round(totalBytes(model.m) / 1048576)} MB 的聽寫程式。`}會有錯字，看得懂在講什麼就好；<b>馬來話聽不懂</b>，馬來話多的集數請用自己的文字稿。

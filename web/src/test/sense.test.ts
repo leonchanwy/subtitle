@@ -2,7 +2,7 @@
 // jsdom 的 Blob 不能讀成串流，這裡用 Node 自己的
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import cmvn from "../lib/sense/cmvn.json";
-import { cuesToText, pieces, toCues } from "../lib/sense/cut";
+import { cuesToText, pieces, stillHeard, toCues } from "../lib/sense/cut";
 import { greedy, joinTokens, senseFeatures } from "../lib/sense/feats";
 import { howMany, listen } from "../lib/sense/listen";
 import { type Manifest, fetchModel, hasModel, readModel } from "../lib/sense/store";
@@ -72,6 +72,15 @@ describe("排成一句一行", () => {
     expect(toCues(T("要2.5元。", 0), 0, 5).map((x) => x.text)).toEqual(["要2.5元。"]);
     expect(toCues(T("。", 0), 0, 5)).toEqual([]);
     expect(readSheet(cuesToText([{ start: 61.5, end: 62, text: "你好" }])).lines).toEqual([{ at: 61.5, text: "你好" }]);
+  });
+});
+
+describe("還算不算電腦聽的", () => {
+  const heard = cuesToText(["你好", "再見", "吃飯", "睡覺"].map((text, i) => ({ start: i, end: i + 1, text })));
+  it("改幾個字還算，整份換成自己的就不算", () => {
+    expect(stillHeard(heard, heard.replace("再見", "掰掰"))).toBe(true);
+    expect(stillHeard(heard, "0000\n小明：大家好\n0040\n小美：去神廟約會")).toBe(false);
+    expect(stillHeard(heard, "")).toBe(false);
   });
 });
 

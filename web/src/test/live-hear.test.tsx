@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+// 現場筆記第 4 步「讓電腦聽一遍」的畫面。真的聽寫在 sense.test.ts 和瀏覽器裡驗，這裡換成假的。
+import { act } from "react";
+import { type Root, createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import type { Session } from "../lib/live/notes";
+import { SHEET, forgetForTests, loadSessions } from "../lib/live/sessions";
+import type { Heard } from "../lib/sense/listen";
+import { kvGet, kvSet, memoryBackend, setBackend } from "../lib/store";
+
+const fake = vi.hoisted(() => ({ model: true, sec: 100, finish: (_: unknown) => {}, calls: 0 }));
+vi.mock("../lib/sense/store", () => ({
+  findModel: async () => (fake.model ? { version: "x", size: 1, sha256: "", parts: [{ name: "p", bytes: 148 * 1048576 }] } : null),
+  hasModel: async () => false,
+  totalBytes: () => 148 * 1048576,
+}));
+vi.mock("../lib/sense/listen", () => ({ listen: () => (fake.calls++, new Promise((r) => (fake.finish = r))) }));
+vi.mock("../lib/audio", async (real) => ({ ...(await real<object>()), decodeToMono16k: async () => ({ length: fake.sec * 16000 }) }));
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let root: Root;
+let box: HTMLDivElement;
+const settle = (ms = 30) => act(async () => new Promise<void>((r) => setTimeout(r, ms)));
+const until = async (cond: () => boolean) => {
+  for (let i = 0; i < 100 && !cond(); i++) await settle(20);
+  if (!cond()) throw new Error(`等太久：${box.textContent?.slice(0, 600)}`);
+};
+const has = (t: string) => !!box.textContent?.includes(t);
+const area = () => box.querySelector<HTMLTextAreaElement>(".live-sheet");
+const drop = async (name: string) => {
+  const input = box.querySelector<HTMLInputElement>("input[type=file]")!;
+  Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], name)] });
+  await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  await settle();
+};
+const S: Session = {
+  v: 1, id: "s1", title: "社交規則", date: "2026-12-22", planner: "小明", createdAt: 1, updatedAt: 1, backupAt: 2,
+  takes: [{ n: 1, startedAt: 1, sec: 100, mime: "audio/webm", bytes: 0 }],
+  marks: [{ id: "a", kind: "star", at: 40_000, take: 1, t: 40, text: "神廟約會" }],
+  wrap: { peak: "", memory: "", careful: "" },
+  sync: { fullName: "1A.mp3", fullSec: 100, takes: [{ n: 1, result: { segments: [{ from: 0, to: 100, shift: 0, drift: 0, score: 0.5 }], covered: 1, fullSec: 100 } }] },
+} as unknown as Session;
+
+beforeEach(async () => {
+  setBackend(memoryBackend());
+  forgetForTests();
+  Object.assign(fake, { model: true, sec: 100, calls: 0 });
+  await kvSet("live.s1", S);
+  await loadSessions();
+  box = document.createElement("div");
+  document.body.append(box);
+  root = createRoot(box);
+  window.location.hash = "#/live/s1";
+  await act(async () => root.render(<App />));
+  await until(() => has("交給剪輯師"));
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  box.remove();
+  window.location.hash = "";
+});
+const heard: Heard = { cues: [{ start: 10, end: 12, text: "大家好" }, { start: 35, end: 38, text: "去神庙约会" }], missed: [] };
+
+describe("讓電腦聽一遍", () => {
+  it("打開對好 1A 的場次，直接到寫腳本那一步", () => expect(box.querySelector('[aria-current="step"]')!.textContent).toContain("寫腳本"));
+
+  it("放 1A：聽的時候收起文字欄，聽完填好、轉繁體、星星插進去，重開還在", async () => {
+    await until(() => has("148 MB"));
+    await drop("1A.mp3");
+    await until(() => fake.calls === 1);
+    expect(area()).toBeNull();
+    await act(async () => fake.finish(heard));
+    await until(() => has("電腦聽好了，2 句"));
+    expect(area()!.value).toContain("去神廟約會");
+    expect(box.querySelector(".live-merged")!.textContent).toMatch(/去神廟約會[\s\S]*★.*神廟約會/);
+    await settle();
+    expect(await kvGet<{ heard: boolean }>(`${SHEET}s1`)).toMatchObject({ heard: true });
+  });
+  it("有幾段沒聽到：其他的照樣給，說是哪裡", async () => {
+    await until(() => has("148 MB"));
+    await drop("1A.mp3");
+    await until(() => fake.calls === 1);
+    await act(async () => fake.finish({ ...heard, missed: [{ from: 61, to: 75 }] }));
+    await until(() => has("1 小段沒聽到"));
+    expect(box.textContent).toContain("0:01:01 到 0:01:15");
+    expect(area()!.value).toContain("大家好");
+  });
+  it("放錯檔（和對好的 1A 不一樣長）：不聽，直接說", async () => {
+    await until(() => has("148 MB"));
+    fake.sec = 40;
+    await drop("別集.mp3");
+    await until(() => has("可能放錯檔了"));
+    expect(fake.calls).toBe(0);
+    // 還是請人放對的那個，不會拿錯的檔再聽
+    expect(has("再放一次 1A")).toBe(true);
+  });
+  it("聽好之後整份換成自己的：不再說是電腦聽的", async () => {
+    await until(() => has("148 MB"));
+    await drop("1A.mp3");
+    await until(() => fake.calls === 1);
+    await act(async () => fake.finish(heard));
+    await until(() => has("電腦聽好了"));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area(), "0010\n小明：自己打的");
+      area()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+    expect(has("電腦聽好了")).toBe(false);
+    await settle();
+    expect(await kvGet<{ heard: boolean }>(`${SHEET}s1`)).toMatchObject({ heard: false });
+  });
+});
+
+describe("網站沒有放模型", () => {
+  it("這個選項收起來，自己的文字稿照樣能放", async () => {
+    await act(async () => root.unmount());
+    fake.model = false;
+    root = createRoot(box);
+    await act(async () => root.render(<App />));
+    await until(() => has("交給剪輯師"));
+    await settle(60);
+    expect(has("讓電腦聽一遍")).toBe(false);
+    expect(area()).not.toBeNull();
+  });
+});
