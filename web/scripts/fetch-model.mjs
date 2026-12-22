@@ -2,7 +2,7 @@
 // 模型兩百多 MB，不進 repo；Cloudflare 一個檔最多 25 MB，所以切塊。下載過的放 node_modules/.cache，下次不用再抓。
 // 在 CI 抓不到就讓建置失敗：舊版網站會留著，不會換上一個少了模型的版本。本機抓不到只提醒，網頁會自己把功能收起來。
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -71,9 +71,19 @@ async function download() {
   throw last;
 }
 
+/** 上次留下的齊不齊：少一塊、大小不對、或是舊的寫法，就重新下載 */
+function complete(dir) {
+  try {
+    const { parts } = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+    return parts.some((p) => p.name === "tokens.json") && parts.every((p) => statSync(join(dir, p.name)).size === p.bytes);
+  } catch {
+    return false;
+  }
+}
+
 export async function build(dist, cache) {
   const ready = join(cache, VERSION);
-  if (!existsSync(join(ready, "manifest.json"))) {
+  if (!complete(ready)) {
     const f = await download();
     const tmp = `${ready}.tmp`;
     rmSync(tmp, { recursive: true, force: true });
@@ -88,7 +98,9 @@ export async function build(dist, cache) {
       parts.push({ name, bytes: gz.length });
     }
     const tokens = f["tokens.txt"].toString("utf8").split("\n").filter(Boolean).map((l) => l.slice(0, l.lastIndexOf(" ")));
-    writeFileSync(join(tmp, "tokens.json"), JSON.stringify(tokens));
+    const words = JSON.stringify(tokens);
+    writeFileSync(join(tmp, "tokens.json"), words);
+    parts.push({ name: "tokens.json", bytes: Buffer.byteLength(words) });
     writeFileSync(join(tmp, "manifest.json"), JSON.stringify({ version: VERSION, model: "SenseVoiceSmall", source: "https://github.com/FunAudioLLM/SenseVoice", license: "FunASR Model Open Source License Agreement 1.1", converted: "k2-fsa/sherpa-onnx", size: model.length, sha256: M.sha256, parts }));
     rmSync(ready, { recursive: true, force: true });
     renameSync(tmp, ready);

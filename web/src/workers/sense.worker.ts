@@ -22,6 +22,8 @@ self.onmessage = async (e: MessageEvent<SenseIn>) => {
       const got = await readModel(m.manifest);
       tokens = got.tokens;
       session = await ort.InferenceSession.create(got.model, { executionProviders: ["wasm"], enableCpuMemArena: false });
+      // 開好就用不到原檔了：不等瀏覽器自己收，一個省下兩百多 MB
+      (got.model.buffer as ArrayBuffer & { transfer?: (n: number) => ArrayBuffer }).transfer?.(0);
       post({ type: "ready" });
       return;
     }

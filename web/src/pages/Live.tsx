@@ -226,9 +226,13 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
     setHearError(null);
     setHearing({ step: "open", value: 0 });
     try {
+      // 簡轉繁先載好：聽完才發現載不到就白聽了
+      const tw = await loadTranscriptTraditional().catch(() => {
+        throw new Error("網頁有東西沒載到，請檢查網路，重新整理再試。");
+      });
       const pcm = await decodeToMono16k(f);
       if (!mine()) return;
-      const [cues, tw] = await Promise.all([listen(pcm, model, { signal: me.signal, onProgress: (p) => mine() && setHearing(p) }), loadTranscriptTraditional()]);
+      const cues = await listen(pcm, model, { signal: me.signal, onProgress: (p) => mine() && setHearing(p) });
       if (!mine()) return;
       if (!cues.length) throw new Error("沒有聽到有人講話。請確認放的是 1A 的聲音。");
       setSheet({ text: cuesToText(cues.map((c) => ({ ...c, text: tw(c.text) }))), heard: true });
@@ -759,6 +763,8 @@ function Write({
             )}
             <p className="hint">
               不花錢、不用 key，聲音不會上傳。{!model.have && `第一次要下載 ${Math.round(totalBytes(model.m) / 1048576)} MB 的聽寫程式。`}會有錯字，看得懂在講什麼就好；<b>馬來話聽不懂</b>，馬來話多的集數請用自己的文字稿。
+              <br />
+              聽寫用的是 FunAudioLLM 的 SenseVoice 模型。
             </p>
           </>
         )}
@@ -780,8 +786,13 @@ function Write({
             <IconCheck size={16} /> 電腦聽好了，{lines.length} 句。錯字不用改，Claude 看得懂；人名、數字再自己確認。
           </Alert>
         )}
-        <FileDrop compact accept={`${SCRIPT_ACCEPT.replace(",.pdf", "")},.srt`} label="自己的文字稿或字幕檔" hint="Google 文件請下載成 Word（.docx）；也可以貼在下面" file={null} onFile={(f) => void read(f)} />
+        {/* 聽的時候收起來：聽完會填進來，會蓋掉剛打的 */}
+        {!hearing && (
+          <>
+            <FileDrop compact accept={`${SCRIPT_ACCEPT.replace(",.pdf", "")},.srt`} label="自己的文字稿或字幕檔" hint="Google 文件請下載成 Word（.docx）；也可以貼在下面" file={null} onFile={(f) => void read(f)} />
         <textarea className="live-sheet" rows={6} value={sheet} onChange={(e) => setSheet(e.target.value)} placeholder="或把文字稿貼在這裡（要有時間，例如 0213）" aria-label="文字稿" />
+          </>
+        )}
         {error && <Alert kind="error">{error}</Alert>}
         {lines.length > 0 && !timed && <Alert kind="warn">文字稿裡沒看到時間，星星只能放在最後面。請用有寫時間的文字稿，或 1A 的字幕檔。</Alert>}
         {parts.map((p, i) => (

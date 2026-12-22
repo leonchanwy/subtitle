@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment node
+// jsdom 的 Blob 不能讀成串流，這裡用 Node 自己的
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import cmvn from "../lib/sense/cmvn.json";
 import { cuesToText, pieces, toCues } from "../lib/sense/cut";
 import { greedy, joinTokens, senseFeatures } from "../lib/sense/feats";
 import { howMany, listen } from "../lib/sense/listen";
-import type { Manifest } from "../lib/sense/store";
+import { type Manifest, fetchModel, hasModel, readModel } from "../lib/sense/store";
 import { readSheet } from "../lib/live/notes";
 import type { SenseIn, SenseOut } from "../workers/sense.worker";
 
@@ -81,20 +83,26 @@ describe("幾個一起聽", () => {
   const manifest = { version: "x", size: 1, sha256: "", parts: [] } as Manifest;
   /** 假的背景程式：記下開了幾個；fail 決定哪一次要掛 */
   let made = 0;
-  function fake(openFails: (n: number) => boolean, hearFails: (n: number, id: number) => boolean) {
+  let all: { dead: boolean }[] = [];
+  function fake(openFails: (n: number) => boolean, hearFails: (n: number, id: number) => boolean, silent: (n: number, id: number) => boolean = () => false) {
     made = 0;
-    vi.stubGlobal("caches", { open: async () => ({ match: async () => new Response("[]"), put: async () => {}, keys: async () => [] }), delete: async () => true });
+    all = [];
+    vi.stubGlobal("caches", { keys: async () => [], open: async () => ({ match: async () => new Response("[]"), put: async () => {}, keys: async () => [] }), delete: async () => true });
     vi.stubGlobal(
       "Worker",
       class {
         n = made++;
         dead = false;
+        constructor() {
+          all.push(this);
+        }
         onmessage: ((e: { data: SenseOut }) => void) | null = null;
         onerror = null;
         postMessage(m: SenseIn) {
           setTimeout(() => {
             if (this.dead) return;
             if (m.type === "open") this.onmessage!({ data: openFails(this.n) ? { type: "error", message: "記憶體不夠" } : { type: "ready" } });
+            else if (silent(this.n, m.id)) return;
             else if (hearFails(this.n, m.id)) this.onmessage!({ data: { type: "error", id: m.id, message: "掛了" } });
             else this.onmessage!({ data: { type: "heard", id: m.id, cues: [{ start: m.offset, end: m.offset + 1, text: `第${m.id}段` }] } });
           }, 1);
@@ -126,11 +134,89 @@ describe("幾個一起聽", () => {
     fake(() => true, () => false);
     await expect(run(2)).rejects.toThrow("記憶體不夠");
   });
-  it("按停就停", async () => {
+  it("按停就停，不等這一段聽完，背景程式都關掉", async () => {
     fake(() => false, () => false);
     const a = new AbortController();
     const p = run(1, a.signal);
     a.abort();
     await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    // 聽到一半、背景程式卡住的時候按停，也要馬上停
+    fake(() => false, () => false, () => true);
+    const b = new AbortController();
+    const q = run(2, b.signal);
+    setTimeout(() => b.abort(), 30);
+    await expect(q).rejects.toMatchObject({ name: "AbortError" });
+    expect(all.length).toBe(2);
+    expect(all.every((w) => w.dead)).toBe(true);
+  });
+  it("背景程式無聲無息死掉：等一陣子就換人補，不會永遠卡住", async () => {
+    vi.useFakeTimers();
+    fake(() => false, () => false, (n, id) => n === 0 && id === 3);
+    const p = run(2);
+    await vi.advanceTimersByTimeAsync(200_000);
+    vi.useRealTimers();
+    expect((await p).map((x) => x.text)).toEqual(want);
+  });
+});
+
+describe("聽寫模型的下載", () => {
+  const gz = async (b: Uint8Array) => new Uint8Array(await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+  const box = new Map<string, Uint8Array>();
+  let full = false;
+  let served: Record<string, Uint8Array> = {};
+  let asked: string[] = [];
+  let m: Manifest;
+  beforeEach(async () => {
+    box.clear();
+    full = false;
+    asked = [];
+    served = { "p00.bin": await gz(new Uint8Array([1, 2, 3])), "p01.bin": await gz(new Uint8Array([4, 5])), "tokens.json": new TextEncoder().encode('["a","b"]') };
+    m = { version: "x", size: 5, sha256: "", parts: Object.entries(served).map(([name, b]) => ({ name, bytes: b.length })) };
+    const name = (u: unknown) => String(u).split("/").pop()!;
+    vi.stubGlobal("caches", {
+      keys: async () => [],
+      delete: async () => (box.clear(), true),
+      open: async () => ({
+        match: async (u: string) => (box.has(name(u)) ? new Response(box.get(name(u)) as BodyInit) : undefined),
+        put: async (u: string, r: Response) => {
+          if (full) throw new DOMException("Quota exceeded.", "QuotaExceededError");
+          box.set(name(u), new Uint8Array(await r.arrayBuffer()));
+        },
+        keys: async () => [...box.keys()].map((k) => ({ url: `https://x/listen/sensevoice-2024-07-17/${k}` })),
+      }),
+    });
+    vi.stubGlobal("fetch", async (u: string) => (asked.push(name(u)), new Response(served[name(u)] as BodyInit)));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("下載一次就存著，拿出來和原本一樣，第二次不用再下載", async () => {
+    const seen: number[] = [];
+    await fetchModel(m, (f) => seen.push(f));
+    expect(seen[seen.length - 1]).toBe(1);
+    expect(await hasModel(m)).toBe(true);
+    expect(await readModel(m)).toEqual({ model: new Uint8Array([1, 2, 3, 4, 5]), tokens: ["a", "b"] });
+    asked = [];
+    await fetchModel(m, () => {});
+    expect(asked).toEqual([]);
+  });
+  it("拿到的是網頁不是模型（網站剛好在換版）：不存，修好之後再按就好", async () => {
+    const good = served["tokens.json"];
+    served["tokens.json"] = new TextEncoder().encode("<!doctype html><title>x</title>");
+    await expect(fetchModel(m, () => {})).rejects.toThrow("再按一次會接著下載");
+    expect(await hasModel(m)).toBe(false);
+    served["tokens.json"] = good;
+    asked = [];
+    await fetchModel(m, () => {});
+    expect(asked).toEqual(["tokens.json"]);
+  });
+  it("空間不夠說中文、說要多少", async () => {
+    full = true;
+    await expect(fetchModel(m, () => {})).rejects.toThrow("空間不夠");
+  });
+  it("存著的壞掉：整份清掉，下次會重新下載", async () => {
+    await fetchModel(m, () => {});
+    box.set("p01.bin", new Uint8Array([9, 9, 9]));
+    await expect(readModel(m)).rejects.toThrow("會重新下載");
+    expect(await hasModel(m)).toBe(false);
   });
 });
