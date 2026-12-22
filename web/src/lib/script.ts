@@ -79,7 +79,7 @@ export function decodeText(bytes: Uint8Array): string {
 }
 
 /** 從 zip 裡拿出一個檔案（支援不壓縮和 deflate 兩種，Word 檔用的就是這兩種）；找不到回傳 null */
-export async function unzipEntry(zip: Uint8Array, wanted: string): Promise<Uint8Array | null> {
+export async function unzipEntry(zip: Uint8Array, wanted: string | ((name: string) => boolean)): Promise<Uint8Array | null> {
   const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
   // 從檔尾往前找中央目錄結尾（後面最多有 65535 位元組的註解）
   let end = -1;
@@ -104,7 +104,7 @@ export async function unzipEntry(zip: Uint8Array, wanted: string): Promise<Uint8
     const localOffset = v.getUint32(p + 42, true);
     const name = dec.decode(zip.subarray(p + 46, p + 46 + nameLen));
     p += 46 + nameLen + extraLen + commentLen;
-    if (name !== wanted) continue;
+    if (typeof wanted === "string" ? name !== wanted : !wanted(name)) continue;
     const lNameLen = v.getUint16(localOffset + 26, true);
     const lExtraLen = v.getUint16(localOffset + 28, true);
     const start = localOffset + 30 + lNameLen + lExtraLen;

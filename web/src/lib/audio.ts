@@ -26,7 +26,11 @@ export class StreamResampler {
   private readonly srcRate: number;
   private readonly outRate: number;
 
-  constructor(srcRate: number, expectedSeconds: number, outRate = TARGET_SAMPLE_RATE) {
+  /** 聲音中間有空檔（錄音時麥克風停了幾秒）就補靜音，後面的時間才不會往前擠 */
+  private readonly fillGaps: boolean;
+
+  constructor(srcRate: number, expectedSeconds: number, outRate = TARGET_SAMPLE_RATE, fillGaps = false) {
+    this.fillGaps = fillGaps;
     this.srcRate = srcRate;
     this.outRate = outRate;
     this.ratio = srcRate / outRate;
@@ -43,7 +47,17 @@ export class StreamResampler {
       const first = Math.round(Math.max(0, start) * this.srcRate);
       this.pendingStart = first;
       this.outLen = Math.floor(first / this.ratio);
+    } else if (this.fillGaps && startSec !== undefined) {
+      let gap = Math.min(Math.round(startSec * this.srcRate) - (this.pendingStart + this.pending.length), 4 * 3600 * this.srcRate);
+      // 差一點點是格式的誤差，不管；空檔一段一段補，不用一次要一大塊記憶體
+      if (gap > 0.05 * this.srcRate) {
+        for (; gap > 0; gap -= 10 * this.srcRate) this.append(new Float32Array(Math.min(gap, 10 * this.srcRate)));
+      }
     }
+    this.append(mono);
+  }
+
+  private append(mono: Float32Array) {
     const merged = new Float32Array(this.pending.length + mono.length);
     merged.set(this.pending);
     merged.set(mono, this.pending.length);
@@ -130,11 +144,11 @@ function extOf(file: Blob): string {
  * 換一種讀法再試，最後退回瀏覽器內建的整檔解碼（大檔案有些瀏覽器做不到）。
  * 格式一律看檔案內容判斷，不看副檔名。
  */
-export async function decodeToMono16k(file: Blob, onProgress?: Progress): Promise<Float32Array> {
+export async function decodeToMono16k(file: Blob, onProgress?: Progress, fillGaps = false): Promise<Float32Array> {
   const errors: string[] = [];
   for (const useStreamReader of [true, false]) {
     try {
-      const pcm = await decodeStreaming(file, onProgress, useStreamReader);
+      const pcm = await decodeStreaming(file, onProgress, useStreamReader, fillGaps);
       if (pcm) return pcm;
       break; // 格式認不得，換讀法也沒用
     } catch (e) {
@@ -156,8 +170,37 @@ export async function decodeToMono16k(file: Blob, onProgress?: Progress): Promis
   );
 }
 
+/** 聲音接起來的第幾秒後面，少了幾秒 */
+export type Gap = { after: number; sec: number };
+
+/** 錄到一半停住過的檔案：每一包聲音寫著自己的時間，比平常晚很多才來的就是空檔 */
+export function findGaps(times: number[]): Gap[] {
+  const steps = times.slice(1).map((t, i) => t - times[i]);
+  const usual = [...steps].sort((a, b) => a - b)[steps.length >> 1] ?? 0;
+  const gaps: Gap[] = [];
+  let lost = 0;
+  steps.forEach((d, i) => {
+    if (d < usual + 0.1) return;
+    gaps.push({ after: times[i] + usual - lost, sec: d - usual });
+    lost += d - usual;
+  });
+  return gaps;
+}
+
+/** 解碼出來的時間 → 真正的時間。Chrome 解碼時會把空檔直接接起來，有的瀏覽器會照留，兩種都要對 */
+export function gapClock(gaps: Gap[]): (start: number, duration: number) => number {
+  let end: number | null = null;
+  let kept = 0;
+  return (start, duration) => {
+    if (end !== null && start - end > 0.05) kept += start - end;
+    end = start + duration;
+    const joined = start - kept;
+    return joined + gaps.filter((g) => g.after <= joined + duration / 2).reduce((n, g) => n + g.sec, 0);
+  };
+}
+
 /** 回傳 null 代表格式不認得，交給舊的做法。 */
-async function decodeStreaming(file: Blob, onProgress: Progress | undefined, useStreamReader: boolean): Promise<Float32Array | null> {
+async function decodeStreaming(file: Blob, onProgress: Progress | undefined, useStreamReader: boolean, fillGaps: boolean): Promise<Float32Array | null> {
   const mb = await import("mediabunny");
   const input = new mb.Input({ source: new mb.BlobSource(file, { useStreamReader }), formats: mb.ALL_FORMATS });
   try {
@@ -176,7 +219,13 @@ async function decodeStreaming(file: Blob, onProgress: Progress | undefined, use
     }
     const duration = Math.max(0.1, await track.computeDuration());
     const rate = await track.getSampleRate();
-    const resampler = new StreamResampler(rate, duration);
+    const resampler = new StreamResampler(rate, duration, TARGET_SAMPLE_RATE, fillGaps);
+    let clock: ((start: number, duration: number) => number) | null = null;
+    if (fillGaps) {
+      const times: number[] = [];
+      for await (const p of new mb.EncodedPacketSink(track).packets(undefined, undefined, { metadataOnly: true })) times.push(p.timestamp);
+      clock = gapClock(findGaps(times));
+    }
     const sink = new mb.AudioSampleSink(track);
     let lastReport = -1;
     for await (const sample of sink.samples()) {
@@ -190,7 +239,7 @@ async function decodeStreaming(file: Blob, onProgress: Progress | undefined, use
           for (let i = 0; i < frames; i++) mono[i] += plane[i];
         }
         if (ch > 1) for (let i = 0; i < frames; i++) mono[i] /= ch;
-        resampler.push(mono, sample.timestamp);
+        resampler.push(mono, clock ? clock(sample.timestamp, sample.duration) : sample.timestamp);
         const f = Math.min(1, (sample.timestamp + sample.duration) / duration);
         if (onProgress && f - lastReport >= 0.01) {
           lastReport = f;
