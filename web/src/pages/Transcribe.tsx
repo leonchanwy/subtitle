@@ -833,7 +833,17 @@ export default function Transcribe() {
       setError(out.stopped?.message ?? "這次沒有轉錄。");
       return false;
     }
-    const { episode: ep, ...meta } = out.result;
+    const { episode: made, ...meta } = out.result;
+    let ep = made;
+    // 重寫的時候有句子沒寫成（額度用完、斷線）：留著重寫前的字，不要換成轉錄的原文
+    const lost = rewriting.current && episode ? new Set(unwrittenLines(made.lines)) : null;
+    if (lost?.size) {
+      const why = metaWarnings(meta).find((w) => LOST_WARNING.test(w))?.split("：").slice(1).join("：") ?? "";
+      if (lost.size >= made.lines.filter((l) => l.source.trim()).length) throw new Error(`沒有重寫成功，原本的字幕沒有變${why ? `：${why}` : "。"}`);
+      const old = new Map(episode!.lines.map((l) => [`${l.id} ${l.start}`, l]));
+      ep = { ...made, lines: made.lines.map((l) => (lost.has(l.id) ? (old.get(`${l.id} ${l.start}`) ?? l) : l)) };
+      meta.settings = { ...meta.settings, warnings: [...metaWarnings(meta).filter((w) => !LOST_WARNING.test(w)), `有 ${lost.size} 句這次沒寫成，先留著重寫前的字${why ? `：${why}` : "。"}`] };
+    }
     // 因為費用上限停下來的，這個分頁裡再按開始可以接著做；字幕存好之後才清掉做到一半的紀錄
     if (!out.stopped) paid.current = null;
     finished.current = f;
@@ -1107,7 +1117,7 @@ export default function Transcribe() {
       if (file) ok = await withRunLock(file, () => runNew(file, pcm, ctrl, s, prior));
     } catch (e) {
       if ((e as Error)?.name === "AbortError") setError("已停止。");
-      else setError(friendlyError(e));
+      else setError(/原本的字幕沒有變/.test((e as Error)?.message ?? "") ? (e as Error).message : friendlyError(e));
     } finally {
       rewriting.current = false;
       setParked(false);
@@ -1129,12 +1139,13 @@ export default function Transcribe() {
   const cues: ProofCue[] = edits ?? autoCues;
   /** 校對頁改了字幕：存下來，新流程同時寫回 LineRecord（改字記成人改的、標記、說話者名字、切開合併） */
   function onCues(next: ProofCue[]) {
-    const n = rename.current;
-    // 按 Ctrl+Z 退回到改名字之前、或再重做：中文行、原話、馬來文行、名詞表要一起換，不能只換畫面上這一行
-    if (n && next === n.before.cues) return undoRename();
-    if (n && next === n.after.cues) {
+    // 按 Ctrl+Z 退回到某一次改名字之前、或再重做：中文行、原話、馬來文行、名詞表要一起換，不能只換畫面上這一行
+    const undo = renames.current.find((n) => next === n.before.cues);
+    if (undo) return undoRename(undo);
+    const redo = renames.current.find((n) => next === n.after.cues);
+    if (redo) {
       setEdits(next);
-      setEpisode(n.after.episode);
+      setEpisode(redo.after.episode);
       return;
     }
     setEdits(next);
@@ -1153,12 +1164,16 @@ export default function Transcribe() {
   }, [step, running, cues, names, glossary]);
   /** 名字整集改寫前後的樣子（復原用）。之後又改了別的就不能整份復原，免得把後來改的一起弄丟 */
   type Snap = { cues: ProofCue[]; edits: ProofCue[] | null; episode: Episode | null; glossary: Glossary };
-  const rename = useRef<{ before: Snap; after: Snap } | null>(null);
+  const renames = useRef<{ before: Snap; after: Snap }[]>([]);
   const [renamed, setRenamed] = useState<{ cues: ProofCue[] } | undefined>(undefined);
   function clearRename() {
-    rename.current = null;
+    renames.current = [];
     setRenamed(undefined);
   }
+  // 離開校對頁（例如去寫馬來文）之後，之前的樣子就不能拿來整份復原了
+  useEffect(() => {
+    if (step !== PROOF) clearRename();
+  }, [step]);
   /** 名字整集換成正確寫法（不花錢）；要記的話順便加進這個風格的名詞表 */
   function renameEverywhere(from: string[], to: string, remember: boolean): number {
     const known = glossaryEntries(glossary).find((e) => e.zh === to);
@@ -1175,16 +1190,15 @@ export default function Transcribe() {
       setGlossaryState(g);
       saveGlossary(presetId, g);
     }
-    rename.current = { before: { cues, edits, episode, glossary }, after: { cues: next, edits: next, episode: lines, glossary: g } };
+    renames.current.push({ before: { cues, edits, episode, glossary }, after: { cues: next, edits: next, episode: lines, glossary: g } });
     setEpisode(lines);
     // 人改過的字、角色、對齊過的時間都在 edits 裡，要留著
     setEdits(next);
     setRenamed({ cues });
     return next.filter((c, i) => c.text !== cues[i].text).length;
   }
-  const canUndoRename = !!rename.current && edits === rename.current.after.cues;
-  function undoRename() {
-    const n = rename.current;
+  const canUndoRename = edits !== null && edits === renames.current.at(-1)?.after.cues;
+  function undoRename(n = renames.current.at(-1)) {
     if (!n) return;
     setEpisode(n.before.episode);
     setEdits(n.before.edits ?? n.before.cues);
@@ -2048,7 +2062,7 @@ export default function Transcribe() {
               </button>
             </Alert>
           )}
-          <NamesPanel groups={nameGroups} onRename={renameEverywhere} canUndo={canUndoRename} onUndo={undoRename} disabled={running} />
+          <NamesPanel groups={nameGroups} onRename={renameEverywhere} canUndo={canUndoRename} onUndo={() => undoRename()} disabled={running} />
           {running && (
             <div className="rerun-progress">
               <Progress value={progress} label={stage ?? ""} />

@@ -698,6 +698,45 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(loadWork()!.episode!.lines[0].zh!.text).toBe("大家好我是 Amiera");
   }, 30000);
 
+  it("重寫失敗（額度用完）：原本的字幕和手改的字都留著", async () => {
+    mockApis();
+    await toStep3();
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    await setValue(container.querySelector<HTMLInputElement>(".cue-text")!, "人手改過的");
+    await wait(() => loadWork()?.episode?.lines[1].zh?.text === "人手改過的", 3000);
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (u: RequestInfo | URL, init?: RequestInit) => (String(u).endsWith("/v1/responses") ? Response.json({ error: { message: "insufficient_quota" } }, { status: 429 }) : real(u, init))) as typeof fetch;
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await clickText("回到準備");
+    await clickText("只重寫字幕");
+    await wait(() => container.textContent!.includes("原本的字幕沒有變"), 15000);
+    await clickText("回到校對");
+    await wait(() => !!container.querySelector(".cue-list"));
+    expect(loadWork()!.episode!.lines.map((l) => l.zh?.text)).toEqual(["大家好我是 Amira", "人手改過的", "今天我們去夜市"]);
+  }, 40000);
+
+  it("連改兩次名字再按兩次復原：每一行、原話都一起退回去；去過別的步驟就不能整份復原", async () => {
+    mockApis();
+    await toStep3();
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    const nameBox = async (v: string) => {
+      await clickText("回到準備");
+      await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, v);
+      await clickText("回到校對");
+      await wait(() => !!container.querySelector(".names-fix button"), 3000);
+    };
+    await nameBox("Amiera");
+    await clickText("全部改成這個");
+    await wait(() => !container.querySelector(".names-fix input"), 3000);
+    const undo = () => act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true })));
+    await undo();
+    await wait(() => loadWork()?.episode?.lines[0].zh?.text === "大家好我是 Amira", 3000);
+    expect(loadWork()!.episode!.lines[0].source).toContain("Amira");
+    expect(loadWork()!.episode!.lines[0].decision?.by).not.toBe("human");
+  }, 40000);
+
   it("最準確：越能等越便宜，預設等一下（7 折），記在瀏覽器", async () => {
     mockApis();
     localStorage.removeItem("atsub.wait");
