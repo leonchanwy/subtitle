@@ -3759,6 +3759,32 @@ button.watch-line:hover {
 .highlights li small {
   display: block;
 }
+.highlights.teaser {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.highlights.teaser > ol > li {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.highlights.teaser > ol > li.off strong {
+  color: var(--muted);
+  font-weight: 500;
+}
+.highlights.teaser > ol strong {
+  font-size: 15px;
+  line-height: 1.5;
+}
+.highlights.teaser .clip-cut {
+  grid-template-columns: minmax(0, 1fr);
+}
+.teaser-move {
+  display: flex;
+  gap: 2px;
+}
+.highlights.teaser .hint .link-btn {
+  margin-left: 8px;
+}
 .highlights .play {
   display: grid;
   place-items: center;

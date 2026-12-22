@@ -12,7 +12,7 @@ export type Part = { start: number; end: number };
 export type Highlight = { start: number; end: number; title: string; why: string; parts?: Part[]; /** 人改過的話，AI 原本拼的（清單照它列，點掉的才加得回來） */ ai?: Part[]; /** 勾了要剪 */ picked?: true; /** 和頻道以前的短片比，猜會不會紅 */ guess?: Guess };
 /** 只看時間的時候用 */
 type Span = Pick<Highlight, "start" | "end" | "parts">;
-type Cue = { start: number; end: number; text: string };
+export type Cue = { start: number; end: number; text: string };
 
 /**
  * 預設是請人用訂閱的 Claude 挑（claudeAsk、readClaude），不用 key。有 key 才用得到這裡：Claude 優先。
@@ -80,7 +80,7 @@ const SCHEMA = {
 
 export const highlightsInput = (cues: Cue[]): string => cues.map((c, i) => `${i}|${i % 5 === 0 ? `${formatClock(c.start)}|` : ""}${c.text.replace(/\s*\n\s*/g, " ")}`).join("\n");
 
-const spoken = (cues: Cue[]) => cues.filter((c) => c.text.trim());
+export const spoken = (cues: Cue[]) => cues.filter((c) => c.text.trim());
 const seconds = (ps: Part[]) => ps.reduce((n, p) => n + p.end - p.start, 0);
 /** 留下來的幾段，照播放順序 */
 export const partsOf = (h: Span): Part[] => (h.parts?.length ? h.parts : [{ start: h.start, end: h.end }]);
@@ -91,7 +91,7 @@ export const lengthOf = (h: Span): number => seconds(partsOf(h));
 const BEFORE = 0.15;
 const AFTER = 0.25;
 /** 句子編號（照播放順序的幾段，頭尾都算）→ 時間 */
-function cutFrom(cues: Cue[], ranges: [number, number][]): Pick<Highlight, "start" | "end" | "parts"> {
+export function cutFrom(cues: Cue[], ranges: [number, number][]): Pick<Highlight, "start" | "end" | "parts"> {
   const parts = ranges.map(([a, b]) => ({
     // 句子時間有重疊時至少要包住自己；最後一句後面不多留，不要超出影片
     start: Math.min(cues[a].start, Math.max(cues[a - 1]?.end ?? 0, cues[a].start - BEFORE)),
@@ -252,7 +252,7 @@ export async function findHighlights(all: Cue[], o: { ask: AskFn; ccy?: boolean;
 // ---------------- 用訂閱的 Claude 挑：人把指令貼進 Claude，再把回答貼回來 ----------------
 
 /** 這份字幕的代號：貼回來的回答是不是這一份的 */
-function codeOf(cues: Cue[]): string {
+export function codeOf(cues: Cue[]): string {
   let h = 2166136261;
   for (const ch of highlightsInput(cues)) h = Math.imul(h ^ ch.codePointAt(0)!, 16777619);
   return (h >>> 0).toString(36);
