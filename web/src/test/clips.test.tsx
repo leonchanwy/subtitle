@@ -1,0 +1,149 @@
+// 獨立的「挑短片」頁：放做好的字幕就能挑，不用重新轉錄
+import { act } from "react";
+import { type Root, createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { linesFromSrt, longSequences, mainRow } from "../lib/clipSource";
+import { recordHistory } from "../lib/history";
+import { clearKeys, setKey } from "../lib/keys";
+
+const T = (s: number) => new Date(s * 1000).toISOString().slice(11, 23).replace(".", ",");
+const srt = (n = 100, row = (i: number) => `<font color=#FFFF00>第${i}句</font>\n<font color=#FFFF00>Baris ${i}</font>`) => Array.from({ length: n }, (_, i) => `${i + 1}\n${T(i * 3)} --> ${T(i * 3 + 3)}\n${row(i)}\n`).join("\n");
+const PICK = [{ parts: [{ from: 10, to: 15 }, { from: 18, to: 20 }], title: "第一支", why: "好笑" }, { parts: [{ from: 40, to: 48 }], title: "第二支", why: "" }];
+
+let box: HTMLDivElement;
+let root: Root;
+let asked: string[] = [];
+const text = () => box.textContent ?? "";
+const nap = (ms = 30) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+const wait = async (f: () => unknown, what: string) => {
+  for (let i = 0; i < 120; i++) {
+    if (f()) return;
+    await nap(25);
+  }
+  throw new Error(`等太久：${what}\n${text().slice(0, 600)}`);
+};
+const btn = (t: string) => Array.from(box.querySelectorAll("button")).find((b) => b.textContent!.includes(t));
+const click = async (t: string) => (await wait(() => btn(t) && !btn(t)!.disabled, `按鈕「${t}」`), act(async () => btn(t)!.click()));
+const put = async (f: File, k = 0) => {
+  const input = box.querySelectorAll<HTMLInputElement>(".drop input[type=file]")[k];
+  Object.defineProperty(input, "files", { configurable: true, value: [f] });
+  await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+};
+const go = async (hash: string) =>
+  act(async () => {
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+const titles = () => Array.from(box.querySelectorAll(".highlights li strong")).map((x) => x.textContent);
+
+beforeEach(async () => {
+  localStorage.clear();
+  asked = [];
+  setKey("openai", "sk-test");
+  URL.createObjectURL = (() => "blob:x") as never;
+  URL.revokeObjectURL = () => {};
+  vi.stubGlobal("fetch", async (_: unknown, init: RequestInit) => {
+    asked.push(String(init.body));
+    return new Response(JSON.stringify({ id: "c", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({ clips: PICK }) }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }), { headers: { "content-type": "application/json" } });
+  });
+  box = document.createElement("div");
+  document.body.appendChild(box);
+  root = createRoot(box);
+  window.location.hash = "#/clips";
+  await act(async () => root.render(<App />));
+  await wait(() => box.querySelector(".drop"), "頁面");
+});
+afterEach(() => {
+  act(() => root.unmount());
+  box.remove();
+  clearKeys();
+  vi.unstubAllGlobals();
+  window.location.hash = "";
+});
+
+describe("獨立的挑短片頁", () => {
+  it("只放 SRT 就能挑：不轉錄、只問一次；交出去的字幕兩行都在；換頁、同一份再放一次都不用再付", async () => {
+    await put(new File([srt()], "定稿.srt"));
+    await wait(() => text().includes("100 句・5:00"), "讀好字幕");
+    expect(btn("找出適合剪短片的片段")).toBeTruthy();
+    await click("CCY 節目");
+    await click("找出適合剪短片的片段");
+    await wait(() => titles().length === 2, "挑好");
+    expect(titles()).toEqual(["第一支", "第二支"]);
+    expect(asked).toHaveLength(1);
+    // 給 AI 看的只有中文那一行，不會付兩倍
+    expect(asked[0]).toContain("第10句");
+    expect(asked[0]).not.toContain("Baris 10");
+    const wrote: string[] = [];
+    vi.stubGlobal("navigator", Object.create(navigator, { userAgent: { value: "Macintosh" }, clipboard: { value: { writeText: async (t: string) => void wrote.push(t) } } }));
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await act(async () => box.querySelector<HTMLInputElement>('[aria-label="要剪「第一支」"]')!.click());
+    await click("交給 Claude 剪 1 支");
+    await wait(() => wrote.length, "指令");
+    expect(wrote[0]).toContain("長片：定稿");
+    expect(wrote[0]).toContain("第10句\nBaris 10");
+    expect(JSON.parse(wrote[0].match(/\nranges：(.*)/)![1])).toEqual([{ start: 30, end: 48 }, { start: 54, end: 63 }]);
+    await go("#/history");
+    await go("#/clips");
+    await wait(() => titles().length === 2, "換頁回來還在");
+    await put(new File([srt()], "同一份換了名字.srt"));
+    await wait(() => text().includes("同一份換了名字・"), "再放一次");
+    expect(titles()).toEqual(["第一支", "第二支"]);
+    expect(box.querySelector<HTMLInputElement>('[aria-label="要剪「第一支」"]')!.checked).toBe(true);
+    expect(asked).toHaveLength(1);
+    // 沒有影片：看得到怎麼拼，請人放影片
+    await act(async () => box.querySelector<HTMLButtonElement>(".play")!.click());
+    expect(box.querySelectorAll(".clip-lines input:checked")).toHaveLength(9);
+    expect(text()).toContain("放影片就能照這個拼法預覽");
+    await put(new File(["x"], "長片.mp4", { type: "video/mp4" }), 1);
+    await wait(() => box.querySelector(".clip-cut video"), "有影片就能播");
+  });
+
+  it("放錯格子也認得；讀不到字幕說清楚；換一份字幕不會留著上一份挑的", async () => {
+    await put(new File([srt()], "a.srt"), 1);
+    await wait(() => text().includes("a・100 句"), "放在影片那格");
+    await click("找出適合剪短片的片段");
+    await wait(() => titles().length === 2, "挑好");
+    await put(new File(["這不是字幕"], "b.srt"));
+    await wait(() => box.querySelector(".alert.error"), "說讀不到");
+    expect(titles()).toEqual([]);
+    await put(new File([srt(90)], "c.srt"));
+    await wait(() => btn("找出適合剪短片的片段"), "新的一份還沒挑");
+    expect(box.querySelector(".alert.error")).toBeNull();
+  });
+
+  it("以前在這裡做好的長片可以直接用，挑過的也帶過來；短片不列", async () => {
+    const cues = Array.from({ length: 100 }, (_, i) => ({ start: i * 3, end: i * 3 + 3, text: `第${i}句` }));
+    const entry = (id: string, n: number, highlights?: unknown) => recordHistory({ id, tool: "transcribe", sourceName: `${id}.mp4`, lines: n, files: [{ label: "SRT", name: "x.srt", content: srt(n) }], data: { kind: "transcribe", cues: cues.slice(0, n), fileName: `${id}.mp4`, fileSize: 1, fileModified: 1, presetId: "ccy-long", language: "zh", mode: "opus", ...(highlights ? { highlights } : {}) } } as never);
+    await entry("長的一集", 100, [{ start: 30, end: 60, title: "以前挑的", why: "" }]);
+    await entry("一支短片", 10);
+    await go("#/history");
+    await go("#/clips");
+    // 前一個測試留著的先換掉
+    if (!btn("長的一集")) await put(new File(["壞的"], "壞.srt"));
+    await wait(() => btn("長的一集"), "列出做過的");
+    expect(btn("一支短片")).toBeUndefined();
+    await click("長的一集");
+    await wait(() => titles()[0] === "以前挑的", "帶過來");
+    expect(asked).toHaveLength(0);
+  });
+});
+
+describe("挑短片的字幕來源", () => {
+  it("雙語拿中文那一行；去掉字色；時間照順序；空的不要", () => {
+    const l = linesFromSrt(`1\n00:00:05,000 --> 00:00:06,500\n<font color=#FFFF00>Selamat pagi</font>\n<font color=#FFFF00>早安</font>\n\n2\n00:00:01,000 --> 00:00:02,000\nhello\n`);
+    expect(l).toEqual([{ start: 1, end: 2, rows: ["hello"] }, { start: 5, end: 6.5, rows: ["Selamat pagi", "早安"] }]);
+    expect(l.map((x) => mainRow(x.rows))).toEqual(["hello", "早安"]);
+  });
+
+  it("專案裡好幾條時間軸：短片、只有幾句的不算；影片長度只對得上一條就不用問，不然照句數排", () => {
+    const seq = (name: string, n: number, step = 3) => ({ name, cues: Array.from({ length: n }, (_, i) => ({ start: i * step, end: i * step + step, text: "字" })) });
+    const all = [seq("short", 30), seq("full_0901", 400), seq("full_0909", 380), seq("highlight", 10), seq("maybe", 3, 240)];
+    expect(longSequences(all, 1141).map((s) => s.name)).toEqual(["full_0909"]);
+    expect(longSequences(all, 310).map((s) => s.name)).toEqual(["full_0901", "full_0909"]);
+    expect(longSequences([...all, seq("full_0909 Copy", 379)], 1141).map((s) => s.name)).toEqual(["full_0909", "full_0909 Copy", "full_0901"]);
+    expect(longSequences(all, null).map((s) => s.name)).toEqual(["full_0901", "full_0909"]);
+    expect(longSequences([seq("short", 30)], null).map((s) => s.name)).toEqual(["short"]);
+  });
+});

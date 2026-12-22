@@ -9,7 +9,7 @@ const OUT = -2;
 /** 中間一次跳過很多句時，只列頭尾幾句 */
 const EDGE = 3;
 
-export default function ClipCut({ file, cues, h, onChange }: { file: File; cues: Cue[]; h: Highlight; onChange: (h: Highlight) => void }) {
+export default function ClipCut({ file, cues, h, onChange }: { file: File | null; cues: Cue[]; h: Highlight; onChange: (h: Highlight) => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const cuts = useMemo(() => partsOf(h), [h]);
   const rows = useMemo(() => cutRows(cues, h), [cues, h]);
@@ -20,6 +20,7 @@ export default function ClipCut({ file, cues, h, onChange }: { file: File; cues:
 
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
+    if (!file) return setUrl(null);
     const u = URL.createObjectURL(file);
     setUrl(u);
     return () => URL.revokeObjectURL(u);
@@ -145,10 +146,11 @@ export default function ClipCut({ file, cues, h, onChange }: { file: File; cues:
   return (
     <div className="clip-cut">
       <div>
+        {!file && <p className="hint">放影片就能照這個拼法預覽。</p>}
         {url && (
           <video ref={video} src={url} controls playsInline onLoadedMetadata={() => go(Math.max(0, at.current))} onTimeUpdate={() => tick()} onSeeked={(e) => place(e.currentTarget.currentTime)} onPlay={() => at.current === DONE && go(0)} onEnded={() => at.current >= 0 && next() && play()} />
         )}
-        {cuts.length > 1 && (
+        {file && cuts.length > 1 && (
           <div className="clip-parts" aria-label={`第 ${part + 1} 段，共 ${cuts.length} 段`}>
             {cutsOf(h).map((c, k) => (
               <button key={k} className={k === part ? "on" : undefined} style={{ flexGrow: Math.max(1, c.end - c.start) }} title={`從第 ${k + 1} 段播`} onClick={() => (go(k), play())}>

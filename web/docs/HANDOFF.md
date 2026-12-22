@@ -191,6 +191,9 @@ Leon 要的流程：剪輯在上字幕的網站就知道可以剪什麼短片，
    指令（`lib/claudeClips.ts`）叫 Claude 用 Sweetice Premiere 連接器：認出長片時間軸（比全長）→ `assemble_from_ranges` → `auto_reframe` 9:16 → `import_captions` → `view_frame`，第 1 支做完先停下來給人看。長片時間軸不動。
 4. 只有 CCY 長影片有「要剪」和「交給 Claude」（要公司的 Premiere 外掛）；其他片種只有複製時間和清單。「自己剪」「短片字幕」收在下面。
 
+**獨立的一頁**（`#/clips`，`pages/Clips.tsx`、`lib/clipSource.ts`）：放做好的字幕就能挑，不用重新轉錄。字幕收 SRT、Premiere 專案檔（`.prproj`，直接知道長片時間軸的名字，Claude 不用猜），
+或以前在網站做好的那幾集；影片只是用來預覽，可以不放。雙語字幕只送中文那一行給 AI。挑過、改過的記在瀏覽器（`atsub.clips`，30 份），同一份字幕再放不用再付。
+
 **為什麼這樣做**
 - 看過 10 集專案檔：短片都是 1080×1920 的時間軸、直接放多機原始片段、另外上直式花字。所以用會把每台相機都帶過去的 `assemble_from_ranges`，不用會包成巢狀的 `build_teaser`。
 - 剪輯的 71 支短片：中位數 37 秒，從 52 秒的範圍留 76%、跳 2 刀，11 支把後面的句子搬到開頭。提示就照這些寫。

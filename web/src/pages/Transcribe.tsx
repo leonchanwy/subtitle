@@ -9,7 +9,7 @@ import { MIXED, cleanForLang, labelLangs } from "../lib/lang";
 import { type PendingRun, type RunSetup, type RunSummary, type WaitChoice, clearPending, loadPendings, sameSetup, savePending, transcriptKey, withRunLock } from "../lib/pending";
 import { getRunState, setRunState } from "../lib/busy";
 import { backgroundJobs } from "../lib/pipeline/background";
-import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
+import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveHighlights, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
 import { LINES_PER_MINUTE, PRICES_CHECKED, PRICE_NOTES, aboutUsd, composeCostFor, estimate, formatUsd, judgeCost, listenCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalConverter } from "../lib/exactsub";
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
@@ -344,7 +344,7 @@ export default function Transcribe() {
   const [cutAligned, setCutAligned] = useState<number | null>(null);
   /** 「挑短片」挑到的片段 */
   const [highlights, setHighlights] = useState<Highlight[] | null>(null);
-  useHighlightJob(file, setHighlights);
+  useHighlightJob(file ? fileKey(file) : "", setHighlights);
   /** 看一遍拿掉的句子（刪掉、合併），復原時用 */
   const removed = useRef(new Map<string, LineRecord>());
   /** 下載之後鏡頭才貼齊：手上那份還沒對到，要再下載一次 */
@@ -1163,7 +1163,7 @@ export default function Transcribe() {
     setSeen(0);
     setOkCues(new Set());
     setHighlights(null);
-    dropHighlightJob(f);
+    dropHighlightJob(fileKey(f));
     setCutAligned(null);
     // 上一份點過的「跳到第幾句」不要帶到這一份
     setJump(undefined);
@@ -2755,6 +2755,7 @@ export default function Transcribe() {
           {file && kind === "long" && !testRanges && (cues[cues.length - 1]?.end ?? 0) >= HIGHLIGHTS_FROM && (
             <HighlightsPanel
               key={fileKey(file)}
+              id={fileKey(file)}
               name={name}
               file={file}
               cues={clipCues}
@@ -2769,9 +2770,10 @@ export default function Transcribe() {
                     ? "這份是從舊紀錄打開的，只存了中文，短片字幕也只會有中文。"
                     : null
               }
-              seconds={minutes == null ? null : minutes * 60}
+              video={{ name: file.name, seconds: minutes == null ? null : minutes * 60 }}
               srtOf={highlightSrt}
               onChange={setHighlights}
+              save={(list) => saveHighlights(file, list)}
             />
           )}
           {preset.look && (

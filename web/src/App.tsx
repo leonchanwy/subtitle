@@ -2,7 +2,7 @@ import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import { KeyDrawer, openKeys, useKeyCount } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
 import Home, { SLOGAN } from "./pages/Home";
-import { IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconSpell, IconTextSize } from "./icons";
+import { IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
 import { setRunState, useRunState } from "./lib/busy";
@@ -22,6 +22,7 @@ const Translate = page(() => import("./pages/Translate"));
 const Correct = page(() => import("./pages/Correct"));
 const Transcribe = page(() => import("./pages/Transcribe"));
 const History = page(() => import("./pages/History"));
+const Clips = page(() => import("./pages/Clips"));
 
 // Vite 預先載入相依檔案失敗時也一樣
 if (typeof window !== "undefined") {
@@ -34,6 +35,7 @@ export type Route = { path: string; icon: ReactNode; label: string; group: "make
 
 export const ROUTES: Route[] = [
   { path: "transcribe", icon: <IconMic size={18} />, label: "影音轉字幕", group: "make" },
+  { path: "clips", icon: <IconScissors size={18} />, label: "挑短片", group: "edit" },
   { path: "translate", icon: <IconGlobe size={18} />, label: "雙語字幕翻譯", group: "edit" },
   { path: "correct", icon: <IconSpell size={18} />, label: "錯字修正", group: "edit" },
   { path: "sync", icon: <IconClock size={18} />, label: "時間軸同步", group: "edit" },
@@ -99,6 +101,9 @@ export default function App() {
       break;
     case "transcribe":
       content = null;
+      break;
+    case "clips":
+      content = <Clips />;
       break;
     case "history":
       content = <History />;
