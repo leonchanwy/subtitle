@@ -76,8 +76,8 @@ function reverses(k: string, x: { from: string; to: string }): boolean {
   return !!a && !!b && x.to.includes(a) && x.to.split(a).join(b) === x.from;
 }
 
-/** 預設勾選：定稿從來沒留著舊寫法，而且是英文人名、品牌，或三個字以上、兩集以上都這樣改。只在一集出現的中文改法可能只適合那一集，兩個字的太容易換到別的詞 */
-export const isSafe = (x: Learned) => x.kept === 0 && ((x.episodes > 1 && [...x.from].length >= 3) || (/^[A-Za-z][A-Za-z' .-]*$/.test(x.from) && /^[A-Z][A-Za-z' .-]*$/.test(x.to)));
+/** 預設勾選：只有英文人名、品牌，而且定稿從來沒留著舊寫法。中文的改法常常只適合那一句（兩集都把「不好意思」改成「抱歉」，但不能全部換掉），讓人自己決定 */
+export const isSafe = (x: Learned) => x.kept === 0 && (/^[A-Za-z][A-Za-z' .-]*$/.test(x.from) && /^[A-Z][A-Za-z' .-]*$/.test(x.to));
 
 /** 專有名詞（拉丁字母大寫開頭）放「人名」，其他放「其他」；放錯組不影響替換，人可以自己搬 */
 export const learnedGroup = (x: Pick<Learned, "to">) => (/^[A-Z]/.test(x.to) ? ("people" as const) : ("other" as const));

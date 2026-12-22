@@ -31,11 +31,12 @@ describe("從定稿學", () => {
       ["Diana", "Dayana", 2, 0],
     ].sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
   });
-  it("預設只勾人名，或兩集以上都這樣改的", () => {
+  it("預設只勾英文人名；中文的改法就算兩集都這樣改也要自己勾", () => {
     const one = learnFrom([pair("一", ai, fin)]).learned;
     expect(one.filter(isSafe).map((x) => x.to)).toEqual(["Dayana"]);
     const two = learnFrom([pair("一", ai, fin), pair("二", ai, fin)]).learned;
-    expect(two.filter(isSafe).map((x) => x.to).sort()).toEqual(["Dayana", "咖啡廳"]);
+    expect(two.map((x) => x.to)).toContain("咖啡廳");
+    expect(two.filter(isSafe).map((x) => x.to)).toEqual(["Dayana"]);
   });
   it("定稿常常照樣留著的不列；已經有的規則、和規則相反的（定稿的錯字）不列", () => {
     expect(learnFrom([pair("一", ["他很好", "他很好", "他走了", "他來了", "他笑了"], ["她很好", "她很好", "他很好", "他很好", "他很好"])]).learned).toEqual([]);

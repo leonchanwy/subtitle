@@ -27,6 +27,7 @@ import {
 import { FinalButton, LearnSection } from "./LearnSection";
 import { downloadText, formatSrt } from "../lib/srt";
 import { type BackendKind, formatBytes } from "../lib/store";
+import { getRunState, setRunState, useRunState } from "../lib/busy";
 import { downloadFileName, downloadFormats } from "../lib/translator";
 import { formatTime, loadWork, saveWork, savedSrt, savedTime, workName, workSaved } from "../lib/work";
 
@@ -252,10 +253,14 @@ function Item({ entry: e }: { entry: HistoryEntry }) {
   const [fileIdx, setFileIdx] = useState(0);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [peek, setPeek] = useState(false);
+  const busy = useRunState() === "running" && e.tool === "transcribe";
   const file = files[Math.min(fileIdx, files.length - 1)];
 
   async function open() {
-    window.location.hash = await openEntry(e);
+    const hash = await openEntry(e);
+    // 背景沒做完的那一頁先收掉，才會打開選的這一筆；付過錢的部分還在「接著做」卡片
+    if (getRunState() !== "running") setRunState("off");
+    window.location.hash = hash;
   }
 
   return (
@@ -301,7 +306,7 @@ function Item({ entry: e }: { entry: HistoryEntry }) {
           </button>
         )}
         {canOpen(e) && (
-          <button className="btn small" onClick={() => void open()}>
+          <button className="btn small" onClick={() => void open()} disabled={busy} title={busy ? "有一支影片正在製作，做完再打開" : undefined}>
             打開繼續
           </button>
         )}

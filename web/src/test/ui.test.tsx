@@ -8,6 +8,7 @@ import App from "../App";
 import { setKey, clearKeys } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
 import { clearHistory, listHistory } from "../lib/history";
+import { clearPending, loadPendings } from "../lib/pending";
 import { clearWork } from "../lib/work";
 
 // jsdom 沒有 Web Audio：解碼改成直接給 7 秒的靜音
@@ -27,8 +28,9 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
 });
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
+  for (const p of await loadPendings()) await clearPending(p.key);
   container.remove();
   clearKeys();
   setClientOverridesForTests({});
@@ -197,7 +199,7 @@ const cueTexts = () => Array.from(container.querySelectorAll<HTMLInputElement>("
 const srtText = () => container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value;
 
 describe("影音轉字幕（合併 ExactSub）", () => {
-  it("預設 Claude Opus 加第二家比對；缺 key 時自動退回並說明，不會卡住", async () => {
+  it("預設最準確；缺 key 時停在選的做法、說清楚缺哪把，不會卡住；只有 Claude 的 key 就走分步", async () => {
     setKey("elevenlabs", "el-test");
     await go("#/transcribe");
     await wait(() => !!container.querySelector("input[type=file]"));
@@ -207,12 +209,14 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await wait(() => !!container.querySelector(".drop.has-file"));
-    const opus = Array.from(container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("Claude Opus"))!;
-    expect(opus.getAttribute("aria-checked")).toBe("true");
-    expect(container.textContent).toContain("還沒填 Claude 的 key，這次先用依停頓斷句");
+    const picked = () => container.querySelector('.mode-card[aria-checked="true"]')!.textContent;
+    expect(picked()).toContain("最準確");
+    expect(container.querySelector(".need-key")!.textContent).toContain("還需要 OpenAI 的 API Key");
+    expect(container.textContent).toContain("先不填也可以開始：這次只轉錄、依停頓斷句");
     const start = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "開始做字幕")!;
     expect(start.disabled).toBe(false);
     await act(async () => setKey("anthropic", "sk-ant-test"));
+    expect(picked()).toContain("Claude Opus");
     expect(container.textContent).toContain("還沒有第二家轉錄服務的 key，這次只用一家");
     await act(async () => setKey("groq", "gq-test"));
     expect(container.textContent).toContain("Gemini 還沒填 key，這次改用 Groq Whisper 當第二家");

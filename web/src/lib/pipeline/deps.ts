@@ -128,7 +128,8 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
   const single = plan === "saver";
 
   let second: PipelineTranscriber | null = null;
-  if (!c.noSecond && !single) {
+  // 一次寫定稿不看對照（見 COMPOSE_PLANS）：只有分步的流程才請第二家
+  if (!c.noSecond && !composing) {
     const order = (["gemini", "elevenlabs"] as const).filter((id) => id !== mainId);
     const pick = order.find((id) => !!keys[KEY_OF[id]]);
     if (pick) second = transcriber(pick, keys[KEY_OF[pick]]!, c);

@@ -230,7 +230,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 
 | 方案 | 怎麼做 | 要哪些 key | 27 分鐘一集大約 |
 | --- | --- | --- | --- |
-| `best` 最準確 | 三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版 | ElevenLabs、OpenAI、Gemini（對照，可以沒有） | US$1.4 |
+| `best` 最準確 | 兩家轉錄，GPT-6.3 Astra 聽著聲音直接寫，只寫要改的行 | ElevenLabs、OpenAI | US$0.96（網站上可以選等一下或放過夜，更便宜） |
 | `saver` 平衡 | 只用主稿，Gemini Helium 聽著聲音直接寫出全中文版 | ElevenLabs、Gemini | US$0.4 |
 | `steps` 分步 | 重聽、Claude 判斷、整集通讀，先出原話版；全中文版另外用 `--translate` 翻 | 四把都要 | US$3.8，加全中文版 US$0.5 |
 

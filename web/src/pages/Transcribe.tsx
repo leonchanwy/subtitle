@@ -1,17 +1,20 @@
 import { type JSX, useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, useLeaveWarning } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, useLeaveWarning } from "../components";
 import { IconCheck, IconDownload, IconEye, IconPause, IconSparkle, IconUpload } from "../icons";
 import { AudioReadError, decodeToMono16k, encodeWav } from "../lib/audio";
 import { formatClock, parseRanges, rangesSeconds } from "../lib/ranges";
 import { GPT_TRANSCRIBE_MODEL } from "../lib/thirdListen";
 import { MIXED, cleanForLang, labelLangs } from "../lib/lang";
-import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName } from "../lib/work";
+import { type PendingRun, type RunSetup, type RunSummary, type WaitChoice, clearPending, loadPendings, sameSetup, savePending, transcriptKey, withRunLock } from "../lib/pending";
+import { getRunState, setRunState } from "../lib/busy";
+import { backgroundJobs } from "../lib/pipeline/background";
+import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
 import { LINES_PER_MINUTE, PRICES_CHECKED, PRICE_NOTES, aboutUsd, composeCostFor, estimate, formatUsd, judgeCost, listenCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalConverter } from "../lib/exactsub";
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
-import { COMPOSE_PLANS, createComposer, unwrittenLines } from "../lib/pipeline/compose";
+import { COMPOSE_PLANS, type ComposePlan, type SavedJob, createComposer, unwrittenLines } from "../lib/pipeline/compose";
 import { type FlowPlan, PLAN_LABEL, pickPlan } from "../lib/pipeline/deps";
-import { type PipelineCheckpoint, type PipelineDeps, claudeJudge, finishLines, fixTerms, gptThird, judgeBackground, providerTranscriber, runPipeline } from "../lib/pipeline/run";
+import { type PipelineDeps, claudeJudge, finishLines, fixTerms, gptThird, judgeBackground, providerTranscriber, runPipeline } from "../lib/pipeline/run";
 import { loadTranscriptTraditional } from "../lib/zhConvert";
 import { buildRunResult } from "../lib/pipeline/runResult";
 import { MISSING, exportIssues, lineText, linesToSrt, lockNew } from "../lib/pipeline/lock";
@@ -25,7 +28,7 @@ import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
 import { useKeys } from "../lib/keys";
 import { useCutScan } from "../lib/useCutScan";
-import { friendlyError } from "../lib/llm";
+import { friendlyError, getClientOverrides } from "../lib/llm";
 import {
   type PresetId,
   DEFAULT_PRESET,
@@ -79,6 +82,8 @@ import {
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
 import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
 import MalayPanel, { malayStatus } from "./MalayPanel";
+import NamesPanel from "./NamesPanel";
+import { type NameGroup, isChineseName, namesIn, renameLines, renameText } from "../lib/nameCheck";
 import { CCY_COLOR } from "../lib/translator";
 
 const PROVIDER_KEY = "atsub.transcribeProvider";
@@ -88,6 +93,19 @@ const LISTEN_KEY = "atsub.audioListen";
 const PLAN_KEY = "atsub.plan";
 /** 平衡：不趕時間就讓 Gemini 走半價慢速通道 */
 const FLEX_KEY = "atsub.flex";
+/** 最準確：可以等一下就讓 OpenAI 走背景折扣（同一個模型） */
+const WAIT_KEY = "atsub.wait";
+/** 什麼時候要：越能等越便宜，都是同一個模型（價格和實測時間見 compose.ts 的 WINDOW_RATE） */
+const WAITS: { value: WaitChoice; label: string; sub: string; hint: string }[] = [
+  { value: "now", label: "現在就要", sub: "原價", hint: "幾分鐘就好。" },
+  { value: "2h", label: "等一下", sub: "AI 打 7 折", hint: "一樣準。通常 15–25 分鐘，最久 2 小時；等的時候可以關掉分頁，回來選同一支影片接著拿。" },
+  { value: "8h", label: "放過夜", sub: "AI 打 6 折", hint: "一樣準。最久 8 小時，下班前送出去，隔天回來選同一支影片接著拿。" },
+];
+/** 之前付過錢的：只有轉錄（重寫字幕），或連送出去的工作、當時的設定都有（停下來、關掉分頁再接著做） */
+type Prior = Pick<PendingRun, "key" | "got"> & Partial<PendingRun>;
+const onThisPage = () => /^#\/?(transcribe|exactsub|whisper)/.test(window.location.hash);
+/** 做法的卡片上寫的 key 名稱 */
+const KEY_NAME = { openai: "OpenAI", google: "Gemini", anthropic: "Claude" } as const;
 const lastPresetOf = (k: VideoKind): PresetId => {
   const fallback = k === "short" ? "short-show" : DEFAULT_PRESET;
   const id = normalizePresetId(stored<string>(kindKey(k), (v) => normalizePresetId(v) !== null, fallback)) ?? fallback;
@@ -274,6 +292,7 @@ export default function Transcribe() {
   // 交給 AI 時用哪個方案：最準確、平衡（一次寫定稿）或分步；每個風格都能選
   const [wantPlan, setWantPlanState] = useState<FlowPlan>(() => stored<FlowPlan>(PLAN_KEY, (v) => v in PLAN_LABEL, "best"));
   const [flex, setFlexState] = useState<boolean>(() => stored<string>(FLEX_KEY, (v) => v === "on" || v === "off", "off") === "on");
+  const [wait, setWaitState] = useState<WaitChoice>(() => stored<WaitChoice>(WAIT_KEY, (v) => WAITS.some((w) => w.value === v), "2h"));
   const [extraPrompt, setExtraPrompt] = useState("");
   const [showMore, setShowMore] = useState(false);
   // 「其他做法」（分步、依停頓）要不要展開
@@ -318,8 +337,31 @@ export default function Transcribe() {
   const oldSave = useRef(false);
   const samples = useRef<Float32Array | null>(null);
   /** 這次已經付過錢的轉錄：中途停止或失敗，設定沒變再按開始就接著做，不用再付一次 */
-  const paid = useRef<{ key: string; got: PipelineCheckpoint } | null>(null);
+  const paid = useRef<PendingRun | null>(null);
   const [paidNote, setPaidNote] = useState(false);
+  /** 每一批都送去打折通道了，而且進度真的存進瀏覽器了：這時候才能說可以關掉分頁 */
+  const [parked, setParked] = useState(false);
+  const [kept, setKept] = useState(true);
+  /** 做到一半、還沒拿回來的影片（存在瀏覽器的資料庫） */
+  const [halfway, setHalfway] = useState<PendingRun[]>([]);
+  useEffect(() => {
+    let alive = true;
+    void loadPendings().then((p) => alive && setHalfway(p));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  /** 做完的那支影片：等字幕存進自動存檔，才清掉做到一半的紀錄 */
+  const finished = useRef<File | null>(null);
+  const gone = useRef(false);
+  /** 整份重寫的時候停在準備頁：這時候校對改的字，寫好時會被整份換掉 */
+  const rewriting = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
   const top = useRef<HTMLDivElement>(null);
 
   // 換了影片：拿回這支影片上次的字卡（沒有就是空的）
@@ -375,6 +417,10 @@ export default function Transcribe() {
   const composing = mode === "opus" && plan !== "steps";
   const effectiveMode: SegMode = mode === "opus" && !composing && !keys.anthropic ? "rule" : mode;
   const composeWith = plan === "steps" ? null : COMPOSE_PLANS[plan];
+  // 一把寫字幕的 key 都沒有：卡片停在選的做法、說清楚還缺哪幾把，不要自己跳去選別的做法
+  const lackAi = mode === "opus" && plan === "steps" && wantPlan !== "steps" && !keys.anthropic;
+  const shownPlan: FlowPlan = lackAi ? wantPlan : plan;
+  const planKey = (p: FlowPlan) => (p === "best" ? ("openai" as const) : p === "saver" ? ("google" as const) : ("anthropic" as const));
   // 平衡的方案只用主稿
   const compare = effectiveMode === "opus" && !(composing && plan === "saver");
   // 第二家：先用選的那家；那家沒 key 就換一家有 key 的（優先和主服務互補、便宜的）
@@ -383,7 +429,8 @@ export default function Transcribe() {
   const secondCandidates = [secondId, ...SECOND_ORDER[provider.id]].filter((id, i, a) => id !== provider.id && a.indexOf(id) === i && !(id === "openai" && thirdOn));
   const autoSecondId = secondCandidates.find((id) => hasKeyFor(getProvider(id)));
   const secondProvider = getProvider(autoSecondId ?? secondId);
-  const useDual = compare && dual && !!autoSecondId;
+  // 一次寫定稿不看對照（COMPOSE_PLANS）：拿掉它沒有變差，省一家的錢
+  const useDual = compare && !composing && dual && !!autoSecondId;
   // 第三家：獨立聽一整次，和前兩家交叉比對
   const useThird = compare && third && !!keys.openai;
   // 重聽：OpenAI 的 key 優先（GPT-6.3 Astra，比較準），沒有就用 Gemini Flash
@@ -391,19 +438,19 @@ export default function Transcribe() {
   const listenName = (p: "openai" | "gemini") => (p === "openai" ? "GPT-6.3 Astra" : "Gemini Flash");
   const judgeWith = { second: dual && !!autoSecondId, third: third && !!keys.openai, thirdAll: true, listener: listen && !!listenerFor(keys) };
   const useFlex = composing && plan === "saver" && flex;
+  const useWait = composing && plan === "best" && wait !== "now" ? wait : null;
   const budget = budgetText.trim() && Number.isFinite(+budgetText) && +budgetText > 0 ? +budgetText : null;
   const parsedRanges = useMemo(() => parseRanges(rangesText, minutes != null ? minutes * 60 : null), [rangesText, minutes]);
   const ranges = parsedRanges.ranges.length && !parsedRanges.errors.length ? parsedRanges.ranges : null;
   // 費用和進度照實際送出的長度算：有選時間範圍就只算那幾段
   const runMinutes = minutes == null ? null : ranges ? Math.min(minutes, rangesSeconds(ranges) / 60) : minutes;
   const fallbackNotes = [
-    !canTranscribe ? "還沒有可以轉錄的 key：填 ElevenLabs 的最準，只有 Gemini 的也可以。" : null,
     canTranscribe && mainId !== providerId
-      ? `${chosenProvider.short} 還沒填 key，這次改用 ${provider.short} 轉錄${composing && compare && dual && !autoSecondId ? "、少一家給 AI 參考" : ""}${providerId === "elevenlabs" ? "，錯字會多一些；填了 ElevenLabs 的 key 最準" : ""}。`
+      ? `${chosenProvider.short} 還沒填 key，這次改用 ${provider.short} 轉錄${providerId === "elevenlabs" ? "，錯字會多一些；填了 ElevenLabs 的 key 最準" : ""}。`
       : null,
-    mode === "opus" ? (picked.note ?? null) : null,
-    mode === "opus" && effectiveMode === "rule" ? "還沒填 Claude 的 key，這次先用依停頓斷句；填了就會交給 Claude Opus 校對。" : null,
-    composing && compare && ((dual && !autoSecondId && mainId === providerId) || (third && !keys.openai)) ? "有一家轉錄還沒填 key，這次少一家給 AI 參考，其他照常。" : null,
+    mode === "opus" && !lackAi ? (picked.note ?? null) : null,
+    lackAi && canTranscribe ? "先不填也可以開始：這次只轉錄、依停頓斷句，沒有 AI 幫你校對。" : null,
+    mode === "opus" && effectiveMode === "rule" && !lackAi ? "還沒填 Claude 的 key，這次先用依停頓斷句；填了就會交給 Claude Opus 校對。" : null,
     effectiveMode === "opus" && !composing && dual && !autoSecondId
       ? "還沒有第二家轉錄服務的 key，這次只用一家；只有一家時 Claude 只能從這一家的寫法裡選，主要是標出人名、數字這些要看的句子。填 Gemini 或 Groq 的 key 就會自動加上比對。"
       : null,
@@ -413,7 +460,7 @@ export default function Transcribe() {
         ? "還沒填 OpenAI 的 key，這次用兩家加 Claude Opus；填了就會多一家 GPT Transcribe 交叉比對，並請 GPT-6.3 Astra 重聽有疑問的句子。"
         : "還沒填 OpenAI 的 key，這次用一家加 Claude Opus；填了就會多一家 GPT Transcribe 交叉比對，並請 GPT-6.3 Astra 重聽有疑問的句子。"
       : null,
-  ].filter(Boolean) as string[];
+  ].filter((n) => !!n && (canTranscribe || !lackAi)) as string[];
   const ready = !!file && hasKeyFor(provider) && !parsedRanges.errors.length;
   const running = stage !== null;
   const scriptTerms = useMemo(() => script?.terms ?? [], [script]);
@@ -421,6 +468,10 @@ export default function Transcribe() {
   // 送給轉錄服務的名單：這集人名排最前面、再來是腳本確認的詞，名單有上限時先截掉後面的
   const sttTerms = useMemo(() => mergeTerms([...episodeNames(names), ...scriptTerms], rules.terms), [names, scriptTerms, rules]);
   const brandNames = useMemo(() => glossaryEntries(glossary).filter((e) => e.group === "brands").map((e) => e.zh), [glossary]);
+  function setWait(v: WaitChoice) {
+    setWaitState(v);
+    store(WAIT_KEY, v);
+  }
   function setShow(v: string) {
     setShowState(v);
     store(showKey(presetId), v);
@@ -446,12 +497,17 @@ export default function Transcribe() {
     reachableRef.current = Math.max(reachableRef.current, n);
     setStep(n);
     const h = n > 1 ? `#/transcribe/${n}` : "#/transcribe";
-    if (window.location.hash !== h) window.location.hash = h;
+    // 人在別頁的時候做好了：不要把人拉回來
+    if (window.location.hash !== h && onThisPage()) window.location.hash = h;
     top.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
   useEffect(() => {
     const on = () => {
-      if (!/^#\/?(transcribe|exactsub|whisper)/.test(window.location.hash)) return;
+      if (!onThisPage()) return;
+      if (rewriting.current) {
+        window.history.replaceState(null, "", "#/transcribe");
+        return;
+      }
       const n = stepFromHash();
       if (n <= reachableRef.current) setStep(n);
       else window.history.replaceState(null, "", n > 1 ? `#/transcribe/${Math.min(n, reachableRef.current)}` : "#/transcribe");
@@ -462,6 +518,8 @@ export default function Transcribe() {
 
   /** 接著上次的工作：影片要重新選同一個檔案（同一個分頁裡切換頁面回來就不用） */
   function restore(w: SavedWork, f: File, at = PROOF) {
+    if (abort.current && running) return;
+    clearRename();
     setFile(f);
     keepFile(f);
     const pid = normalizePresetId(w.presetId);
@@ -572,18 +630,18 @@ export default function Transcribe() {
   }
 
   /** 送給某一家轉錄服務的設定 */
-  function sttOptions(p: ProviderDef, mdl: string): TranscribeOptions {
-    const terms = sttTerms;
+  function sttOptions(p: ProviderDef, mdl: string, s: Pick<RunSetup, "terms" | "language" | "prompt" | "diarize"> = { terms: sttTerms, language, prompt, diarize }): TranscribeOptions {
+    const { terms, language: lang, prompt: say, diarize: who } = s;
     return {
       apiKey: keys[p.keyId],
       model: mdl,
-      language,
+      language: lang,
       // 沒有專有名詞欄位的 Whisper 類服務：名單接在提示詞後面
-      prompt: p.supportsPrompt ? (p.supportsTerms ? prompt : promptWithTerms(prompt, terms)) : undefined,
+      prompt: p.supportsPrompt ? (p.supportsTerms ? say : promptWithTerms(say, terms)) : undefined,
       terms: p.supportsTerms && terms.length ? terms : undefined,
       temperature: p.supportsPrompt ? 0 : undefined,
       endpoint,
-      diarize,
+      diarize: who,
     };
   }
 
@@ -608,19 +666,20 @@ export default function Transcribe() {
   }
 
   /** 有腳本但還只有程式擷取的段落：判斷前先請 Haiku 做一次摘要（便宜，失敗就用程式擷取的） */
-  async function ensureScriptSummary(signal: AbortSignal): Promise<string> {
-    if (!script) return "";
-    if (script.summaryBy !== "program" || !script.text || !keys.anthropic) return script.summary;
+  async function ensureScriptSummary(signal: AbortSignal): Promise<RunSummary> {
+    if (!script) return { text: "", by: "program" };
+    const now = { text: script.summary, by: script.summaryBy ?? "program" };
+    if (script.summaryBy !== "program" || !script.text || !keys.anthropic) return now;
     try {
       setStage("Claude Haiku 整理這集的腳本…");
       const r = await organizeScript(script.text, script.candidates, { provider: "claude", apiKey: keys.anthropic, signal });
-      if (!r.summary) return script.summary;
+      if (!r.summary) return now;
       // 模型新找到的詞只加進候選（不勾選），使用者勾過的不變
       setScript({ ...script, candidates: mergeCandidates(script.candidates, r.terms), summary: r.summary, summaryBy: r.model });
-      return r.summary;
+      return { text: r.summary, by: r.model ?? "ai" };
     } catch (e) {
       if (signal.aborted) throw e;
-      return script.summary;
+      return now;
     }
   }
 
@@ -630,89 +689,137 @@ export default function Transcribe() {
     [names, script, glossary],
   );
   const brandTerms = useMemo(() => [...new Set(glossaryEntries(glossary).filter((e) => e.group === "brands").flatMap((e) => [e.zh, e.ms]).map((n) => n.trim()).filter(Boolean))], [glossary]);
+  /** 現在畫面上的設定，跑一次要用到的全部 */
+  function makeSetup(): RunSetup {
+    return {
+      presetId,
+      preset,
+      plan: composing ? plan : "steps",
+      wait: composing && plan === "best" ? wait : "now",
+      flex: useFlex,
+      budget,
+      language,
+      mixed,
+      diarize,
+      toTraditional,
+      prompt,
+      show,
+      topic,
+      extraPrompt,
+      names,
+      terms: sttTerms,
+      people: flagNames,
+      brands: brandTerms,
+      replacements: rules.replacements,
+      rangesText: ranges ? rangesText.trim() : "",
+      ranges,
+      main: { id: provider.id, model },
+      second: useDual ? { id: secondProvider.id, model: secondProvider.models[0].id } : null,
+      third: useThird,
+      listenBy,
+    };
+  }
+  /** 付過錢的東西一有新的就記下來，也存進瀏覽器 */
+  function keepPaid(patch: Partial<Pick<PendingRun, "got" | "parked">> & { job?: [string, SavedJob | null] }) {
+    const now = paid.current;
+    // 這一頁已經關掉（重新整理、當掉重開）：新的那一頁會自己接手，舊的不要再寫
+    if (!now || gone.current) return;
+    const jobs = { ...now.jobs };
+    if (patch.job) {
+      if (patch.job[1]) jobs[patch.job[0]] = patch.job[1];
+      else {
+        delete jobs[patch.job[0]];
+        setParked(false);
+      }
+    }
+    paid.current = { ...now, got: { ...now.got, ...patch.got }, jobs, parked: patch.job && !patch.job[1] ? false : (patch.parked ?? now.parked), savedAt: Date.now() };
+    void savePending(paid.current).then(setKept);
+  }
   /**
-   * 新流程（Claude 模式）：主稿、對照、第三家、Opus 判斷一次跑完（lib/pipeline/run.ts）。
-   * reuse 有給就不再轉錄（改了斷句設定重新判斷時用）。
+   * 新流程（Claude 模式）：主稿、對照、第三家、Opus 判斷一次跑完（lib/pipeline/run.ts）。設定全部照 s，不看畫面。
+   * prior：這支影片之前付過錢的（按停止、關掉分頁、重寫字幕），用得上的就接著用。
    */
-  async function runNew(pcm: Float32Array, ctrl: AbortController, given: { main: ChunkResult; second: ChunkResult | null; heard?: LineRecord[] } | null): Promise<boolean> {
-    const key = paidKey();
-    const got = !given && paid.current?.key === key ? paid.current.got : null;
-    // 上次中途停下時已經轉錄好的，這次接著用
-    const again = got && { ...(got.main ? { main: got.main } : {}), ...(got.second && useDual ? { second: got.second } : {}), ...(got.heard && useThird ? { heard: got.heard } : {}) };
-    const summary = await ensureScriptSummary(ctrl.signal);
-    let tt: ((s: string) => string) | undefined;
+  async function runNew(f: File, pcm: Float32Array, ctrl: AbortController, s: RunSetup, prior: Prior | null): Promise<boolean> {
+    const key = prior?.key ?? transcriptKey(f, s);
+    const got = prior?.got ?? {};
+    // 送出去、寫好的：設定一模一樣才接得上
+    const same = prior?.setup && prior.summary && sameSetup(prior.setup, s) ? { summary: prior.summary, jobs: prior.jobs ?? {} } : null;
+    const summary = same ? same.summary : await ensureScriptSummary(ctrl.signal);
+    paid.current = { v: 2, key, fileName: f.name, fileSize: f.size, fileModified: f.lastModified, savedAt: Date.now(), setup: s, summary, script: scriptForSave(script && { ...script, summary: summary.text, summaryBy: summary.by }) ?? prior?.script ?? null, got, jobs: same ? same.jobs : {}, parked: false };
+    setParked(false);
+    if (Object.keys(got).length) keepPaid({});
+    const again = { ...(got.main ? { main: got.main } : {}), ...(got.second && s.second ? { second: got.second } : {}), ...(got.heard && s.third ? { heard: got.heard, thirdDone: got.thirdDone } : {}) };
+    let tt: ((t: string) => string) | undefined;
     try {
       // 和依停頓斷句一樣用台灣用詞的詞組轉換（「然后」→「然後」）
       tt = await loadTraditionalConverter();
     } catch {
       tt = undefined;
     }
-    let transcriptTraditional: ((s: string) => string) | undefined;
+    let transcriptTraditional: ((t: string) => string) | undefined;
     try {
       // 轉錄結果先看整句上下文轉成繁體（「几點」→「幾點」），各家才比得準
-      transcriptTraditional = toTraditional ? await loadTranscriptTraditional() : undefined;
+      transcriptTraditional = s.toTraditional ? await loadTranscriptTraditional() : undefined;
     } catch {
       transcriptTraditional = undefined;
     }
+    const main = getProvider(s.main.id);
     const deps: PipelineDeps = {
-      main: providerTranscriber(provider, sttOptions(provider, model)),
-      // 重新判斷時沿用上次的對照結果（記下上次是哪一家）
-      second: given?.second ? reusedSecond(given.second) : useDual ? providerTranscriber(secondProvider, sttOptions(secondProvider, secondProvider.models[0].id)) : null,
-      third: useThird ? gptThird(keys.openai, { coverage: "all" }) : null,
-      listener: listenBy ? audioListener(listenBy, listenBy === "openai" ? keys.openai : keys.google) : null,
-      judge: composing ? null : claudeJudge(keys.anthropic),
-      composer: composeWith && composing ? makeComposer() : null,
+      main: providerTranscriber(main, sttOptions(main, s.main.model, s)),
+      second: s.second ? providerTranscriber(getProvider(s.second.id), sttOptions(getProvider(s.second.id), s.second.model, s)) : null,
+      third: s.third ? gptThird(keys.openai, { coverage: "all" }) : null,
+      listener: s.listenBy ? audioListener(s.listenBy, s.listenBy === "openai" ? keys.openai : keys.google) : null,
+      judge: s.plan === "steps" ? claudeJudge(keys.anthropic) : null,
+      composer: s.plan === "steps" ? null : makeComposer(s.plan, s),
       toTraditional: tt,
       ...(transcriptTraditional ? { transcriptTraditional } : {}),
     };
     setProgress(0);
     const out = await runPipeline(
       {
-        sourceName: file?.name ?? "audio",
+        sourceName: f.name,
         pcm,
-        segment: (sample) => optionsFromPreset(preset, sample),
-        terms: sttTerms,
-        names: flagNames,
-        brands: brandTerms,
-        replacements: rules.replacements,
-        variants: variantPairs(preset.variants),
-        style: wordingRules(preset),
-        writing: writingOf(preset),
-        collapseRepeats: !!preset.collapseRepeats,
-        scriptSummary: summary,
-        show,
-        topic,
-        extraPrompt,
-        limits: { msMaxChars: preset.malay?.maxChars },
-        mixed,
-        toTraditional,
+        segment: (sample) => optionsFromPreset(s.preset, sample),
+        terms: s.terms,
+        names: s.people,
+        brands: s.brands,
+        replacements: s.replacements,
+        variants: variantPairs(s.preset.variants),
+        style: wordingRules(s.preset),
+        writing: writingOf(s.preset),
+        collapseRepeats: !!s.preset.collapseRepeats,
+        scriptSummary: summary.text,
+        show: s.show,
+        topic: s.topic,
+        extraPrompt: s.extraPrompt,
+        limits: { msMaxChars: s.preset.malay?.maxChars },
+        mixed: s.mixed,
+        toTraditional: s.toTraditional,
         appVersion: APP_VERSION,
-        audioId: file ? { name: file.name, size: file.size, modified: file.lastModified } : null,
+        audioId: { name: f.name, size: f.size, modified: f.lastModified },
         settings: {
-          preset: presetId,
-          language,
-          mixed,
-          diarize,
-          toTraditional,
-          show,
-          topic,
-          names: episodeNames(names),
-          ...(summary ? { scriptSummaryBy: script?.summaryBy ?? "program" } : {}),
-          rangesText: ranges ? rangesText.trim() : "",
+          preset: s.presetId,
+          language: s.language,
+          mixed: s.mixed,
+          diarize: s.diarize,
+          toTraditional: s.toTraditional,
+          show: s.show,
+          topic: s.topic,
+          names: episodeNames(s.names),
+          ...(summary.text ? { scriptSummaryBy: summary.by } : {}),
+          rangesText: s.rangesText,
         },
       },
       deps,
       {
-        ranges,
-        budgetUsd: budget,
+        ranges: s.ranges,
+        budgetUsd: s.budget,
         signal: ctrl.signal,
-        reuse: given ?? again ?? undefined,
-        onCheckpoint: (c) => {
-          paid.current = { key, got: { ...(paid.current?.key === key ? paid.current.got : {}), ...c } };
-        },
+        reuse: Object.keys(again).length ? again : undefined,
+        onCheckpoint: (c) => keepPaid({ got: { ...paid.current?.got, ...c } }),
         estimate: (() => {
           // 開始前的估算（照實際送出的長度），記進結果檔對照實際用量
-          const e = costFor(ranges ? rangesSeconds(ranges) / 60 : pcm.length / 16000 / 60);
+          const e = costFor(s.ranges ? rangesSeconds(s.ranges) / 60 : pcm.length / 16000 / 60);
           return { totalUsd: Math.round(e.total * 10000) / 10000, parts: e.parts };
         })(),
         onProgress: (p) => {
@@ -726,8 +833,21 @@ export default function Transcribe() {
       setError(out.stopped?.message ?? "這次沒有轉錄。");
       return false;
     }
-    const { episode: ep, ...meta } = out.result;
+    const { episode: made, ...meta } = out.result;
+    let ep = made;
+    // 重寫的時候有句子沒寫成（額度用完、斷線）：留著重寫前的字，不要換成轉錄的原文
+    const lost = rewriting.current && episode ? new Set(unwrittenLines(made.lines)) : null;
+    if (lost?.size) {
+      const why = metaWarnings(meta).find((w) => LOST_WARNING.test(w))?.split("：").slice(1).join("：") ?? "";
+      if (lost.size >= made.lines.filter((l) => l.source.trim()).length) throw new Error(`沒有重寫成功，原本的字幕沒有變${why ? `：${why}` : "。"}`);
+      const old = new Map(episode!.lines.map((l) => [`${l.id} ${l.start}`, l]));
+      ep = { ...made, lines: made.lines.map((l) => (lost.has(l.id) ? (old.get(`${l.id} ${l.start}`) ?? l) : l)) };
+      meta.settings = { ...meta.settings, warnings: [...metaWarnings(meta).filter((w) => !LOST_WARNING.test(w)), `有 ${lost.size} 句這次沒寫成，先留著重寫前的字${why ? `：${why}` : "。"}`] };
+    }
+    // 因為費用上限停下來的，這個分頁裡再按開始可以接著做；字幕存好之後才清掉做到一半的紀錄
     if (!out.stopped) paid.current = null;
+    finished.current = f;
+    setParked(false);
     setResult(out.main);
     setSecond(out.second);
     const seg = metaSegment(meta);
@@ -735,16 +855,91 @@ export default function Transcribe() {
     setEpisode(ep);
     setRunMeta(meta);
     setEdits(null);
+    clearRename();
     oldSave.current = false;
     return true;
   }
+  /** window 只給整集用：補寫幾句很便宜，不值得等 */
+  const makeComposer = (p: ComposePlan, s: RunSetup | null) =>
+    createComposer(p, COMPOSE_PLANS[p].provider === "openai" ? keys.openai : keys.google, {
+      flex: s ? s.flex : useFlex,
+      ...(s
+        ? {
+            ...(s.wait !== "now" ? { window: s.wait } : {}),
+            jobs: paid.current?.jobs,
+            onJob: (batch: string, job: SavedJob | null) => keepPaid({ job: [batch, job] }),
+            onParked: (v: boolean) => {
+              setParked(v);
+              if (v !== paid.current?.parked) keepPaid({ parked: v });
+            },
+          }
+        : {}),
+    });
 
-  /** 轉錄用到的設定：影片、服務、名詞、時間範圍都一樣，之前轉錄好的才能接著用 */
-  function paidKey(): string {
-    const spec = (p: ProviderDef, m: string) => ({ id: p.id, ...sttOptions(p, m), apiKey: undefined });
-    return JSON.stringify([file && [file.name, file.size, file.lastModified], spec(provider, model), useDual ? spec(secondProvider, secondProvider.models[0].id) : null, useThird, show, topic, flagNames, ranges, presetId]);
+  /** 選回同一支影片：照當時的設定接著做 */
+  function resumePending(p: PendingRun, f: File) {
+    if (running) return;
+    if (!sameFile(f, p)) {
+      setError(`這支檔案和上次的「${p.fileName}」不一樣，接不上。請選同一支影片。`);
+      return;
+    }
+    const s = p.setup;
+    const need = [
+      ...(p.got.main ? [] : [getProvider(s.main.id).keyId]),
+      ...(s.third && !p.got.heard ? (["openai"] as const) : []),
+      ...(s.plan === "steps" ? (["anthropic"] as const) : [COMPOSE_PLANS[s.plan].provider === "openai" ? ("openai" as const) : ("google" as const)]),
+    ].find((k) => !keys[k]);
+    if (need) {
+      setError("要先填好上次用的 key，才能接著做。填好再選一次影片，已經付過錢的都還在。");
+      openKeys(need);
+      return;
+    }
+    if (((resume && sameFile(f, resume)) || (result && file && sameFile(file, p))) && !window.confirm("這支影片已經有一份校對過的字幕，接著做會換成新的，要繼續嗎？")) return;
+    // 畫面上的設定也放回去，校對、重寫時才會一樣
+    if (s.presetId !== presetId) {
+      setPresetId(s.presetId);
+      setGlossaryState(loadGlossary(s.presetId));
+      if (s.preset.kind !== kind) setLookState(loadLook(s.preset.kind));
+    }
+    setLanguage(s.language);
+    setNames(s.names);
+    setShowState(s.show);
+    setTopic(s.topic);
+    setExtraPrompt(s.extraPrompt);
+    setRangesText(s.rangesText);
+    setPrompt(s.prompt);
+    setDiarize(s.diarize);
+    setToTraditional(s.toTraditional);
+    setBudgetText(s.budget == null ? "" : String(s.budget));
+    setProviderId(s.main.id);
+    setModel(s.main.model);
+    setWantPlanState(s.plan);
+    if (s.plan === "best") setWaitState(s.wait);
+    setScript(scriptFromSave(p.script ?? undefined));
+    setMode("opus");
+    setResume(null);
+    autoKind.current = false;
+    setFile(f);
+    keepFile(f);
+    void start(f, s, p);
   }
-  const makeComposer = () => createComposer(composeWith!.plan, composeWith!.provider === "openai" ? keys.openai : keys.google, { flex: useFlex });
+  /** 不要這份做到一半的：還在 OpenAI 排隊的一起取消，不要白付。別的分頁正在做就不動 */
+  async function discard(p: PendingRun) {
+    if (keys.openai) {
+      const bg = backgroundJobs({ apiKey: keys.openai, fetchImpl: () => getClientOverrides().fetch ?? fetch });
+      await Promise.all(Object.values(p.jobs).map((j) => (j.text === undefined ? bg.cancel(j.id) : undefined)));
+    }
+    await clearPending(p.key);
+  }
+  async function dropPending(p: PendingRun) {
+    if (!window.confirm(`確定不要「${p.fileName}」做到一半的字幕了嗎？已經付過錢的轉錄和 AI 寫好的都會刪掉。`)) return;
+    try {
+      await withRunLock({ name: p.fileName, size: p.fileSize, lastModified: p.fileModified }, () => discard(p));
+      setHalfway((all) => all.filter((x) => x.key !== p.key));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
 
   /** 上次有幾句沒寫成（額度用完、連線斷掉）：只補那幾句，其他句和轉錄都不重做 */
   async function fillMissing() {
@@ -759,7 +954,7 @@ export default function Transcribe() {
       setStage(what);
       setProgress(0);
       const tt = await loadTraditionalConverter().catch(() => undefined);
-      const composer = makeComposer();
+      const composer = makeComposer(composeWith.plan, null);
       // 照這份字幕當時的風格補，不是畫面上現在選的
       const ran = getPreset(normalizePresetId(runMeta?.settings.preset) ?? presetId);
       const pairs = variantPairs(ran.variants);
@@ -794,19 +989,13 @@ export default function Transcribe() {
         },
       );
       setEdits(null);
+      clearRename();
       if (left) setError(`還有 ${left} 句沒寫成${why ? `：${why}` : "。"}`);
     } catch (e) {
       setError((e as Error)?.name === "AbortError" ? "已停止，原本的字幕沒有變。" : friendlyError(e));
     } finally {
       setStage(null);
     }
-  }
-
-  /** 上次的對照結果包成「轉錄服務」（不會再呼叫），名字和模型照上次的紀錄 */
-  function reusedSecond(r: ChunkResult): PipelineDeps["second"] {
-    const prev = (runMeta?.settings.services as { second?: { provider: string; model: string } | null } | undefined)?.second;
-    const id = (prev?.provider ?? secondProvider.id) as ProviderId;
-    return { provider: id, model: prev?.model ?? secondProvider.models[0].id, label: PROVIDERS.find((p) => p.id === id)?.short ?? id, run: async () => r };
   }
 
   function buildCues(r: ChunkResult, opt: SegmentOptions): ReviewedCue[] {
@@ -828,14 +1017,14 @@ export default function Transcribe() {
     return base.map((c) => (c.lang === "ms" ? c : { ...c, text: applyVariants(c.text, pairs) }));
   }
 
-  async function decode(): Promise<Float32Array> {
-    if (samples.current) return samples.current;
-    if (!file) throw new TranscribeError("請先選影片。");
+  async function decode(f: File | null = file): Promise<Float32Array> {
+    if (samples.current && f === file) return samples.current;
+    if (!f) throw new TranscribeError("請先選影片。");
     setRunStage("prepare");
     setStage("在你的電腦上把檔案轉成音訊…");
     setProgress(0);
     try {
-      const pcm = await decodeToMono16k(file, (f) => setProgress(f));
+      const pcm = await decodeToMono16k(f, (x) => setProgress(x));
       samples.current = pcm;
       setMinutes(pcm.length / 16000 / 60);
       return pcm;
@@ -844,9 +1033,8 @@ export default function Transcribe() {
     }
   }
 
-  async function run() {
-    if (!file || !ready) return;
-    if (edits && !window.confirm("重新做一次會蓋掉你校對過的字幕，要繼續嗎？")) return;
+  /** 開始做：清掉上一次的結果，轉成聲音，跑整條流程 */
+  async function start(f: File, s: RunSetup | null, prior: Prior | null) {
     setPaidNote(false);
     setDownloaded(false);
     setError(null);
@@ -855,31 +1043,51 @@ export default function Transcribe() {
     setEpisode(null);
     setRunMeta(null);
     setEdits(null);
+    clearRename();
     const ctrl = new AbortController();
     abort.current = ctrl;
     try {
       samples.current = null;
-      const pcm = await decode();
+      const pcm = await decode(f);
       setProgress(0);
-      if (effectiveMode === "opus") {
+      if (s) {
         // 主稿、對照、第三家、Opus 一次跑完；只跑幾段（測試模式）也是按一次就跑到校對
-        if (await runNew(pcm, ctrl, null)) go(PROOF);
+        if (await withRunLock(f, () => runNew(f, pcm, ctrl, s, prior))) go(PROOF);
         return;
       }
       setRunStage("transcribe");
       setStage(`${provider.short} 轉錄中…`);
-      const r = await transcribeWith(provider, model, pcm, ctrl.signal, (f) => setProgress(f));
+      const r = await transcribeWith(provider, model, pcm, ctrl.signal, (x) => setProgress(x));
       setSegOpt(optionsFromPreset(preset, r.text || r.words.map((w) => w.text).join("")));
       setResult(r);
       go(PROOF);
     } catch (e) {
-      if ((e as Error)?.name === "AbortError") setError("已停止。");
-      else setError((e as Error)?.message ?? String(e));
-      setPaidNote(!!paid.current && paid.current.key === paidKey());
+      setError((e as Error)?.name === "AbortError" ? "已停止。" : ((e as Error)?.message ?? String(e)));
+      setPaidNote(!!s && !!paid.current?.got.main);
     } finally {
+      setParked(false);
       setStage(null);
+      refreshHalfway();
     }
   }
+  async function run() {
+    if (!file || !ready) return;
+    if (edits && !window.confirm("重新做一次會蓋掉你校對過的字幕，要繼續嗎？")) return;
+    const s = effectiveMode === "opus" ? makeSetup() : null;
+    if (!s) return start(file, null, null);
+    // 這支影片之前付過錢的：按停止、關掉分頁前、換去做別支之前留下來的
+    const all = (await loadPendings()).filter((p) => sameFile(file, p));
+    const key = transcriptKey(file, s);
+    const prior = all.find((p) => p.key === key) ?? (paid.current?.key === key ? paid.current : null);
+    // 已經送給 AI 寫、但設定和現在不一樣：先問，不要悄悄整份重付
+    const sent = all.find((p) => Object.keys(p.jobs).length && !(p.key === key && sameSetup(p.setup, s)));
+    if (sent) {
+      if (window.confirm("這支影片上次已經送去給 AI 寫了，但現在的設定和上次不一樣。\n\n按「確定」：照上次的設定接著拿，不用再付這部分的錢。\n按「取消」：照現在的設定重新做，要重新付錢。")) return resumePending(sent, file);
+      await withRunLock(file, () => discard(sent)).catch(() => {});
+    }
+    await start(file, s, prior && prior.key === sent?.key ? { key: prior.key, got: prior.got } : prior);
+  }
+  const refreshHalfway = () => void loadPendings().then((p) => !gone.current && setHalfway(p));
 
   /** 校對步驟按「重新交給 AI」：用已經轉錄好的結果，照現在的斷句設定重新對齊、重聽、判斷（不再轉錄） */
   async function rerunClaude(): Promise<void> {
@@ -888,16 +1096,34 @@ export default function Transcribe() {
     const ctrl = new AbortController();
     abort.current = ctrl;
     setError(null);
+    // 重寫可能要等很久：停在準備頁，校對頁先不能改（改了也會被新的蓋掉）
+    go(1);
+    rewriting.current = true;
+    let ok = false;
     try {
       const pcm = await decode();
-      // 存檔太大時沒有存轉錄的原始結果：那就重新轉錄
-      const hasRaw = result.words.length > 0 || result.segments.length > 0;
-      if (await runNew(pcm, ctrl, hasRaw ? { main: result, second, ...(episode ? { heard: episode.lines } : {}) } : null)) go(PROOF);
+      const s = makeSetup();
+      // 存檔太大時沒有存轉錄的原始結果：那就重新轉錄。這次轉錄用過的（result 已經轉成繁體）當成付過錢的
+      const hasRaw = !!file && (result.words.length > 0 || result.segments.length > 0);
+      const prev = (runMeta?.settings.services as { second?: { provider: string; model: string } | null } | undefined)?.second;
+      if (second && prev) s.second = { id: prev.provider as ProviderId, model: prev.model };
+      const key = file ? `${transcriptKey(file, s)}#rewrite` : "";
+      const prior: Prior | null =
+        paid.current?.key === key && sameSetup(paid.current.setup, s)
+          ? paid.current
+          : hasRaw
+            ? { key, got: { main: result, ...(second ? { second } : {}), ...(episode ? { heard: episode.lines } : {}) } }
+            : null;
+      if (file) ok = await withRunLock(file, () => runNew(file, pcm, ctrl, s, prior));
     } catch (e) {
       if ((e as Error)?.name === "AbortError") setError("已停止。");
-      else setError(friendlyError(e));
+      else setError(/原本的字幕沒有變/.test((e as Error)?.message ?? "") ? (e as Error).message : friendlyError(e));
     } finally {
+      rewriting.current = false;
+      setParked(false);
       setStage(null);
+      refreshHalfway();
+      if (ok) go(PROOF);
     }
   }
 
@@ -913,8 +1139,74 @@ export default function Transcribe() {
   const cues: ProofCue[] = edits ?? autoCues;
   /** 校對頁改了字幕：存下來，新流程同時寫回 LineRecord（改字記成人改的、標記、說話者名字、切開合併） */
   function onCues(next: ProofCue[]) {
+    // 按 Ctrl+Z 退回到某一次改名字之前、或再重做：中文行、原話、馬來文行、名詞表要一起換，不能只換畫面上這一行
+    const undo = renames.current.find((n) => next === n.before.cues);
+    if (undo) return undoRename(undo);
+    const redo = renames.current.find((n) => next === n.after.cues);
+    if (redo) {
+      setEdits(next);
+      setEpisode(redo.after.episode);
+      return;
+    }
     setEdits(next);
     if (newFlow) setEpisode((ep) => (ep ? { ...ep, lines: syncLinesFromCues(ep.lines, next, { row }) } : ep));
+  }
+  // 名字檢查等停下來再算，打字打到一半不要跳
+  const [nameGroups, setNameGroups] = useState<NameGroup[]>([]);
+  useEffect(() => {
+    if (step !== PROOF || running) return setNameGroups([]);
+    const t = setTimeout(() => {
+      const all = glossaryEntries(glossary);
+      const people = [...episodeNames(names), ...all.filter((e) => e.group === "people").flatMap((e) => [e.zh, e.ms])].filter(Boolean);
+      setNameGroups(namesIn(cues.map((c) => c.text), people, all.filter((e) => e.group !== "people").flatMap((e) => [e.zh, e.ms]).filter(Boolean)));
+    }, 400);
+    return () => clearTimeout(t);
+  }, [step, running, cues, names, glossary]);
+  /** 名字整集改寫前後的樣子（復原用）。之後又改了別的就不能整份復原，免得把後來改的一起弄丟 */
+  type Snap = { cues: ProofCue[]; edits: ProofCue[] | null; episode: Episode | null; glossary: Glossary };
+  const renames = useRef<{ before: Snap; after: Snap }[]>([]);
+  const [renamed, setRenamed] = useState<{ cues: ProofCue[] } | undefined>(undefined);
+  function clearRename() {
+    renames.current = [];
+    setRenamed(undefined);
+  }
+  // 離開校對頁（例如去寫馬來文）之後，之前的樣子就不能拿來整份復原了
+  useEffect(() => {
+    if (step !== PROOF) clearRename();
+  }, [step]);
+  /** 名字整集換成正確寫法（不花錢）；要記的話順便加進這個風格的名詞表 */
+  function renameEverywhere(from: string[], to: string, remember: boolean): number {
+    const known = glossaryEntries(glossary).find((e) => e.zh === to);
+    // 換成中文名：馬來文、英文的句子用馬來文寫法，沒有就照原本的
+    const ms = known?.ms || undefined;
+    const next = cues.map((c) => {
+      const name = row === "source" && (c.lang ?? "zh") !== "zh" && isChineseName(to) ? ms : to;
+      return name ? { ...c, text: renameText(c.text, from, name) } : c;
+    });
+    const lines = newFlow && episode ? { ...episode, lines: renameLines(episode.lines, from, to, ms).lines } : episode;
+    let g = glossary;
+    if (remember) {
+      g = mergeEntries(glossary, [{ group: known?.group ?? "people", zh: to, ms: isChineseName(to) && !ms ? from[0] : "", misheard: from }], "merge").glossary;
+      setGlossaryState(g);
+      saveGlossary(presetId, g);
+    }
+    renames.current.push({ before: { cues, edits, episode, glossary }, after: { cues: next, edits: next, episode: lines, glossary: g } });
+    setEpisode(lines);
+    // 人改過的字、角色、對齊過的時間都在 edits 裡，要留著
+    setEdits(next);
+    setRenamed({ cues });
+    return next.filter((c, i) => c.text !== cues[i].text).length;
+  }
+  const canUndoRename = edits !== null && edits === renames.current.at(-1)?.after.cues;
+  function undoRename(n = renames.current.at(-1)) {
+    if (!n) return;
+    setEpisode(n.before.episode);
+    setEdits(n.before.edits ?? n.before.cues);
+    // 名詞表後來又加了別的就不動，只留給人自己改
+    if (glossary === n.after.glossary && glossary !== n.before.glossary) {
+      setGlossaryState(n.before.glossary);
+      saveGlossary(presetId, n.before.glossary);
+    }
   }
   // 輸出用的每句一筆：新流程就是 episode；依停頓斷句從校對頁的句子轉過來（沒有混講時每句都算華文）
   const exportLines = useMemo<LineRecord[]>(
@@ -948,6 +1240,16 @@ export default function Transcribe() {
         ...(rangesText.trim() ? { rangesText } : {}),
       });
       keepFile(file);
+      // 做好的字幕存進去了，才清掉這支影片做到一半的紀錄
+      if (finished.current && sameFile(finished.current, { fileName: file.name, fileSize: file.size, fileModified: file.lastModified })) {
+        finished.current = null;
+        void workStoredFor(file).then(async (ok) => {
+          // 沒真的存進去（空間滿了）：做到一半的紀錄留著，轉錄和 AI 寫好的才不會不見
+          if (!ok) return setError("字幕做好了，但瀏覽器存不下（空間可能滿了）。請先下載，再到「紀錄」刪掉用不到的。");
+          for (const p of await loadPendings()) if (sameFile(file, p)) await discard(p);
+          refreshHalfway();
+        });
+      }
     }, 500);
     return () => clearTimeout(t);
   }, [file, result, second, cues, step, presetId, language, mode, downloaded, script, episode, runMeta, rangesText]);
@@ -960,7 +1262,33 @@ export default function Transcribe() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 還有沒下載的字幕：關閉或離開頁面前提醒（字幕也有自動存，提醒只是保險）
-  useLeaveWarning(running || (!!result && cues.length > 0 && !downloaded));
+  // 已經送出去等 AI 寫的時候可以關掉分頁，回來再接著拿
+  const canLeave = running && parked && kept;
+  const leaveNote = canLeave ? (
+    <Alert kind="info">已經全部送出去了，{wait === "8h" ? "最久 8 小時寫好" : "通常 15–25 分鐘寫好，最久 2 小時"}。可以放著，也可以關掉分頁：回來選同一支影片就會接著拿，不用再付錢。</Alert>
+  ) : running && parked && !kept ? (
+    <Alert kind="warn">已經送出去了，但這個瀏覽器存不下進度（可能是無痕模式或空間滿了）：請不要關掉分頁，關掉就接不回來。</Alert>
+  ) : null;
+  // 切到別頁：這一頁要留著跑完、存好，才不會付了錢卻沒拿到。沒做完也留著，回來才看得到為什麼
+  useEffect(() => {
+    if (running) return setRunState("running");
+    if (getRunState() !== "running") return;
+    if (error && !onThisPage()) return setRunState("failed");
+    const t = setTimeout(() => void workSaved().then(() => getRunState() === "running" && setRunState(onThisPage() ? "off" : "done")), 1500);
+    return () => clearTimeout(t);
+  }, [running, error]);
+  useEffect(() => () => {
+    if (getRunState() === "running") setRunState("off");
+  }, []);
+  // 切到別頁：影片停下來，不要在看不到的地方播
+  useEffect(() => {
+    const on = () => {
+      if (!onThisPage()) top.current?.parentElement?.querySelectorAll<HTMLMediaElement>("video, audio").forEach((m) => m.pause());
+    };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  useLeaveWarning((running && !canLeave) || (!!result && cues.length > 0 && !downloaded));
   useRunSignals(running, stage ? progress : 0, stage, !!error);
   const name = file ? baseName(file.name) : "subtitle";
   /** 到了下載（或交給翻譯）就鎖定原文：鎖定後再改字，翻譯會標成要更新 */
@@ -1023,7 +1351,7 @@ export default function Transcribe() {
   const oldNames = Array.isArray(runMeta?.settings.names) ? (runMeta!.settings.names as string[]) : null;
   const newNames = newFlow && oldNames ? episodeNames(names).filter((n) => !oldNames.includes(n)) : [];
   const canRewrite = newFlow && effectiveMode === "opus" && !!result && (result.words.length > 0 || result.segments.length > 0);
-  const rewriteUsd = composing && composeWith && newFlow ? composeCostFor(episode!.lines.length, runMinutes ?? 0, composeWith.model, { flex: useFlex }) : null;
+  const rewriteUsd = composing && composeWith && newFlow ? composeCostFor(episode!.lines.length, runMinutes ?? 0, composeWith.model, { flex: useFlex, window: useWait ?? undefined }) : null;
   const judged = newFlow ? episode!.lines.filter((l) => l.decision?.by === "opus").length : 0;
   const runWarnings = newFlow ? [...metaWarnings(runMeta), ...(metaStopped(runMeta) ? [metaStopped(runMeta)!] : [])] : [];
   const testRanges = newFlow && episode!.ranges?.length ? episode!.ranges : null;
@@ -1037,7 +1365,7 @@ export default function Transcribe() {
         opus: false,
         // 新流程：Opus 只判斷有疑問的句子（見 cost.ts 的 judgeCost）
         judge: effectiveMode === "opus" && !composing,
-        composer: composing && composeWith ? { model: composeWith.model, label: `邊聽邊寫（${composeWith.label}${useFlex ? "，半價慢速" : ""}）`, flex: useFlex } : null,
+        composer: composing && composeWith ? { model: composeWith.model, label: `邊聽邊寫（${composeWith.label}${useFlex ? "，半價慢速" : useWait ? `，打 ${useWait === "2h" ? 7 : 6} 折` : ""}）`, flex: useFlex, window: useWait ?? undefined } : null,
         mixed,
         terms: provider.supportsTerms && sttTerms.length > 0,
         // 腳本還沒請模型摘要：判斷前會用 Claude Haiku 做一次
@@ -1057,24 +1385,24 @@ export default function Transcribe() {
         estimate({
           minutes: m,
           main: { id: provider.id, model, label: provider.short },
-          second: p === "best" && dual && autoSecondId ? { id: secondProvider.id, model: secondProvider.models[0].id, label: secondProvider.short } : null,
-          third: p === "best" && third && keys.openai ? { id: "openai", model: GPT_TRANSCRIBE_MODEL, label: "GPT Transcribe", share: 1 } : null,
+          second: null,
+          third: p === "best" && third ? { id: "openai", model: GPT_TRANSCRIBE_MODEL, label: "GPT Transcribe", share: 1 } : null,
           opus: false,
-          composer: { model: COMPOSE_PLANS[p].model, label: COMPOSE_PLANS[p].label, flex: p === "saver" && flex },
+          composer: { model: COMPOSE_PLANS[p].model, label: COMPOSE_PLANS[p].label, flex: p === "saver" && flex, window: p === "best" && wait !== "now" ? wait : undefined },
           terms: provider.supportsTerms && sttTerms.length > 0,
         }).total,
     );
   const modeCards: { m: SegMode; plan?: FlowPlan; icon: JSX.Element; label: string; tip: string; price: string; best?: boolean }[] = [
     ...([
-          { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: `錯字最少・三家轉錄，AI 聽著聲音寫${keys.openai ? "" : "・要 OpenAI key，還沒填"}`, price: `連轉錄${planPrice("best")}`, best: true },
-          { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: `價錢約三分之一，錯字多一些${keys.google ? "" : "・要 Gemini key，還沒填"}`, price: `連轉錄${planPrice("saver")}` },
+          { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: `錯字最少・AI 聽著聲音寫`, price: `連轉錄${planPrice("best")}`, best: true },
+          { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: `更便宜，錯字多一些`, price: `連轉錄${planPrice("saver")}` },
         ] as const),
-    { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyLong ? "分步：先定原話版，全中文版另外翻・要 Claude key" : "只判斷有疑問的句子・要 Claude key", price: per((m) => judgeCost(m, judgeWith)) },
+    { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyLong ? "分步：先定原話版，全中文版另外翻" : "只判斷有疑問的句子", price: per((m) => judgeCost(m, judgeWith)) },
     { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "在你的電腦上算，馬上好", price: "免費" },
   ];
   // 只擺最準確和平衡兩張；分步和依停頓收在「其他做法」，選著其中一個時自動打開
   const otherCards = modeCards.filter((o) => o.plan !== "best" && o.plan !== "saver");
-  const otherPicked = otherCards.some((o) => mode === o.m && (!o.plan || plan === o.plan));
+  const otherPicked = otherCards.some((o) => mode === o.m && (!o.plan || shownPlan === o.plan));
   const otherOpen = showOther || otherPicked;
   const shownCards = !otherOpen ? modeCards.filter((o) => !otherCards.includes(o)) : modeCards;
 
@@ -1098,7 +1426,48 @@ export default function Transcribe() {
 
       {step === 1 && (
         <section className="card wizard-card" aria-label="準備">
-          {resume && (
+          {!running &&
+            halfway
+              .filter((p) => !file || sameFile(file, p))
+              .map((p) => {
+                const jobs = Object.values(p.jobs);
+                const ready = p.parked && jobs.length > 0 && jobs.every((j) => j.text !== undefined);
+                return (
+                  <div className="resume-card" role="status" key={p.key}>
+                    <p>
+                      <strong>{ready ? "AI 已經寫好了，要拿回來嗎？" : "上次做到一半，要接著做嗎？"}</strong>
+                      <br />
+                      {p.fileName}・{p.parked ? "已經送去給 AI 寫了，接著做不用再付錢" : jobs.length ? "已經轉錄好、AI 寫了一部分，接著做只付剩下的" : "已經轉錄好，接著做不用再付轉錄的錢"}
+                    </p>
+                    <div className="actions">
+                      {file ? (
+                        <button className="btn primary" onClick={() => resumePending(p, file)}>
+                          接著做
+                        </button>
+                      ) : (
+                        <label className="btn primary">
+                          選同一支影片，接著做
+                          <input
+                            type="file"
+                            hidden
+                            aria-label="選同一支影片，接著做"
+                            accept="audio/*,video/*,.mp3,.m4a,.wav,.mp4,.mov,.webm,.ogg,.flac"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              if (f) resumePending(p, f);
+                            }}
+                          />
+                        </label>
+                      )}
+                      <button className="btn" onClick={() => void dropPending(p)}>
+                        不用了
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+          {resume && !running && (
             <div className="resume-card" role="status">
               <p>
                 <strong>要接著上次的工作嗎？</strong>
@@ -1183,7 +1552,8 @@ export default function Transcribe() {
               <div>
                 <div className="mode-cards" role="radiogroup" aria-label="斷句方式">
                   {shownCards.map((o) => {
-                    const on = mode === o.m && (!o.plan || plan === o.plan);
+                    const on = mode === o.m && (!o.plan || shownPlan === o.plan);
+                    const lack = o.plan && !on && !keys[planKey(o.plan)] ? KEY_NAME[planKey(o.plan)] : null;
                     return (
                       <button key={o.plan ?? o.m} type="button" role="radio" aria-checked={on} className={`mode-card ${on ? "selected" : ""}`} onClick={() => pickMode(o.m, o.plan)} disabled={running}>
                         {o.icon}
@@ -1192,7 +1562,10 @@ export default function Transcribe() {
                             {o.label}
                             {o.best && <span className="pill accent">推薦</span>}
                           </span>
-                          <small>{o.tip}</small>
+                          <small>
+                            {o.tip}
+                            {lack && `・要 ${lack} key`}
+                          </small>
                           <small className="price">{o.price}</small>
                         </span>
                       </button>
@@ -1207,6 +1580,12 @@ export default function Transcribe() {
                       <small>同一個模型、一樣準，但要等比較久（每 4 分鐘影片可能等 1–15 分鐘）。要 Gemini 付費額度；太擠會自動改回原價。</small>
                     </span>
                   </label>
+                )}
+                {mode === "opus" && shownPlan === "best" && (
+                  <div className="wait-pick">
+                    <Segmented label="什麼時候要" value={wait} onChange={setWait} disabled={running} options={WAITS} />
+                    <small className="hint">{WAITS.find((w) => w.value === wait)!.hint}</small>
+                  </div>
                 )}
                 {!otherPicked && (
                   <button type="button" className="link-btn" aria-expanded={otherOpen} onClick={() => setShowOther(!otherOpen)} disabled={running}>
@@ -1431,7 +1810,7 @@ export default function Transcribe() {
                 <span className="option-label">在講什麼</span>
                 <input value={topic} onChange={(e) => setTopic(e.target.value)} disabled={running} placeholder="一句話說這支影片的內容（可以不填），例如：各族怎麼約會、守不守時" aria-label="這支影片在講什麼" />
               </div>
-              {compare && (
+              {compare && !composing && (
                 <div className="option-row">
                   <span className="option-label">參考</span>
                   <label className="switch-row">
@@ -1582,9 +1961,10 @@ export default function Transcribe() {
           </Advanced>
 
           <NeedKeys
-            ids={[
+            ids={[...new Set([
               ...(provider.needsEndpoint ? [provider.keyId, "azureEndpoint" as const] : [provider.keyId]),
-            ]}
+              ...(lackAi ? [planKey(wantPlan)] : []),
+            ])]}
           />
           {fallbackNotes.map((n) => (
             <p key={n} className="fallback-note">
@@ -1592,9 +1972,10 @@ export default function Transcribe() {
             </p>
           ))}
           <CostLine minutes={runMinutes} cost={cost} providers={[...new Set<ProviderId>([provider.id, ...(useDual ? [secondProvider.id] : []), ...(useThird ? (["openai"] as ProviderId[]) : [])])]} />
-          {running && <RunSteps stage={runStage} progress={progress} label={stage ?? ""} third={useThird || !!listenBy} write={effectiveMode === "opus" ? (composing ? "AI 寫字幕" : "Claude 判斷") : null} />}
+          {running && <RunSteps canLeave={canLeave} stage={runStage} progress={progress} label={stage ?? ""} third={useThird || !!listenBy} write={effectiveMode === "opus" ? (composing ? "AI 寫字幕" : "Claude 判斷") : null} />}
+          {leaveNote}
           {error && <Alert kind="error">{error}</Alert>}
-          {paidNote && !running && <Alert kind="info">已經轉錄好的部分有留著。不改設定再按一次「開始做字幕」會接著做，那部分不用再付錢（關掉分頁就沒有了）。</Alert>}
+          {paidNote && !running && <Alert kind="info">已經轉錄好的部分有留著。不改設定再按一次「開始做字幕」會接著做，那部分不用再付錢。</Alert>}
           {canRewrite && !running && (
             <div className="rewrite-card">
               <span>
@@ -1681,9 +2062,11 @@ export default function Transcribe() {
               </button>
             </Alert>
           )}
+          <NamesPanel groups={nameGroups} onRename={renameEverywhere} canUndo={canUndoRename} onUndo={() => undoRename()} disabled={running} />
           {running && (
             <div className="rerun-progress">
               <Progress value={progress} label={stage ?? ""} />
+              {leaveNote}
               <button className="btn small" onClick={() => abort.current?.abort()}>
                 停止
               </button>
@@ -1706,6 +2089,7 @@ export default function Transcribe() {
             cutScan={cutScan}
             autoAlign={autoCutAlignOf(preset)}
             fresh={edits === null}
+            changed={renamed}
             glossary={glossary}
             onAddGlossary={(g) => {
               // 校對時人手改的名詞：加進這個風格的名詞表，下一集轉錄和校對沿用

@@ -29,7 +29,7 @@ export type FlagContext = {
 };
 
 // 不是人名的大寫英文字（句首大寫的常見字、節目常講的詞）
-const COMMON_CAPITALIZED = new Set(
+export const COMMON_CAPITALIZED = new Set(
   "i im i'm ok okay yes no oh hi hello bye sorry thank thanks wow what why how when where who the a and but so my you we they he she it is are was not do don't can like just really very yeah ya lah la loh meh leh wah aiyo alamak boleh tak apa saya awak kita kami dia mereka ini itu dan atau ada nak mahu dah sudah jom betul terima kasih selamat pagi malam hari raya cina melayu india jawa iban malaysia malaysian malaysians malay malays chinese indian indians kuala lumpur singapore taiwan"
     .split(" "),
 );

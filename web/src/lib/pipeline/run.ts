@@ -6,7 +6,7 @@ import type { CandidateSource, ClipTranscript, Episode, LineRecord, RunResult, S
 import { attachClip, attachHeard, attachTranscript, buildLines } from "./align";
 import { type ClipOptions as PickOptions, type ThirdClip, coverWindows, markDivergence, pickThirdClips } from "./diverge";
 import { computeFlags, isHighRisk } from "./flags";
-import { applyGlossary, replaceTerms } from "./glossaryLayer";
+import { applyGlossary, replaceTerms, rulesFor } from "./glossaryLayer";
 import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
 import type { NormalizeOptions } from "./normalize";
 import { collapseRepeats, collapseWords, convertWords, tidyWords } from "./words";
@@ -148,6 +148,7 @@ export type PipelineOptions = {
     second?: ChunkResult | null;
     /** 上次跑完的句子：斷句完全一樣時，沿用裡面第三家和重聽的候選，只重新判斷 */
     heard?: LineRecord[] | null;
+    thirdDone?: boolean;
   };
   /** 花錢轉錄好一家就回報一次：之後失敗或按停止，下次可以放進 reuse 接著做，不用再付轉錄費 */
   onCheckpoint?: (c: PipelineCheckpoint) => void;
@@ -160,7 +161,7 @@ export type PipelineOptions = {
 };
 
 /** 已經付過錢的結果（main、second 是轉繁體前的原始結果，直接放進 reuse 就好） */
-export type PipelineCheckpoint = { main?: ChunkResult; second?: ChunkResult; heard?: LineRecord[] };
+export type PipelineCheckpoint = { main?: ChunkResult; second?: ChunkResult; heard?: LineRecord[]; /** 第三家已經聽過（就算有幾段失敗也不再聽，字一變就接不上送出去的工作） */ thirdDone?: boolean };
 
 export type PipelineRun = {
   /** 結果檔（不含任何 key） */
@@ -238,12 +239,12 @@ export function fixTerms(lines: LineRecord[], replacements: [string, string][], 
   return lines.map((l) => {
     if (l.decision?.by === "human") return l;
     // 換過的字再清一次，中文和英文之間的空格才會對
-    const fix = (t: string, clean: (x: string) => string) => {
-      const r = replaceTerms(t, replacements);
+    const fix = (t: string, rules: [string, string][], clean: (x: string) => string) => {
+      const r = replaceTerms(t, rules);
       return r.used.length ? clean(r.text) : t;
     };
-    const zh = l.zh ? fix(l.zh.text, (x) => cleanText(x, "ccy")) : null;
-    const source = fix(l.source, (x) => cleanForLang(x, punct, l.lang));
+    const zh = l.zh ? fix(l.zh.text, replacements, (x) => cleanText(x, "ccy")) : null;
+    const source = fix(l.source, rulesFor(l.lang, replacements), (x) => cleanForLang(x, punct, l.lang));
     return zh === (l.zh?.text ?? null) && source === l.source ? l : { ...l, source, ...(l.zh ? { zh: { ...l.zh, text: zh! } } : {}) };
   });
 }
@@ -290,10 +291,22 @@ export function decideWithoutJudge(lines: LineRecord[], normalize: NormalizeOpti
  * 有給 composer 時，3 之後直接一次寫定稿（compose.ts），不重聽、不判斷：全中文版寫進每句的 zh，沒把握的句子標成要確認。
  * 每一步跑完記下階段雜湊（stages.ts）和用量；預算上限：下一步估計會超過就停，後面花錢的步驟都不跑，回傳已完成的部分。
  */
+/**
+ * 匯出時序列沒收尾，最後常常留好幾分鐘靜音（第二集多了 5 分鐘）：轉錄照長度收錢，靜音不送。
+ * 最後有聲音的地方再留 2 秒；靜音不到 10 秒就不用切。
+ */
+export function trimTail(pcm: Float32Array, rate: number): Float32Array {
+  let end = pcm.length;
+  while (end > 0 && Math.abs(pcm[end - 1]) < 0.003) end--;
+  const keep = Math.min(pcm.length, end + rate * 2);
+  return end > 0 && pcm.length - keep > rate * 10 ? pcm.subarray(0, keep) : pcm;
+}
+
 export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts: PipelineOptions = {}): Promise<PipelineRun> {
   const rate = input.sampleRate ?? TARGET_SAMPLE_RATE;
+  const heardPcm = trimTail(input.pcm, rate);
   const ranges = opts.ranges?.length ? opts.ranges : null;
-  const seconds = ranges ? rangesSeconds(ranges) : input.pcm.length / rate;
+  const seconds = ranges ? rangesSeconds(ranges) : heardPcm.length / rate;
   const minutes = seconds / 60;
   const warnings: string[] = [];
   const usage: RunResult["usage"] = [...(opts.priorUsage ?? [])];
@@ -360,14 +373,14 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const [mainRaw0, secondRaw0] = await Promise.all([
     reuseMain
       ? Promise.resolve(reuseMain)
-      : deps.main.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[0] = f), report()) }).then((r) => {
+      : deps.main.run(heardPcm, ranges, { signal, onProgress: (f) => ((prog[0] = f), report()) }).then((r) => {
           if (r.words.length || r.segments.length) opts.onCheckpoint?.({ main: r });
           return r;
         }),
     reuseSecond
       ? Promise.resolve(reuseSecond)
       : secondSpec
-        ? secondSpec.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[1] = f), report()) }).then((r) => {
+        ? secondSpec.run(heardPcm, ranges, { signal, onProgress: (f) => ((prog[1] = f), report()) }).then((r) => {
             opts.onCheckpoint?.({ second: r });
             return r;
           }).catch((e: unknown) => {
@@ -420,7 +433,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
 
   // ---------- 3. 第三家 ----------
   const thirdClips: { start: number; end: number; targetIds: string[]; text?: string; error?: string }[] = [];
-  const hadThird = sameCut && lines.some((l) => l.candidates.some((c) => c.source === "third"));
+  const hadThird = sameCut && (!!opts.reuse?.thirdDone || lines.some((l) => l.candidates.some((c) => c.source === "third")));
   if (deps.third && !hadThird) {
     check();
     const single = !secondRaw;
@@ -471,8 +484,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         lines = markHintOnly(lines, hints, norm);
         lines = computeFlags(lines, flagCtx());
         usage.push({ provider: deps.third.provider, model: deps.third.model, stage: "relisten", seconds: Math.round(out.seconds * 10) / 10, costUsd: out.costUsd });
-        // 有幾段沒聽到就不留：留了下次會當成聽過，不再補聽
-        if (!out.failures.length) opts.onCheckpoint?.({ heard: lines });
+        // 有幾段沒聽到也留：整段重聽要再付一次，而且字一變，送去給 AI 寫的那幾批就接不上、也要重付
+        opts.onCheckpoint?.({ heard: lines, thirdDone: true });
         done("relisten");
       }
     }
@@ -528,11 +541,13 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         toTraditional: input.writing !== "general" || toTrad ? deps.toTraditional : undefined,
         ...(input.writing === "general" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
         variants: input.variants,
+        fullPriceOk: fits(c.estimate(lines.length, minutes, true)),
         signal,
         onProgress: (d, t) => progress("judge", label, t ? d / t : 1),
       });
       lines = fixTerms(out.lines, replacements, segment.punct);
       usage.push({ provider: c.provider, model: c.model, stage: "judge", inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, costUsd: out.usage.costUsd });
+      if (out.fullPrice) warnings.push(`打折的通道這次不能用，有 ${out.fullPrice} 批照原價請 AI 寫。`);
       const lost = out.failures.reduce((s, f) => s + f.ids.length, 0);
       if (lost) warnings.push(`有 ${lost} 句沒有寫成，先用主稿的寫法並標成要確認：${out.failures.find((f) => f.ids.length)!.message}`);
       for (const f of out.failures) if (!f.ids.length) warnings.push(f.message);

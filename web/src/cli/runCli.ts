@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TARGET_SAMPLE_RATE } from "../lib/audio";
-import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, formatEntryLine, glossaryRules, parseGlossaryFile } from "../lib/glossary";
+import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, formatEntryLine, glossaryRules, parseGlossaryFile, defaultGlossary, glossaryEntries } from "../lib/glossary";
 import { type KeySet, MissingKeyError, type RunDeps, createDeps, estimateRun, type FlowPlan, PLAN_LABEL, pickPlan } from "../lib/pipeline/deps";
 import { type PipelineInput, type PipelineRun, expandTranscript, finishLines, runPipeline } from "../lib/pipeline/run";
 import { readThrough } from "../lib/pipeline/readthrough";
@@ -50,7 +50,7 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
   --glossary 名詞檔.json 或 .csv        Audit 網頁版匯出的專有名詞檔
   --script 腳本.txt／.md／.docx        這集的腳本（只抽名詞和摘要，不會照腳本改字幕）
   --plan best                           怎麼定案（CCY 長影片預設 best；缺 key 時自動換）：
-                                        best  最準確：三家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
+                                        best  最準確：兩家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
                                         saver 平衡：價錢約三分之一，只用主稿，Gemini 聽著聲音直接寫出全中文版
                                         steps 分步的流程：重聽、Claude 判斷、通讀，先出原話版；全中文版另外用 --translate 翻
   --flex                                不趕時間：平衡的 Gemini 走半價慢速通道（要付費額度；滿了自動改走原價）
@@ -480,11 +480,12 @@ export function glossaryFromFile(text: string): { glossary: Glossary; entries: G
 }
 
 /** 讀名詞檔、這集人名、腳本（腳本只用程式抽詞，不花錢） */
-export async function loadEpisodeInputs(a: Pick<CliArgs, "glossary" | "script" | "names">, read: (p: string) => Uint8Array, exists: (p: string) => boolean): Promise<EpisodeInputs> {
+export async function loadEpisodeInputs(a: Pick<CliArgs, "glossary" | "script" | "names"> & { preset?: PresetId }, read: (p: string) => Uint8Array, exists: (p: string) => boolean): Promise<EpisodeInputs> {
   const notes: string[] = [];
   const text = (p: string) => decodeText(read(p));
-  let glossary = Object.fromEntries(GROUPS.map((g) => [g, ""])) as Glossary;
-  let entries: GlossaryEntry[] = [];
+  // 沒給名詞檔就用這個風格的預設名單，和網站一樣（少了它，「種族奇事」會寫成「種族歧視」）
+  let glossary = a.preset ? defaultGlossary(a.preset) : (Object.fromEntries(GROUPS.map((g) => [g, ""])) as Glossary);
+  let entries: GlossaryEntry[] = glossaryEntries(glossary);
   if (a.glossary) {
     if (!exists(a.glossary)) throw new Error(`找不到名詞檔 ${a.glossary}`);
     const g = glossaryFromFile(text(a.glossary));

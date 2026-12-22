@@ -297,7 +297,7 @@ describe("命令列跑一次", () => {
       expect(run.settings.scriptSummaryBy).toBe("claude-haiku-5-5");
       expect(run.settings.organizeScript).toBe(true);
       // 評分用的人名只有使用者給的
-      expect(run.settings.names).toEqual(["阿明"]);
+      expect(run.settings.names).toEqual(["阿明", "小胖", "Lim Li"]);
       // 主稿收到整理後的名詞
       const el = ff.calls.find((c) => c.url.includes("elevenlabs"))!;
       expect((el.body as FormData).getAll("keyterms")).toEqual(expect.arrayContaining(["meimei", "aming", "nasi lemak"]));

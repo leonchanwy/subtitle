@@ -24,7 +24,7 @@ import {
 import { setKey, clearKeys } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
 import { kvDelete, kvGet, kvList, kvSet, localStorageBackend, memoryBackend, setBackend } from "../lib/store";
-import { LEGACY_KEY, WORK_KEY, clearWork, hydrateWork, loadWork, markDownloaded, saveWork, workSaved } from "../lib/work";
+import { LEGACY_KEY, WORK_KEY, clearWork, hydrateWork, loadWork, markDownloaded, saveWork, workSaved, workStoredFor } from "../lib/work";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 window.scrollTo = () => {};
@@ -43,6 +43,23 @@ afterEach(async () => {
   clearWork();
   await workSaved();
   setBackend(null);
+});
+
+describe("自動存檔只有一格", () => {
+  it("換做別支影片時，上一支還沒下載就先放進紀錄；下載過的、同一支影片不重複放", async () => {
+    saveWork(work);
+    saveWork({ ...work, cues: cues(2) });
+    await workSaved();
+    expect(await listHistory()).toHaveLength(0);
+    saveWork({ ...work, fileName: "ep2.mp4", fileSize: 2, downloaded: true });
+    await workSaved();
+    expect((await listHistory()).map((e) => [e.sourceName, e.lines])).toEqual([["ep1.mp4", 2]]);
+    saveWork({ ...work, fileName: "ep3.mp4", fileSize: 3 });
+    await workSaved();
+    expect(await listHistory()).toHaveLength(1);
+    expect(await workStoredFor(new File(["xxx"], "ep3.mp4", { lastModified: 1 }))).toBe(true);
+    expect(await workStoredFor(new File(["x"], "別支.mp4", { lastModified: 1 }))).toBe(false);
+  });
 });
 
 describe("儲存層", () => {

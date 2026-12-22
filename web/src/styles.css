@@ -3022,3 +3022,59 @@ button.check-item:hover {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+
+/* 校對頁：這集的名字 */
+.names-check {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.names-check summary {
+  cursor: pointer;
+}
+.names-check .learn-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.names-forms {
+  flex: 1 1 220px;
+}
+.names-fix {
+  display: flex;
+  flex: 1 1 260px;
+  gap: 8px;
+}
+.names-fix input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 準備頁：什麼時候要（越能等越便宜） */
+.wait-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 12px 0 4px;
+}
+
+.names-done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 0 0 8px;
+}
+.names-forms .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.names-forms small {
+  display: block;
+  color: var(--muted);
+}

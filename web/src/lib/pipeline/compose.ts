@@ -3,6 +3,7 @@
 // 時間碼照主稿的斷句，模型只能一行對一行地寫，不能改時間；程式負責切聲音、編號、檢查漏行、標點和用字表。
 import { getClientOverrides } from "../llm";
 import { composeCostFor, composeModelCost } from "../cost";
+import { type Sent, backgroundJobs } from "./background";
 import { finishZhMeaning, ZH_WORDS } from "../zhms";
 import { cjkNumber, compareTokens, normalizeForCompare } from "./normalize";
 import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, LABEL, type Label, clock } from "./judge";
@@ -25,6 +26,11 @@ export type ComposeContext = {
   /** 一般寫法：標點怎麼寫、這個風格的規則 */
   punct?: PunctMode;
   style?: string[];
+  /**
+   * 省錢的寫法：A 先由程式照字幕寫法整理好，模型只寫要改的行（輸出是輸入的 5 倍價，照抄的行不用付錢），
+   * 各批同時送，不等前一批寫完。
+   */
+  lean?: boolean;
 };
 
 /** ccy：全部寫成中文，寫進 zh；general：照講的語言寫，直接寫進原文，不套任何節目的規則 */
@@ -33,6 +39,8 @@ export type Writing = "ccy" | "general";
 /** 一批最多這麼多句、這麼多秒的聲音；前面帶已經寫好的、後面帶還沒寫的幾句當前後文 */
 export const COMPOSE_BATCH = 200;
 export const COMPOSE_SECONDS = 240;
+/** 省錢的寫法同時送幾批 */
+const LEAN_PARALLEL = 4;
 const BEFORE = 20;
 const AFTER = 8;
 
@@ -64,7 +72,7 @@ function generalPrompt(ctx: ComposeContext): string {
     "8. 數字和金額照各家的寫法，整集一致；不要換算，也不要自己加貨幣符號。",
     ...(ctx.style?.length ? ["", "這個風格另外的規則：", ...ctx.style.map((s) => `- ${s}`)] : []),
     "",
-    ...LINE_RULES,
+    ...(ctx.lean ? LEAN_RULES : LINE_RULES),
   ];
   return withTerms(out, ctx);
 }
@@ -90,10 +98,23 @@ export function composeSystemPrompt(ctx: ComposeContext): string {
     "   用詞統一：丈夫寫老公、妻子寫老婆；form 1 到 form 5 寫中一到中五（獨中生講高一、高二就照寫）；眼鏡、頭巾、帽子、手錶用「戴」，隨身拿著用「帶」。",
     "8. 不管是人、動物還是東西都寫「他」。問句用全形？；不要逗號和句號，停頓用一個空格。中文和英文、數字之間空一格。",
     "",
-    ...LINE_RULES,
+    ...(ctx.lean ? LEAN_RULES : LINE_RULES),
   ];
   return withTerms(out, ctx);
 }
+
+/** 只寫要改的行（ComposeContext.lean） */
+const LEAN_END = "完";
+const LEAN_RULES = [
+  "只寫要改的行：",
+  "9. A 已經由程式照上面的格式整理過。每一行都要聽，A 可以直接當這一行的字幕時，這一行不要寫；A 有任何地方要改（聽錯、漏字、多字、還有外文、價錢的寫法、口吃重複、用詞不對），就寫出改好的整行。",
+  "   不能把兩行合併。上一行結尾或下一行開頭的字放錯行時，可以移到對的那一行，兩行都要寫出來。",
+  "10. 只有雜音、沒有意思的單獨語助詞（嗯、呃），那一行寫「-」。",
+  "11. 沒把握的行（幾家都講不通、人名對不上、意思是猜的），就算不改也要寫出來，編號後面加「?」。只標真的需要人聽一次的。",
+  "",
+  "輸入格式：編號、說話者，接著是各家聽到的。幾家一樣時代號寫在一起，例如「12 S1 AB我們去買菜 ┃ C我們去賣菜」。",
+  `輸出格式：一行一句「編號|字幕」，沒把握的寫「編號?|字幕」。只輸出要改的行，不要解釋。全部看完後，最後一行寫「${LEAN_END}」。`,
+];
 
 /** 兩套寫法共用：一行對一行、輸入和輸出的格式 */
 const LINE_RULES = [
@@ -115,12 +136,12 @@ function withTerms(out: string[], ctx: ComposeContext): string {
 const key = (s: string) => compareTokens(s).join("");
 
 /** 一句的題目：寫法一樣的幾家合在一起 */
-export function composeRow(n: number, l: LineRecord, sources: CandidateSource[], speaker: string | null): string {
+export function composeRow(n: number, l: LineRecord, sources: CandidateSource[], speaker: string | null, sameKey: (s: string) => string = key): string {
   const groups: { labels: Label[]; text: string; key: string }[] = [];
   for (const s of sources) {
     const text = l.candidates.find((c) => c.source === s)?.text.trim() ?? "";
     if (!text) continue;
-    const k = key(text);
+    const k = sameKey(text);
     const same = groups.find((g) => g.key === k);
     if (same) same.labels.push(LABEL[s]);
     else groups.push({ labels: [LABEL[s]], text: text.replace(/\s+/g, " "), key: k });
@@ -153,6 +174,31 @@ export type ComposeUsage = { inputTokens: number; outputTokens: number; cachedTo
  * 回傳的 flex 是對方實際用的通道（沒說就當原價，費用寧可多算）。
  */
 export type ComposeAsk = (req: { system: string; user: string; wav?: string; cache?: boolean; flex?: boolean }) => Promise<{ text: string; cacheWriteTokens?: number; flex?: boolean } & Omit<ComposeUsage, "costUsd" | "cacheWriteTokens">>;
+type Reply = Awaited<ReturnType<ComposeAsk>>;
+
+/** OpenAI 的背景折扣（background.ts）：同一個模型，願意等就便宜 */
+export type ComposeWindow = "2h" | "8h";
+/** 背景折扣：付原價的幾成（OpenAI 價格頁，2026-12-22 查；2h 那檔整集實測 16–23 分鐘回來，8h 那檔等了 50 分鐘以上還在排） */
+export const WINDOW_RATE: Record<ComposeWindow, number> = { "2h": 0.7, "8h": 0.6 };
+
+/** 送出去的一批：只有 id 是還在等；有 text 是已經拿回來（錢付過了，下次直接用） */
+export type SavedJob = { id: string; window: ComposeWindow; text?: string; inputTokens?: number; outputTokens?: number };
+
+/** 存著上次送出去的工作，但句子對不上（例如網站更新過斷句）：先停下來說，不要悄悄再付一次 */
+export class StaleJobsError extends Error {
+  constructor() {
+    super("這次的斷句和上次送出去的不一樣，上次請 AI 寫的用不上，已經取消。再按一次開始會重新送出，寫字幕那部分要重新付錢；轉錄好的不用。");
+    this.name = "StaleJobs";
+  }
+}
+/** 送得出去、讀不回來：停下來，工作留著。改走原價會變成付兩次 */
+export class UnreadableJobsError extends Error {
+  constructor(status: number) {
+    super(`OpenAI 不讓這把 key 讀回寫好的字幕（${status}）。字幕還留在 OpenAI：請檢查 key 有沒有填對、有沒有限制權限，換好再按開始，會接著拿，不用重付。`);
+    this.name = "UnreadableJobs";
+  }
+}
+const stops = (e: unknown) => e instanceof StaleJobsError || e instanceof UnreadableJobsError || (e as Error)?.name === "AbortError";
 
 export class ComposeError extends Error {
   /** 重試也不會好（key 不對、格式不收、額度用完）：整集都停，不再一批一批試 */
@@ -181,6 +227,24 @@ function httpError(provider: ComposeProvider, status: number, message: string): 
 }
 
 /** 呼叫能聽聲音的模型：OpenAI 走 Responses API（GPT-6.3 Astra），Google 走 generateContent */
+/** 送給 OpenAI 的內容。background 有給就走背景折扣（要存在對方那裡才拿得回來，見 background.ts） */
+function openAiBody(q: { system: string; user: string; wav?: string }, x: { model: string; effort?: ComposeEffort; plain?: boolean; cache?: boolean; background?: ComposeWindow }) {
+  return {
+    model: x.model,
+    store: !!x.background,
+    reasoning: { effort: x.effort ?? "low" },
+    ...(x.background ? { background: true, service_tier: "default", background_options: { completion_window: x.background } } : {}),
+    // 沒指定的話，OpenAI 會把整份輸入（連聲音）寫進快取，收 1.25 倍，但每批聲音不同、根本用不到。
+    // 所以只在固定的系統提示後面放一個快取點：第一批寫、後面幾批讀（0.05 倍）。
+    // 系統提示要放在 developer 訊息裡，instructions 排在 input 後面，存不進快取。
+    ...(x.plain ? {} : { prompt_cache_options: { mode: "explicit" } }),
+    input: [
+      { role: "developer", content: [{ type: "input_text", text: q.system, ...(x.cache && !x.plain ? { prompt_cache_breakpoint: { mode: "explicit" } } : {}) }] },
+      { role: "user", content: [...(q.wav ? [{ type: "input_audio", audio_url: `data:audio/wav;base64,${q.wav}` }] : []), { type: "input_text", text: q.user }] },
+    ],
+  };
+}
+
 export function composeAsk(o: { apiKey: string; model: string; effort?: ComposeEffort; signal?: AbortSignal }): ComposeAsk {
   const provider = providerOf(o.model);
   // OpenAI 不收快取參數時，這一集剩下的都不帶，改回最基本的送法（貴一點，但不會做不出來）
@@ -208,19 +272,7 @@ export function composeAsk(o: { apiKey: string; model: string; effort?: ComposeE
         : [
             "https://api.openai.com/v1/responses",
             { Authorization: `Bearer ${o.apiKey}` },
-            {
-              model: o.model,
-              store: false,
-              reasoning: { effort: o.effort ?? "low" },
-              // 沒指定的話，OpenAI 會把整份輸入（連聲音）寫進快取，收 1.25 倍，但每批聲音不同、根本用不到。
-              // 所以只在固定的系統提示後面放一個快取點：第一批寫、後面幾批讀（0.05 倍）。
-              // 系統提示要放在 developer 訊息裡，instructions 排在 input 後面，存不進快取。
-              ...(plain ? {} : { prompt_cache_options: { mode: "explicit" } }),
-              input: [
-                { role: "developer", content: [{ type: "input_text", text: system, ...(cache && !plain ? { prompt_cache_breakpoint: { mode: "explicit" } } : {}) }] },
-                { role: "user", content: [...(wav ? [{ type: "input_audio", audio_url: `data:audio/wav;base64,${wav}` }] : []), { type: "input_text", text: user }] },
-              ],
-            },
+            openAiBody({ system, user, wav }, { model: o.model, effort: o.effort, plain, cache }),
           ];
     try {
       const res = await f(url as string, { method: "POST", headers: { ...(headers as Record<string, string>), "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal });
@@ -263,6 +315,13 @@ function readGemini(raw: unknown) {
   };
 }
 
+/** 模型拒絕回答時的說明 */
+function refusalOf(raw: unknown): string {
+  const d = raw as { output?: { content?: { refusal?: string }[] }[] };
+  const why = (d.output ?? []).flatMap((x) => x.content ?? []).find((c) => c.refusal)?.refusal;
+  return why ? `OpenAI 不願意寫這一段：${why.slice(0, 160)}` : "";
+}
+
 function readOpenAi(raw: unknown) {
   const d = raw as { output?: { type?: string; content?: { text?: string }[] }[]; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number } } };
   return {
@@ -289,13 +348,25 @@ export type ComposeOptions = ComposeContext & {
   only?: string[];
   /** Gemini 走半價慢速通道；通道滿了或太久沒回，這一批起改走原價 */
   flex?: boolean;
+  /** OpenAI 走背景折扣：各批同時送，等對方做完（見 WINDOW_RATE） */
+  window?: ComposeWindow;
+  /** 上次送出去的（批次的指紋 → 編號或已經拿回來的字）；用得上就直接拿，不重送、不重付 */
+  jobs?: Record<string, SavedJob>;
+  /** 送出去、拿回來都回報；null 是這批不用留了（取消、失敗、過期） */
+  onJob?: (batch: string, job: SavedJob | null) => void;
+  /** 每一批都送出去、而且沒有別的請求在跑：這時候關掉分頁不會白付錢 */
+  onParked?: (parked: boolean) => void;
+  /** 折扣通道不能用時，照原價會不會超過費用上限；false 就不送 */
+  fullPriceOk?: boolean;
+  /** 一批寫完再送下一批，讓後面看得到前面寫好的（實驗用） */
+  inOrder?: boolean;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
   ask?: ComposeAsk;
   sleep?: (ms: number) => Promise<void>;
 };
 
-export type ComposeOutcome = { lines: LineRecord[]; asked: number; missing: string[]; unsure: number; failures: { ids: string[]; message: string }[]; usage: ComposeUsage };
+export type ComposeOutcome = { lines: LineRecord[]; asked: number; missing: string[]; unsure: number; failures: { ids: string[]; message: string }[]; usage: ComposeUsage; /** 折扣通道不能用、改照原價送的批數 */ fullPrice: number };
 
 /**
  * 原話版：從候選裡選最像定稿的那一家（模型只寫了中文，原話留給原話版和馬來文翻譯用）。
@@ -381,6 +452,17 @@ export function unheardNumber(l: Pick<LineRecord, "candidates" | "lang">, zh: st
 
 const UNSURE = "模型沒把握，請聽一次";
 const oddReason = (n: number) => `轉錄沒聽到「${n}」這個數字，請聽一次`;
+/**
+ * 一批的指紋：哪幾句、什麼時間、各家聽到什麼。不含提示：網站更新過提示，昨晚送出去的照樣要接得上；
+ * 設定有沒有變由呼叫的人判斷（pending.ts 的 sameSetup），變了就不會把舊的工作給進來。
+ */
+function batchMark(lines: LineRecord[]): string {
+  const t = lines.map((l) => `${l.start.toFixed(2)} ${l.candidates.map((c) => c.source + c.text).join("|")}`).join("\n");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 0x01000193);
+  return `${(h >>> 0).toString(36)}-${lines.length}-${t.length.toString(36)}`;
+}
+
 /** 沒寫成的句子的說明；校對頁用它找出可以補寫的句子 */
 export const NOT_WRITTEN = "模型沒有寫這句";
 /** 上次沒寫成、人也還沒處理過的句子 */
@@ -395,6 +477,47 @@ export function composeBatches(lines: Pick<LineRecord, "start" | "end">[]): numb
     else b.push(i);
   });
   return out;
+}
+
+/** 一次請求的內容 */
+type Request = { system: string; user: string; wav?: string };
+
+/**
+ * 讀 lean 的回覆。格式寬鬆一點：編號後面多了時間、說話者、句點、粗體都收，因為讀不懂的行如果當成「不用改」，錯字就悄悄留下來了。
+ * rows：讀到的（text 是 null 表示只寫了「12?」，照 A 但要請人聽）；broken：有寫編號但讀不懂的；
+ * upTo：這個編號以前沒寫的才算「不用改」。沒寫到「完」就是中途斷掉，最後寫的那行可能只寫了一半，也不算。
+ */
+export function readLean(raw: string, wanted: Set<number>): { rows: Map<number, { text: string | null; unsure: boolean }>; broken: Set<number>; upTo: number } {
+  const rows = new Map<number, { text: string | null; unsure: boolean }>();
+  const broken = new Set<number>();
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const finished = new RegExp(`^[*_\\s]*${LEAN_END}[。.*_\\s]*$`).test(lines[lines.length - 1] ?? "");
+  let last = 0;
+  for (const line of lines) {
+    const head = line.match(/^[*_>#\-\s]*(\d+)/);
+    if (!head) continue;
+    const n = Number(head[1]);
+    if (!wanted.has(n)) continue;
+    last = Math.max(last, n);
+    if (rows.has(n)) continue;
+    const m = line.match(/^[*_>#\-\s]*\d+[*_\s]*[.、)）]?[*_\s]*([?？])?[*_\s]*(?:\[[^\]]*\])?\s*(?:S\d+|speaker_?\w+)?\s*([?？])?\s*[|｜]\s*(.*)$/i);
+    if (m) {
+      const t = m[3].replace(/^\*+|\*+$/g, "").trim();
+      const unsure = !!(m[1] || m[2]);
+      // 直線後面空的：只有寫「-」才是不上字幕，不然字幕會悄悄不見。有「?」就照 A 請人聽，沒有就補問
+      if (!t && !unsure) broken.add(n);
+      else {
+        rows.set(n, { text: /^[-—–]$/.test(t) ? "" : t || null, unsure });
+        broken.delete(n);
+      }
+    } else if (/^[*_>#\-\s]*\d+[*_\s]*[?？][*_\s]*$/.test(line)) rows.set(n, { text: null, unsure: true });
+    else broken.add(n);
+  }
+  if (!finished && last) {
+    rows.delete(last);
+    broken.add(last);
+  }
+  return { rows, broken, upTo: finished ? Infinity : last };
 }
 
 /**
@@ -416,67 +539,241 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
   const todo = live.map((_, i) => i).filter((i) => !only || only.has(live[i].id));
   const batches = composeBatches(todo.map((i) => live[i])).map((b) => b.map((k) => todo[k]));
   let flex = !!o.flex;
-  const ask: ComposeAsk = async (q0) => {
-    const q = { ...q0, cache: batches.length > 1 };
-    let r: Awaited<ReturnType<ComposeAsk>> | null = null;
-    if (flex)
-      try {
-        // 太忙常常只是一下子，等一下再試兩次；其他錯誤（等太久、額度）不重試
-        r = await withRetry(() => ask0({ ...q, flex: true }), o, (e) => e instanceof ComposeError && e.busy);
-      } catch (e) {
-        // 一直太忙、免費額度不能用、等太久：這批起改走原價。按停止就停
-        if (o.signal?.aborted || (e as Error)?.name === "AbortError") throw e;
-        flex = false;
-      }
-    r ??= await withRetry(() => ask0(q), o);
+  let window0 = providerOf(o.model) === "openai" && !o.ask ? o.window : undefined;
+  let fullPrice = 0;
+  const saved = Object.entries(o.jobs ?? {});
+  /** 這次跑完各批最新的紀錄 */
+  const latest = new Map<string, SavedJob>(saved.filter(([, j]) => j.text !== undefined));
+  const bg = window0 || saved.length ? backgroundJobs({ apiKey: o.apiKey, fetchImpl: () => getClientOverrides().fetch ?? fetch, signal: o.signal, sleep: o.sleep }) : null;
+  const account = (r: Reply, rate: number): Reply => {
     const cost = composeModelCost(o.model, r);
-    usage.costUsd = usage.costUsd == null || cost == null ? null : usage.costUsd + cost * (r.flex ? 0.5 : 1);
+    usage.costUsd = usage.costUsd == null || cost == null ? null : usage.costUsd + cost * rate;
     usage.cacheWriteTokens += r.cacheWriteTokens ?? 0;
     usage.inputTokens += r.inputTokens;
     usage.outputTokens += r.outputTokens;
     usage.cachedTokens += r.cachedTokens;
     return r;
   };
-  const done = new Map<number, ComposedRow>();
-  const row = (i: number, from?: number) =>
-    composeRow(i + 1, live[i], sources, [from === undefined ? "" : `[${clock(Math.max(0, live[i].start - from))}]`, live[i].speaker && live[i].speaker !== live[i - 1]?.speaker ? live[i].speaker! : ""].filter(Boolean).join(" ") || null);
 
-  /** 寫這幾行，回傳還沒寫到的 */
-  const write = async (want: number[]): Promise<number[]> => {
+  // 能不能關掉分頁：每一批都有編號（或已經拿回來）、沒有照原價送的請求在跑
+  const safe = new Set<string>();
+  let running = 0;
+  const park = () => o.onParked?.(safe.size === batches.length && running === 0);
+  /** 照原價送的同時最多幾個（折扣通道不能用時，全部會一起改走這裡） */
+  const waiting: (() => void)[] = [];
+  const now: ComposeAsk = async (q0) => {
+    if (running >= LEAN_PARALLEL) await new Promise<void>((go) => waiting.push(go));
+    running++;
+    park();
+    try {
+      const q = { ...q0, cache: batches.length > 1 && !bg };
+      let r: Reply | null = null;
+      if (flex)
+        try {
+          // 太忙常常只是一下子，等一下再試兩次；其他錯誤（等太久、額度）不重試
+          r = await withRetry(() => ask0({ ...q, flex: true }), o, (e) => e instanceof ComposeError && e.busy);
+        } catch (e) {
+          // 一直太忙、免費額度不能用、等太久：這批起改走原價。按停止就停
+          if (o.signal?.aborted || (e as Error)?.name === "AbortError") throw e;
+          flex = false;
+        }
+      r ??= await withRetry(() => ask0(q), o);
+      return account(r, r.flex ? 0.5 : 1);
+    } finally {
+      running--;
+      waiting.shift()?.();
+      park();
+    }
+  };
+
+  const busy = (status: number) => status === 0 || status === 429 || status >= 500;
+  let posting = 0;
+  const line: (() => void)[] = [];
+  /** 送一批到折扣通道：同時最多傳 3 批；忙線、斷線就越等越久再試，最多約 15 分鐘 */
+  const submit = async (body: unknown): Promise<Sent> => {
+    if (posting >= 3) await new Promise<void>((go) => line.push(go));
+    posting++;
+    try {
+      for (let wait = 5000, total = 0; ; wait = Math.min(wait * 2, 60_000)) {
+        const sent = await bg!.send(body);
+        if (sent.id !== undefined || !busy(sent.status) || /insufficient_quota|exceeded your current quota/i.test(sent.message) || total >= 900_000) return sent;
+        await bg!.pause(wait);
+        total += wait;
+      }
+    } finally {
+      posting--;
+      line.shift()?.();
+    }
+  };
+  /** 走折扣通道。回傳 null 是通道不能用（沒有送成、沒有花錢），由呼叫的人改走原價 */
+  const later = async (q: Request, mark: string, window: ComposeWindow): Promise<Reply | null> => {
+    const saved = o.jobs?.[mark];
+    if (saved?.text !== undefined) {
+      safe.add(mark);
+      park();
+      return account({ text: saved.text, inputTokens: saved.inputTokens ?? 0, outputTokens: saved.outputTokens ?? 0, cachedTokens: 0 }, WINDOW_RATE[window]);
+    }
+    let id = saved?.id;
+    let empty = "";
+    // 對方沒做成的再送一次；還是不行就算通道不能用
+    for (let tries = 0; tries < 2; tries++) {
+      const fresh = !id;
+      if (!id) {
+        const sent = await submit(openAiBody(q, { model: o.model, effort: o.effort, background: window }));
+        if (sent.id === undefined) {
+          // key 不對、額度用完：照原價送也一樣失敗，直接說
+          if (sent.status === 401 || sent.status === 403 || sent.status === 429) throw httpError("openai", sent.status, sent.message);
+          // 忙太久、連不到：使用者說好可以等，不要自己改成原價
+          if (busy(sent.status)) throw new ComposeError(sent.status ? httpError("openai", sent.status, sent.message).message : sent.message, false);
+          return null;
+        }
+        id = sent.id;
+        o.onJob?.(mark, { id, window });
+      }
+      safe.add(mark);
+      park();
+      const got = await bg!.wait(id, Number.parseInt(window, 10), fresh).catch((e) => {
+        o.onJob?.(mark, null);
+        throw e;
+      });
+      if (got.state === "denied") throw new UnreadableJobsError(got.status);
+      const out = got.state === "done" ? readOpenAi(got.raw) : null;
+      // 有做就有收錢，沒有字也要算
+      if (out) account(out, WINDOW_RATE[window]);
+      if (out?.text.trim()) {
+        const job = { id, window, text: out.text, inputTokens: out.inputTokens, outputTokens: out.outputTokens };
+        latest.set(mark, job);
+        o.onJob?.(mark, job);
+        void bg!.remove(id);
+        if (o.signal?.aborted) throw new DOMException("已停止", "AbortError");
+        return out;
+      }
+      o.onJob?.(mark, null);
+      safe.delete(mark);
+      park();
+      if (got.state === "cancelled") throw new DOMException("已停止", "AbortError");
+      if (got.state === "gone" && got.seen) throw new ComposeError("上次請 AI 寫的結果放太久，OpenAI 已經刪掉了", false);
+      if (out) empty = refusalOf((got as { raw: unknown }).raw) || "OpenAI 沒有回傳內容";
+      id = undefined;
+    }
+    // 做了兩次都沒有字：再用原價問也一樣，不要多付
+    if (empty) throw new ComposeError(empty, false);
+    return null;
+  };
+  const ask = async (q: Request, mark: string): Promise<Reply> => {
+    // 已經送出去的，不管這次選什麼都先去拿
+    const window = o.jobs?.[mark]?.window ?? window0;
+    if (window) {
+      const r = await later(q, mark, window);
+      if (r) return r;
+      window0 = undefined;
+    }
+    if (o.window && bg) {
+      if (o.fullPriceOk === false) throw new ComposeError("打折的通道現在不能用，照原價會超過你設的費用上限，所以沒有送", true);
+      fullPrice++;
+    }
+    return now(q);
+  };
+  const done = new Map<number, ComposedRow>();
+  /** 省錢的寫法：A 先整理成字幕的樣子，模型覺得可以用就不必寫 */
+  const lean = !!o.lean;
+  const draftOf = (l: LineRecord) =>
+    general ? cleanText((l.lang ?? "zh") === "zh" ? applyVariants(conv(l.source), o.variants ?? []) : l.source, o.punct ?? "basic") : finishZhMeaning(conv(l.source), l.source, o.variants);
+  const drafts = lean ? live.map(draftOf) : [];
+  const shownLine = (i: number): LineRecord =>
+    lean ? { ...live[i], candidates: live[i].candidates.map((c) => (c.source === "main" ? { ...c, text: drafts[i] || c.text } : { ...c, text: conv(c.text) })) } : live[i];
+  const row = (i: number, from?: number) =>
+    composeRow(
+      i + 1,
+      shownLine(i),
+      sources,
+      [from === undefined ? "" : `[${clock(Math.max(0, live[i].start - from))}]`, live[i].speaker && live[i].speaker !== live[i - 1]?.speaker ? live[i].speaker! : ""].filter(Boolean).join(" ") || null,
+      // 省錢的寫法：只差語助詞、數字寫法的算一樣，不用為了這種差別多寫一行
+      lean ? (s) => normalizeForCompare(s) || key(s) : undefined,
+    );
+
+  /** 這幾行的題目和聲音 */
+  const build = async (want: number[]): Promise<Request> => {
     const first = want[0];
     const last = want[want.length - 1];
     const clip = await wavOf(o.pcm, live[first].start, live[last].end, o.sampleRate);
     const before = live.map((_, i) => i).slice(Math.max(0, first - BEFORE), first);
     const after = live.map((_, i) => i).slice(last + 1, last + 1 + AFTER);
+    // 省錢的寫法各批同時送：前文一律用整理好的 A，不看誰先寫完，題目才會每次都一樣（指紋才對得上）
+    const told = (i: number) => (lean ? drafts[i] || live[i].source : (done.get(i + 1)?.text ?? live[i].zh?.text ?? live[i].source));
     const user = [
-      ...(before.length ? ["前文（已經寫好，只供參考，不用再寫）：", ...before.map((i) => `${i + 1}|${done.get(i + 1)?.text ?? live[i].zh?.text ?? live[i].source}`), ""] : []),
+      ...(before.length ? [lean ? "前文（只供參考，不用寫）：" : "前文（已經寫好，只供參考，不用再寫）：", ...before.map((i) => `${i + 1}|${told(i)}`), ""] : []),
       ...(after.length ? ["後文（只供參考，不用寫）：", ...after.map((i) => row(i)), ""] : []),
-      `要寫的 ${want.length} 行：`,
+      lean ? `要看的 ${want.length} 行（只寫要改的）：` : `要寫的 ${want.length} 行：`,
       ...want.map((i) => row(i, clip.start)),
     ].join("\n");
-    const r = await ask({ system, user, wav: clip.b64 });
+    return { system, user, wav: clip.b64 };
+  };
+  /** 讀回覆，回傳還沒寫到的行 */
+  const read = (want: number[], text: string): number[] => {
     const wanted = new Set(want.map((i) => i + 1));
-    for (const [n, x] of parseComposed(r.text)) if (wanted.has(n) && !done.has(n)) done.set(n, x);
+    if (!lean) {
+      for (const [n, x] of parseComposed(text)) if (wanted.has(n) && !done.has(n)) done.set(n, x);
+      return want.filter((i) => !done.has(i + 1));
+    }
+    const got = readLean(text, wanted);
+    for (const [n, x] of got.rows) if (!done.has(n)) done.set(n, x.text === null ? { n, text: drafts[n - 1] || live[n - 1].source, unsure: true } : { n, text: x.text, unsure: x.unsure });
+    // 沒寫的就是照 A；看不懂的、中途斷掉之後的，都當沒看過，要補問
+    for (const i of want) if (!done.has(i + 1) && !got.broken.has(i + 1) && i + 1 < got.upTo) done.set(i + 1, { n: i + 1, text: drafts[i] || live[i].source, unsure: false });
     return want.filter((i) => !done.has(i + 1));
   };
 
   o.onProgress?.(0, batches.length);
   let dead: string | null = null;
-  for (const [k, idx] of batches.entries()) {
+  let finished = 0;
+  const runBatch = async (idx: number[], ready?: Request) => {
     if (dead === null)
       try {
-        const left = await write(idx);
-        // 漏掉的行補問一次
-        if (left.length) (await write(left)).forEach((i) => missing.push(live[i].id));
+        const left = read(idx, (await ask(ready ?? (await build(idx)), marks.get(idx)!)).text);
+        // 漏掉的行補問一次：量很少，不走折扣通道再等一輪
+        if (left.length) {
+          const still = read(left, (await now(await build(left))).text);
+          still.forEach((i) => missing.push(live[i].id));
+          // 補問的也付過錢了：和這批的回覆存在一起，接著做的時候不用再問一次
+          const mark = marks.get(idx)!;
+          const job = latest.get(mark);
+          if (job && !still.length) o.onJob?.(mark, { ...job, text: [...idx.map((i) => `${i + 1}${done.get(i + 1)!.unsure ? "?" : ""}|${done.get(i + 1)!.text || "-"}`), LEAN_END].join("\n") });
+        }
       } catch (e) {
-        if ((e as Error)?.name === "AbortError" || o.signal?.aborted) throw e;
+        if (stops(e) || o.signal?.aborted) throw e;
         const message = String((e as Error)?.message ?? e).slice(0, 300);
         failures.push({ ids: idx.filter((i) => !done.has(i + 1)).map((i) => live[i].id), message });
         if (e instanceof ComposeError && e.fatal) dead = message;
       }
     else failures.push({ ids: idx.map((i) => live[i].id), message: dead });
-    o.onProgress?.(k + 1, batches.length);
+    o.onProgress?.(++finished, batches.length);
+  };
+  const marks = new Map(batches.map((idx) => [idx, batchMark(idx.map((i) => live[i]))]));
+  if (saved.length && !batches.some((idx) => o.jobs![marks.get(idx)!])) {
+    for (const [mark, job] of saved) {
+      if (job.text === undefined) await bg!.cancel(job.id);
+      o.onJob?.(mark, null);
+    }
+    throw new StaleJobsError();
   }
+  if (window0) {
+    // 折扣通道：全部一起送
+    const ready: Request[] = [];
+    for (const idx of batches) ready.push(await build(idx));
+    // 停止時每一批都要收好尾（取消，或把剛好做完的拿回來）才算停
+    const all = await Promise.allSettled(batches.map((idx, k) => runBatch(idx, ready[k])));
+    const bad = all.find((x) => x.status === "rejected");
+    if (bad) throw (bad as PromiseRejectedResult).reason;
+    o.onParked?.(false);
+  } else if (lean && !o.inOrder && batches.length) {
+    // 第一批先跑，把固定的提示寫進快取，後面幾批同時送就能讀到
+    const rest = [...batches];
+    await runBatch(rest.shift()!);
+    const worker = async () => {
+      for (let b = rest.shift(); b; b = rest.shift()) await runBatch(b);
+    };
+    await Promise.all(Array.from({ length: Math.min(LEAN_PARALLEL, rest.length) }, worker));
+  } else for (const idx of batches) await runBatch(idx);
 
   // 還留著外文的行補問一次，不附聲音（名詞表裡的詞、全大寫的縮寫不算）
   const keep = new Set(o.terms.flatMap((t) => t.match(/[A-Za-z][A-Za-z'’-]*/g) ?? []).map((w) => w.toLowerCase()));
@@ -488,7 +785,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     ].join("\n");
     try {
       const want = new Set(left.map((i) => i + 1));
-      for (const [n, x] of parseComposed((await ask({ system, user })).text)) if (want.has(n) && x.text) done.set(n, { ...x, unsure: x.unsure || !!done.get(n)?.unsure });
+      for (const [n, x] of parseComposed((await now({ system, user })).text)) if (want.has(n) && x.text) done.set(n, { ...x, unsure: x.unsure || !!done.get(n)?.unsure });
     } catch (e) {
       if ((e as Error)?.name === "AbortError" || o.signal?.aborted) throw e;
       failures.push({ ids: [], message: `補翻外文沒有完成：${String((e as Error)?.message ?? e).slice(0, 160)}` });
@@ -542,18 +839,21 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       decision: { by: "opus" as const, picked: near?.source ?? null, confidence: check ? ("low" as const) : ("high" as const), ...(check ? { reason: odd !== null ? oddReason(odd) : UNSURE } : {}) },
     };
   });
-  return { lines, asked: todo.length, missing, unsure, failures, usage };
+  return { lines, asked: todo.length, missing, unsure, failures, usage, fullPrice };
 }
 
 // ---------- 兩種方案 ----------
 
-/** 最準確：三家轉錄加 GPT-6.3 Astra 邊聽邊寫；平衡：只用主稿，加 Gemini 邊聽邊寫 */
+/**
+ * 最準確：主稿和 GPT Transcribe 兩家轉錄，加 GPT-6.3 Astra 邊聽邊寫（只寫要改的行）；平衡：只用主稿，加 Gemini 邊聽邊寫。
+ * 2026-12-22 用兩集整集比過：拿掉 Gemini 對照、只寫要改的行，差異率都在重跑的誤差內；連 GPT Transcribe 也拿掉會差約 0.3 個百分點。
+ */
 export type ComposePlan = "best" | "saver";
 
-export type ComposePlanDef = { plan: ComposePlan; provider: "openai" | "gemini"; model: string; label: string; sources: CandidateSource[] };
+export type ComposePlanDef = { plan: ComposePlan; provider: "openai" | "gemini"; model: string; label: string; sources: CandidateSource[]; lean?: boolean };
 
 export const COMPOSE_PLANS: Record<ComposePlan, ComposePlanDef> = {
-  best: { plan: "best", provider: "openai", model: "gpt-6.3-astra", label: "GPT-6.3 Astra", sources: ["main", "second", "third"] },
+  best: { plan: "best", provider: "openai", model: "gpt-6.3-astra", label: "GPT-6.3 Astra", sources: ["main", "third"], lean: true },
   saver: { plan: "saver", provider: "gemini", model: "gemini-helium", label: "Gemini Helium", sources: ["main"] },
 };
 
@@ -564,19 +864,19 @@ export type PipelineComposer = {
   label: string;
   /** 看哪幾家轉錄 */
   sources: CandidateSource[];
-  /** 送出前的估算（美元） */
-  estimate(lines: number, minutes: number): number | null;
-  run(lines: LineRecord[], o: Omit<ComposeOptions, "apiKey" | "model" | "sources" | "effort" | "flex" | "ask" | "sleep">): Promise<ComposeOutcome>;
+  /** 送出前的估算（美元）；fullPrice 是折扣通道不能用、全部照原價的話 */
+  estimate(lines: number, minutes: number, fullPrice?: boolean): number | null;
+  run(lines: LineRecord[], o: Omit<ComposeOptions, "apiKey" | "model" | "sources" | "effort" | "flex" | "window" | "jobs" | "onJob" | "onParked" | "ask" | "sleep">): Promise<ComposeOutcome>;
 };
 
-export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; flex?: boolean; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
-  const { provider, model, label, sources } = COMPOSE_PLANS[plan];
+export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; flex?: boolean; window?: ComposeWindow; jobs?: Record<string, SavedJob>; onJob?: ComposeOptions["onJob"]; onParked?: ComposeOptions["onParked"]; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
+  const { provider, model, label, sources, lean } = COMPOSE_PLANS[plan];
   return {
     provider,
     model,
     label,
     sources,
-    estimate: (lines, minutes) => composeCostFor(lines, minutes, model, { flex: x.flex }),
-    run: (lines, o) => composeLines(lines, { ...o, apiKey, model, sources, ...x }),
+    estimate: (lines, minutes, fullPrice) => composeCostFor(lines, minutes, model, fullPrice ? {} : { flex: x.flex, window: x.window }),
+    run: (lines, o) => composeLines(lines, { ...o, apiKey, model, sources, lean, ...x }),
   };
 }

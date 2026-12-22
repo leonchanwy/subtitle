@@ -8,7 +8,7 @@ export type RunStage = "prepare" | "transcribe" | "relisten" | "judge";
 const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 
 /** third：有沒有再聽一次這一步；write：最後一步叫什麼，依停頓斷句沒有這一步就給 null */
-export default function RunSteps({ stage, progress, label, third, write }: { stage: RunStage; progress: number; label: string; third: boolean; write: string | null }) {
+export default function RunSteps({ stage, progress, label, third, write, canLeave }: { stage: RunStage; progress: number; label: string; third: boolean; write: string | null; /** 已經送出去、可以關掉分頁再回來拿 */ canLeave?: boolean }) {
   const [sec, setSec] = useState(0);
   useEffect(() => {
     const t0 = Date.now();
@@ -33,7 +33,7 @@ export default function RunSteps({ stage, progress, label, third, write }: { sta
         ))}
       </ol>
       <Progress value={progress} label={label} />
-      <p className="hint">已經跑了 {clock(sec)}。可以去做別的事，但不要關掉這個分頁；做好會自動跳到校對，分頁標題也會寫「好了」。</p>
+      <p className="hint">已經跑了 {clock(sec)}。{canLeave ? "可以去做別的事" : "可以去做別的事，但不要關掉這個分頁"}；做好會自動跳到校對，分頁標題也會寫「好了」。</p>
     </div>
   );
 }

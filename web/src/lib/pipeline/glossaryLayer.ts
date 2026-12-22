@@ -5,6 +5,10 @@ import type { LineRecord } from "./types";
 import { addFlag } from "./types";
 import { containsTerm } from "./flags";
 
+const CJK = /[\u3400-\u9fff]/;
+/** 馬來文、英文的句子：英文名字換成中文名的規則不套，不然馬來文裡會冒出中文名 */
+export const rulesFor = (lang: string | undefined, rules: [string, string][]) => ((lang ?? "zh") === "zh" ? rules : rules.filter(([from, to]) => CJK.test(from) || !CJK.test(to)));
+
 /** 把一段文字照名詞表換掉；英文要整個字對上（不會把 Ali 換進 Alibaba 裡），中文直接換 */
 export function replaceTerms(text: string, replacements: [string, string][]): { text: string; used: [string, string][] } {
   let t = text;
@@ -12,10 +16,12 @@ export function replaceTerms(text: string, replacements: [string, string][]): { 
   for (const [from, to] of replacements) {
     if (!from || from === to || !containsTerm(t, from)) continue;
     const latin = /^[A-Za-z]/.test(from);
+    // 大寫開頭的單字是名字（Mark）：全小寫的（你 mark 一下）是一般的字，不換
+    const name = /^[A-Z][a-z]+$/.test(from);
     const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // 數字結尾的詞後面不能再接數字（RM8 不能換到 RM80、RM8.50）
     const end = /\d$/.test(from) ? "(?![A-Za-z0-9]|\\.\\d)" : "(?=$|[^A-Za-z])";
-    const swap = (s: string) => (latin ? s.replace(new RegExp(`(^|[^A-Za-z])${esc(from)}${end}`, "gi"), (_m, pre: string) => pre + to) : s.split(from).join(to));
+    const swap = (s: string) => (latin ? s.replace(new RegExp(`(^|[^A-Za-z])${esc(from)}${end}`, "gi"), (m: string, pre: string) => (name && m.slice(pre.length) === from.toLowerCase() ? m : pre + to)) : s.split(from).join(to));
     // 正確寫法本身就包含聽錯的寫法（種族奇=種族奇事）：已經寫對的地方不動，不然會變成「種族奇事事」
     const inside = latin ? to.toLowerCase().includes(from.toLowerCase()) && to.length > from.length : to.includes(from);
     const next = inside ? t.split(new RegExp(`(${esc(to)})`, latin ? "gi" : "g")).map((part, i) => (i % 2 ? part : swap(part))).join("") : swap(t);
@@ -37,7 +43,7 @@ export function applyGlossary(lines: LineRecord[], replacements: [string, string
   const rules = replacements.filter(([a, b]) => a.trim() && b.trim() && a !== b);
   return lines.map((l) => {
     if (l.decision?.by === "human" || !rules.length) return l;
-    const r = replaceTerms(l.source, rules);
+    const r = replaceTerms(l.source, rulesFor(l.lang, rules));
     if (!r.used.length) return l;
     let out: LineRecord = addFlag({ ...l, source: r.text }, "glossary");
     out.flagNotes = { ...out.flagNotes, glossary: r.used.map(([a, b]) => `${a}→${b}`).join("、") };

@@ -387,10 +387,24 @@ export function enforceGlossary(zh: string, ms: string, pairs: [string, string][
   return { ms: out, missing };
 }
 
+/**
+ * 語助詞照定稿的習慣。只處理拿掉絕對不會改變意思的寫法（兩集定稿、四種做法都變準或一樣，合起來約 0.1 個百分點，2026-12-22）：
+ * 單獨的「哎」寫「欸」；連接詞後面的「吼」；「的／了／啦」後面、句尾、不是問句的「呢」「嘛」。
+ * 不能一看到就拿掉：「你不要吼我」「喇嘛」「去嘛嘛檔」「那你媽媽呢」都是有意思的字。
+ */
+export function trimParticles(text: string): string {
+  return text
+    .replace(/(?<!哎)哎(?![呀喲哟呦唷哎叫])/g, "欸")
+    .replace(/(覺得|就是|然後|因為|所以|但是|可是|其實|如果|或者)吼(?=\s|$)/g, "$1")
+    .replace(/(\S{4,}[的了啦啊])呢(?=\s|$)/g, (m, before: string) => (/^[那你我他]|[誰哪怎嗎]|什麼|幾|多少|如果|要是|假如|萬一|若是/.test(before) ? m : before))
+    .replace(/([的了啦])嘛(?=\s|$)/g, "$1");
+}
+
 /** 中文意思行：套中文字幕的標點規則和用字表，英文照原話的大小寫 */
 export function finishZhMeaning(zh: string, original: string, variants: [string, string][] = []): string {
   let t = cleanText(zh, "ccy");
   t = applyVariants(t, variants);
+  t = trimParticles(t);
   // 原話裡的英文字照原本的大小寫，例如原話寫 bubble tea，不改成 Bubble Tea
   const words = new Map<string, string>();
   for (const w of original.match(/[A-Za-z][A-Za-z'-]*/g) ?? []) if (!words.has(w.toLowerCase())) words.set(w.toLowerCase(), w);
