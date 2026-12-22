@@ -173,6 +173,29 @@ describe("translateLines", () => {
     expect(r.lines[2].zh).toBeUndefined();
   });
 
+  it("模型只回前幾句就停：漏掉的自動再問，不用人再按一次", async () => {
+    const asked: string[][] = [];
+    const ask: AskFn = async ({ user }) => {
+      const items = JSON.parse(user.slice(user.indexOf("["), user.lastIndexOf("]") + 1).replace(/^[\s\S]*?(\[\{)/, "$1")) as { id: string }[];
+      asked.push(items.map((i) => i.id));
+      return { text: JSON.stringify({ items: [{ id: items[0].id, ms: "Terjemahan", zh: "中文意思" }] }) };
+    };
+    const lines = lockLines(sample()).slice(0, 3);
+    const r = await translateLines(lines, { ...base, ask, target: "bilingual" });
+    expect(asked.map((a) => a.length)).toEqual([3, 2, 1]);
+    expect(r.failures).toEqual([]);
+    expect(r.lines.every((l) => (l.lang === "ms" ? l.zh?.text : l.ms?.text))).toBe(true);
+  });
+
+  it("一直漏同一句：問三次就停，那句回報失敗，其他照樣寫入", async () => {
+    let n = 0;
+    const ask: AskFn = async () => (n++, { text: JSON.stringify({ items: [{ id: "l0001", ms: "Kami pergi pasar malam" }] }) });
+    const r = await translateLines(lockLines(sample()).slice(0, 2), { ...base, ask, target: "bilingual" });
+    expect(n).toBe(3);
+    expect(r.failures.flatMap((f) => f.ids)).toEqual(["l0002"]);
+    expect(r.lines[0].ms?.text).toBe("Kami pergi pasar malam");
+  });
+
   it("模型覺得語意不通：馬來文行留空、記下原因，下次不會一直重送", async () => {
     const ask: AskFn = async () => ({ text: JSON.stringify({ items: [{ id: "l0001", ms: "", unclear: "像是人名聽錯" }] }) });
     const lines = lockLines([sample()[0]]);

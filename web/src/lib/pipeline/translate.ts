@@ -299,7 +299,7 @@ export function defaultAsk(o: Pick<TranslateLinesOptions, "apiKey" | "provider" 
           { role: "user", content: user },
         ],
         response_format: format,
-        max_completion_tokens: 4000,
+        max_completion_tokens: 8000,
       };
       if (reasoning && o.reasoningEffort) params.reasoning_effort = o.reasoningEffort;
       if (supportsSamplingParams(o.model, reasoning ? o.reasoningEffort : null)) params.temperature = 0.1;
@@ -400,26 +400,34 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
         failures.push({ ids, message: "已停止" });
         continue;
       }
-      const first = batchIdx[0];
-      const context = first > 0 ? cues.slice(Math.max(0, first - CONTEXT_SIZE), first) : null;
-      const text = [...(context ?? []), ...batch].map((c) => c.text).join("\n");
-      const user = buildZhMsUser(batch, context, pairsFor(text, setup.pairs), setup.people);
       try {
-        const res = await askWithRetry(ask, { system, user: user + INSTRUCTION_SUFFIX, schema: zhmsSchema(), kind: "translate" }, opts);
-        const map = parseZhMs(res.text);
-        batchIdx.forEach((i) => {
-          const item = map.get(cues[i].id);
-          if (item) raw[i] = item;
-          else failedIdx.add(i);
-        });
-        const missing = batchIdx.filter((i) => !raw[i]).map((i) => cues[i].id);
-        if (missing.length) failures.push({ ids: missing, message: "模型沒有回傳這幾句" });
-        addUsage(res, batch.filter((c) => c.need?.includes("zh")).length, batch.filter((c) => c.need?.includes("ms")).length);
+        // 模型偶爾只回前幾句就停（實測過整批 30 句只回 1 句）：沒回的再問，最多問三次
+        let left = batchIdx;
+        for (let round = 0; left.length && round < 3; round++) {
+          const batch = left.map((i) => cues[i]);
+          const first = left[0];
+          const context = first > 0 ? cues.slice(Math.max(0, first - CONTEXT_SIZE), first) : null;
+          const text = [...(context ?? []), ...batch].map((c) => c.text).join("\n");
+          const user = buildZhMsUser(batch, context, pairsFor(text, setup.pairs), setup.people);
+          const res = await askWithRetry(ask, { system, user: user + INSTRUCTION_SUFFIX, schema: zhmsSchema(), kind: "translate" }, opts);
+          const map = parseZhMs(res.text);
+          for (const i of left) {
+            const item = map.get(cues[i].id);
+            if (item) raw[i] = item;
+          }
+          addUsage(res, batch.filter((c) => c.need?.includes("zh")).length, batch.filter((c) => c.need?.includes("ms")).length);
+          left = left.filter((i) => !raw[i]);
+        }
+        if (left.length) {
+          left.forEach((i) => failedIdx.add(i));
+          failures.push({ ids: left.map((i) => cues[i].id), message: "模型沒有回傳這幾句" });
+        }
       } catch (e) {
         if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
         if ((e as Error)?.name === "AbortError" || opts.signal?.aborted) fatal = fatal ?? new Error("已取消");
-        batchIdx.forEach((i) => failedIdx.add(i));
-        failures.push({ ids, message: String((e as Error)?.message ?? e).slice(0, 200) });
+        const left = batchIdx.filter((i) => !raw[i]);
+        left.forEach((i) => failedIdx.add(i));
+        failures.push({ ids: left.map((i) => cues[i].id), message: String((e as Error)?.message ?? e).slice(0, 200) });
       }
       opts.onProgress?.(++done, ranges.length);
     }

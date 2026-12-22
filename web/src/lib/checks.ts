@@ -104,7 +104,8 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       const n = [...msLine].length;
       if (n > m.maxChars) add(i, "msLong", `馬來文 ${n} 個字元，最多 ${m.maxChars}`);
       const cps = n / Math.max(0.1, dur);
-      if (cps > m.cpsMax && n > m.cpsMax) add(i, "msFast", `每秒 ${cps.toFixed(0)} 個字元，上限 ${m.cpsMax}（這句 ${dur.toFixed(1)} 秒最多 ${Math.min(m.maxChars, Math.floor(dur * m.cpsMax))} 個）`);
+      const most = malayBudget(dur, m).max;
+      if (cps > m.cpsMax && n > most) add(i, "msFast", `每秒 ${cps.toFixed(0)} 個字元，上限 ${m.cpsMax}（這句 ${dur.toFixed(1)} 秒最多 ${most} 個）`);
       if (/[.。]\s*$/.test(msLine)) add(i, "msPunct", "句尾不加句號");
       if (/？/.test(msLine)) add(i, "msPunct", "馬來文用半形 ?");
       if (/[,，;；]|[^\d.]\.\s+\S|(?<!\d):|:(?!\d)/.test(msLine)) add(i, "msPunct", "句子中間不用逗號、句號，停頓用空格");
@@ -133,7 +134,8 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
 
 /** 一句馬來文最多可以幾個字元：照停留時間的閱讀速度（每秒上限），不超過最多字元數 */
 export function malayBudget(dur: number, m: NonNullable<Preset["malay"]>): { target: number; max: number } {
-  return { target: Math.min(m.maxChars, Math.max(8, Math.round(dur * m.cpsTarget))), max: Math.min(m.maxChars, Math.max(10, Math.floor(dur * m.cpsMax))) };
+  const least = m.minChars ?? 10;
+  return { target: Math.min(m.maxChars, Math.max(m.minChars ?? 8, Math.round(dur * m.cpsTarget))), max: Math.min(m.maxChars, Math.max(least, Math.floor(dur * m.cpsMax))) };
 }
 
 /**

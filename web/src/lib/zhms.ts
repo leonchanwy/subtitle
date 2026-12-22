@@ -151,7 +151,8 @@ function malayWriting(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): s
 ${rules}
 ${reg.prompt}
 ${setup.style ? `風格：${setup.style}\n` : ""}- 不超過 max 個字元；寫不下就先刪不影響意思的字（Saya rasa、Lepas itu、juga），再換成較短的說法，寫意思就好。
-- 中文是問句（結尾是「？」），馬來文結尾也用 ?。`;
+- 中文是問句（結尾是「？」），馬來文結尾也用 ?。
+- 馬來文行不能有中文字：網路用語、語助詞也要寫成馬來文的意思，例如「拉完了」寫 Teruk gila。`;
 }
 
 export function zhmsSystemPrompt(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
@@ -469,7 +470,10 @@ export function finishLines(cues: ZhMsCue[], raw: (ZhMsRaw | null)[], setup: ZhM
   });
 }
 
-/** 要送修正的句子：超過上限、沒照對照表寫 */
+/** 馬來文行裡的中文字（定稿一句都沒有；便宜的模型大約 1% 的句子會留著） */
+const hanIn = (ms: string): string => (ms.match(/\p{Script=Han}+/gu) ?? []).join("、");
+
+/** 要送修正的句子：超過上限、沒照對照表寫、還有中文字 */
 export function fixItems(cues: ZhMsCue[], lines: ZhMsLine[]): FixItem[] {
   const out: FixItem[] = [];
   lines.forEach((l, i) => {
@@ -479,6 +483,8 @@ export function fixItems(cues: ZhMsCue[], lines: ZhMsLine[]): FixItem[] {
     const n = [...l.ms].length;
     if (n > c.max) fix.push(`太長：現在 ${n} 個字元，要在 ${c.max} 個以內`);
     for (const f of l.flags) if (f.kind === "glossary") fix.push(f.msg);
+    const han = hanIn(l.ms);
+    if (han) fix.push(`馬來文行不能有中文字：把「${han}」換成馬來文的意思`);
     if (fix.length) out.push({ id: c.id, zh: l.zh, ms: l.ms, max: c.max, fix });
   });
   return out;
@@ -500,7 +506,9 @@ export function applyFixes(cues: ZhMsCue[], lines: ZhMsLine[], fixed: Map<string
       cues[i].lang !== "ms" && l.ms && l.ms !== UNCLEAR_MARKER && n > cues[i].max
         ? [{ i, kind: "long", msg: `縮短後還是 ${n} 個字元，這句 ${cues[i].sec} 秒最多 ${cues[i].max} 個` }]
         : [];
-    return { ...l, cont: lines[i].cont, flags: [...keptFlags, ...glossary, ...long].filter(dedupe()) };
+    const han = cues[i].lang !== "ms" && l.ms !== UNCLEAR_MARKER ? hanIn(l.ms) : "";
+    const left: TranslateFlag[] = han ? [{ i, kind: "unclear", msg: `馬來文行還有中文字「${han}」` }] : [];
+    return { ...l, cont: lines[i].cont, flags: [...keptFlags, ...glossary, ...long, ...left].filter(dedupe()) };
   });
 }
 

@@ -268,3 +268,19 @@ describe.each(["Claude", "OpenAI"] as const)("%s：只翻馬來文的整個流�
     }
   });
 });
+
+describe("馬來文行不能有中文字", () => {
+  const c = cue("1", "你知道拉完了的意思嗎？");
+  it("還有中文字就再送一次修正，改好就不標", () => {
+    const l = finishLines([c], [raw("Awak tahu maksud “拉完了”?")], setup(), noGap);
+    expect(fixItems([c], l)[0].fix).toEqual(["馬來文行不能有中文字：把「拉完了」換成馬來文的意思"]);
+    const ok = applyFixes([c], l, new Map([["1", "Awak tahu maksud teruk gila?"]]), setup(), noGap);
+    expect(ok[0].flags).toEqual([]);
+  });
+  it("改不掉就標成要人看；講馬來文的原話不檢查", () => {
+    const l = finishLines([c], [raw("Awak tahu maksud “拉完了”?")], setup(), noGap);
+    expect(applyFixes([c], l, new Map(), setup(), noGap)[0].flags.map((f) => f.msg)).toEqual(["馬來文行還有中文字「拉完了」"]);
+    const m = cue("2", "saya nak 拉完了", { lang: "ms" });
+    expect(fixItems([m], finishLines([m], [null], setup(), noGap))).toEqual([]);
+  });
+});
