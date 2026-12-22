@@ -7,7 +7,7 @@ import { translateLinesCost, translateZhMsCost } from "../lib/cost";
 import { clearHistory, episodeFiles, getEntry, listHistory, recordTranslate } from "../lib/history";
 import { clearKeys, setKey } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
-import { editSource, exportIssues, linesToSrt, lockLines } from "../lib/pipeline/lock";
+import { editSource, editZh, exportIssues, linesToSrt, lockLines } from "../lib/pipeline/lock";
 import { type AskFn, foreignWords, hasAmount, lineNeeds, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import { type Episode, type LineRecord, emptyLine } from "../lib/pipeline/types";
 import { handOff, takeHandoff } from "../lib/srt";
@@ -171,6 +171,64 @@ describe("translateLines", () => {
     expect(r.failures.flatMap((f) => f.ids)).toEqual(["l0001", "l0002", "l0003", "l0004"]);
     expect(r.lines[0].ms).toBeUndefined();
     expect(r.lines[2].zh).toBeUndefined();
+  });
+
+  describe("從校對好的中文行翻（CCY 一次寫定稿）", () => {
+    const done = (l: LineRecord, zh: string): LineRecord => ({ ...l, zh: { text: zh, model: "composer" } });
+    const zhLines = () => {
+      const [a, b, c, d] = lockLines(sample());
+      return [done(a, a.source), done(b, "我喜歡吃沙爹"), done(c, "好酷"), done(d, "我想去巴剎買菜")];
+    };
+    it("送出去的是中文行，原話只當參考；人改過的中文行不會被 AI 重寫", async () => {
+      const { ask, sent } = fakeAsk({ zh: () => "AI 重寫的中文" });
+      const lines = zhLines();
+      lines[3] = editZh(lines[3], "我想去菜市場買菜");
+      const r = await translateLines(lines, { ...base, ask, target: "bilingual", fromZh: true });
+      const items = sent.flat() as unknown as { id: string; text: string; lang: string; need: string[]; heard?: string }[];
+      expect(items.map((i) => i.text)).toEqual([lines[0].source, "我喜歡吃沙爹", "好酷", "我想去菜市場買菜"]);
+      expect(items.every((i) => i.lang === "zh" && i.need.join() === "ms")).toBe(true);
+      expect(items[1].heard).toBe(lines[1].source);
+      expect(items[0].heard).toBeUndefined();
+      // 只有本來就整句講馬來文的才要忠實照寫；英文句照意思翻
+      expect(items.map((i) => !!(i as { verbatim?: boolean }).verbatim)).toEqual([false, true, false, false]);
+      expect(r.lines[3].zh!.text).toBe("我想去菜市場買菜");
+      expect(r.asked).toEqual({ zh: 0, ms: 4 });
+      // 講馬來文的那句也有 AI 寫的馬來文行，不是照抄沒校對過的原話
+      expect(r.lines[1].ms?.model).toBe(base.model);
+      expect(planTranslation(r.lines, { target: "bilingual", fromZh: true }).send).toBe(0);
+    });
+    it("改了中文行：只更新那一句", async () => {
+      const r = await translateLines(zhLines(), { ...base, ask: fakeAsk().ask, target: "bilingual", fromZh: true });
+      const edited = r.lines.map((l) => (l.id === "l0002" ? editZh(l, "我很喜歡吃沙爹") : l));
+      const again = fakeAsk();
+      const r2 = await retranslateStale(edited, { ...base, ask: again.ask, target: "bilingual", fromZh: true });
+      expect(again.sent.flat().map((i) => i.id)).toEqual(["l0002"]);
+      expect(r2.lines[1].zh!.text).toBe("我很喜歡吃沙爹");
+      expect(r2.lines[1].ms!.stale).toBe(false);
+    });
+  });
+
+  it("模型只回前幾句就停：漏掉的自動再問，不用人再按一次", async () => {
+    const asked: string[][] = [];
+    const ask: AskFn = async ({ user }) => {
+      const items = JSON.parse(user.slice(user.indexOf("["), user.lastIndexOf("]") + 1).replace(/^[\s\S]*?(\[\{)/, "$1")) as { id: string }[];
+      asked.push(items.map((i) => i.id));
+      return { text: JSON.stringify({ items: [{ id: items[0].id, ms: "Terjemahan", zh: "中文意思" }] }) };
+    };
+    const lines = lockLines(sample()).slice(0, 3);
+    const r = await translateLines(lines, { ...base, ask, target: "bilingual" });
+    expect(asked.map((a) => a.length)).toEqual([3, 2, 1]);
+    expect(r.failures).toEqual([]);
+    expect(r.lines.every((l) => (l.lang === "ms" ? l.zh?.text : l.ms?.text))).toBe(true);
+  });
+
+  it("一直漏同一句：問三次就停，那句回報失敗，其他照樣寫入", async () => {
+    let n = 0;
+    const ask: AskFn = async () => (n++, { text: JSON.stringify({ items: [{ id: "l0001", ms: "Kami pergi pasar malam" }] }) });
+    const r = await translateLines(lockLines(sample()).slice(0, 2), { ...base, ask, target: "bilingual" });
+    expect(n).toBe(3);
+    expect(r.failures.flatMap((f) => f.ids)).toEqual(["l0002"]);
+    expect(r.lines[0].ms?.text).toBe("Kami pergi pasar malam");
   });
 
   it("模型覺得語意不通：馬來文行留空、記下原因，下次不會一直重送", async () => {

@@ -1,5 +1,6 @@
 // 鎖定原文和輸出：原文（照實際講的話）鎖定了才翻譯；鎖定後再改原文，中文和馬來文自動標成需要更新。
 // 三種 SRT（原話版、全中文版、雙語）都從同一份 LineRecord 產生，不重新呼叫模型。說話者不寫進字幕。
+import type { OutLang } from "../output";
 import type { LineRecord, TranslatedLine } from "./types";
 
 /**
@@ -125,6 +126,8 @@ export type SrtRow = "zh" | "ms" | "source";
 export const rowsMode = (rows: SrtRow[]): SrtMode => (rows.includes("ms") ? "bilingual" : rows.includes("zh") ? "zh" : "source");
 
 export type SrtOptions = {
+  /** 第二行是哪種語言（Episode.to）；沒給就是馬來文 */
+  to?: OutLang;
   /** 每一行放什麼，第一項是第一行；沒給就照 mode（雙語是上中文、下馬來文） */
   rows?: SrtRow[];
   /**
@@ -143,8 +146,8 @@ const spoken = (t: TranslatedLine | null | undefined, source: string) => (t?.tex
 export function lineText(l: LineRecord, mode: SrtMode, o: SrtOptions = {}): string[] {
   if (o.rows?.length) {
     // 中文行：有馬來文行時照雙語選的中文行版本，沒有馬來文行就和全中文版一樣
-    const zh = lineText(l, rowsMode(o.rows) === "bilingual" ? "bilingual" : "zh", { zhRow: o.zhRow })[0];
-    const ms = lineText(l, "bilingual", { zhRow: o.zhRow })[1];
+    const zh = lineText(l, rowsMode(o.rows) === "bilingual" ? "bilingual" : "zh", { zhRow: o.zhRow, to: o.to })[0];
+    const ms = lineText(l, "bilingual", { zhRow: o.zhRow, to: o.to })[1];
     return o.rows.map((r) => (r === "source" ? l.source : r === "zh" ? zh : ms));
   }
   const lang = l.lang ?? "zh";
@@ -152,7 +155,8 @@ export function lineText(l: LineRecord, mode: SrtMode, o: SrtOptions = {}): stri
   const zhRow = mode === "zh" ? "zh" : (o.zhRow ?? "zh");
   const zh = lang === "zh" ? (zhRow === "source" ? l.source : spoken(l.zh, l.source)) : l.zh?.text?.trim() ? l.zh.text : `${MISSING}${l.source}`;
   if (mode === "zh") return [zh];
-  const ms = lang === "ms" ? spoken(l.ms, l.source) : l.ms?.text?.trim() ? l.ms.text : MISSING;
+  // 第二行是馬來文時，講馬來文的句子還沒寫就先用原話；翻成別的語言時不行
+  const ms = lang === "ms" && (o.to ?? "ms") === "ms" ? spoken(l.ms, l.source) : l.ms?.text?.trim() ? l.ms.text : MISSING;
   return [zh, ms];
 }
 

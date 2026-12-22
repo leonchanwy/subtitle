@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Advanced, Alert, Field, FileDrop, PageHeader, Result, RunButton, Section } from "../components";
+import { IconClock } from "../icons";
 import { baseName, downloadText, readFileText } from "../lib/srt";
 import { DEFAULT_MAX_DIFFERENCE, syncSubtitles } from "../lib/timesync";
 import { recordOutput } from "../lib/history";
@@ -28,7 +29,7 @@ export default function TimeSync() {
 
   return (
     <div>
-      <PageHeader icon="⏱️" title="時間軸同步" desc="把字幕的開始和結束時間，對齊到剪接 XML 裡最近的剪接點。" />
+      <PageHeader icon={<IconClock size={24} />} title="時間軸同步" desc="把字幕的開始和結束時間，對齊到剪接 XML 裡最近的剪接點。" />
       <Section step={1} title="上傳兩個檔案">
         <div className="drop-row">
           <FileDrop compact accept=".xml" label="剪接 XML" hint="Premiere／Final Cut 匯出的 .xml" file={xml} onFile={(f) => (setXml(f), setResult(null))} />

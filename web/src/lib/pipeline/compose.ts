@@ -33,8 +33,11 @@ export type ComposeContext = {
   lean?: boolean;
 };
 
-/** ccy：全部寫成中文，寫進 zh；general：照講的語言寫，直接寫進原文，不套任何節目的規則 */
-export type Writing = "ccy" | "general";
+/**
+ * ccy：照 CCY 定稿的規則全部寫成中文，寫進 zh；zh：全部寫成中文、寫進 zh，但不套任何節目的規則；
+ * general：照講的語言寫，直接寫進原文。
+ */
+export type Writing = "ccy" | "zh" | "general";
 
 /** 一批最多這麼多句、這麼多秒的聲音；前面帶已經寫好的、後面帶還沒寫的幾句當前後文 */
 export const COMPOSE_BATCH = 200;
@@ -65,7 +68,9 @@ function generalPrompt(ctx: ComposeContext): string {
     "3. 人名、店名、品牌照名詞表寫；同一個人、同一樣東西整集寫法一致。",
     "",
     "再寫成字幕：",
-    "4. 講什麼語言就寫什麼語言，不要翻譯；一句話裡夾雜的外語也照原文寫。中文寫繁體還是簡體，照各家給的。",
+    ctx.writing === "zh"
+      ? "4. 全部寫成中文。整句講外語的，寫這句的中文意思，口氣和原話一樣；一句話裡夾雜的外語也寫成中文意思。人名、店名、品牌和全大寫的縮寫照原文。中文寫繁體還是簡體，照各家給的。"
+      : "4. 講什麼語言就寫什麼語言，不要翻譯；一句話裡夾雜的外語也照原文寫。中文寫繁體還是簡體，照各家給的。",
     "5. 照講的話寫，保留口語，不要改寫成書面語、不要潤飾、不要補沒講的話、不要摘要。",
     "6. 口吃、講到一半重講的，只寫最後完整的那一次；有語氣的語助詞保留。",
     `7. 標點：${PUNCT_RULE[ctx.punct ?? "basic"]}`,
@@ -78,7 +83,7 @@ function generalPrompt(ctx: ComposeContext): string {
 }
 
 export function composeSystemPrompt(ctx: ComposeContext): string {
-  if (ctx.writing === "general") return generalPrompt(ctx);
+  if (ctx.writing && ctx.writing !== "ccy") return generalPrompt(ctx);
   const out = [
     "你是馬來西亞華語節目的字幕定稿員。每一行字幕有一到三家語音辨識聽到的內容（代號 A、B、C，都可能聽錯）。你要寫出觀眾看到的那一行中文字幕。",
     `節目背景：${ctx.background?.trim() || DEFAULT_BACKGROUND}`,
@@ -93,8 +98,8 @@ export function composeSystemPrompt(ctx: ComposeContext): string {
     `4. 全部寫成中文。夾雜的英文、馬來文、福建話、廣東話寫成中文意思，例如 weekend 寫週末、pasar 寫巴剎；食物和地名用馬來西亞華語慣用的寫法：${ZH_WORDS.map(([a, b]) => `${a} 寫${b}`).join("、")}。人名、品牌、節目名和全大寫的縮寫（LRT、OK）照原文。`,
     "5. 整句講馬來文或英文的，寫這句的中文意思，口氣和原話一樣。",
     "6. 馬幣價錢寫 RM 加數字，例如「八塊」寫 RM8、「三塊半」寫 RM3.50；一千以上寫中文數字（四千、一千五、五萬），不寫 5k、100k；約數（幾百塊）照寫。",
-    "   其他數字：時間、年齡、百分比、長度重量用阿拉伯數字（早上 6 點、56 歲、15%、180cm）；一般數量用中文數字（四個人、五次、七天）。",
-    "7. 口吃、講到一半重講的，只寫最後完整的那一次；同一個詞連講幾次只寫一次。語助詞（啊、啦、咯、咩、哦）有語氣的保留。",
+    "   時間寫中文數字（早上六點、三點半、兩點五十五分、十五分鐘、一個小時）。其他數字：年齡、百分比、長度重量用阿拉伯數字（56 歲、15%、180cm）；一般數量用中文數字（四個人、五次、七天）。",
+    "7. 口吃、講到一半重講的，只寫最後完整的那一次；同一個詞連講幾次只寫一次。語助詞（啦、咯、咩、耶）有語氣的保留；句尾的「啊」「哦」不用寫。",
     "   用詞統一：丈夫寫老公、妻子寫老婆；form 1 到 form 5 寫中一到中五（獨中生講高一、高二就照寫）；眼鏡、頭巾、帽子、手錶用「戴」，隨身拿著用「帶」。",
     "8. 不管是人、動物還是東西都寫「他」。問句用全形？；不要逗號和句號，停頓用一個空格。中文和英文、數字之間空一格。",
     "",
@@ -675,10 +680,12 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     return now(q);
   };
   const done = new Map<number, ComposedRow>();
+  /** 中文行的收尾：CCY 照定稿的寫法，其他照風格的標點 */
+  const zhRow = (text: string, source: string) => (o.writing === "zh" ? cleanText(applyVariants(conv(text), o.variants ?? []), o.punct ?? "basic") : finishZhMeaning(conv(text), source, o.variants));
   /** 省錢的寫法：A 先整理成字幕的樣子，模型覺得可以用就不必寫 */
   const lean = !!o.lean;
   const draftOf = (l: LineRecord) =>
-    general ? cleanText((l.lang ?? "zh") === "zh" ? applyVariants(conv(l.source), o.variants ?? []) : l.source, o.punct ?? "basic") : finishZhMeaning(conv(l.source), l.source, o.variants);
+    general ? cleanText((l.lang ?? "zh") === "zh" ? applyVariants(conv(l.source), o.variants ?? []) : l.source, o.punct ?? "basic") : zhRow(l.source, l.source);
   const drafts = lean ? live.map(draftOf) : [];
   const shownLine = (i: number): LineRecord =>
     lean ? { ...live[i], candidates: live[i].candidates.map((c) => (c.source === "main" ? { ...c, text: drafts[i] || c.text } : { ...c, text: conv(c.text) })) } : live[i];
@@ -822,7 +829,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     // 沒有內容的行（只有嗯、呃）：原話也清空，輸出時會跳過
     if (!r.text) return { ...l, source: "", zh: null, status: "auto" as const, decision: { by: "opus" as const, picked: null, confidence: "medium" as const, reason: "只有沒有意思的語助詞，不上字幕" } };
     if (general) return finishGeneral(l, r);
-    const zh = finishZhMeaning(conv(r.text), l.source, o.variants);
+    const zh = zhRow(r.text, l.source);
     const odd = r.unsure ? null : unheardNumber(l, zh);
     const check = r.unsure || odd !== null;
     if (check) unsure++;
@@ -835,6 +842,8 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       source: source || zh,
       locked: true,
       zh: { text: zh, model: o.model },
+      // 補寫沒寫成的句子時已經有馬來文：中文換了，馬來文要跟著更新
+      ...(l.ms && (l.zh?.text?.trim() || l.source) !== zh ? { ms: { ...l.ms, stale: true } } : {}),
       status: check ? ("needs_review" as const) : ("auto" as const),
       decision: { by: "opus" as const, picked: near?.source ?? null, confidence: check ? ("low" as const) : ("high" as const), ...(check ? { reason: odd !== null ? oddReason(odd) : UNSURE } : {}) },
     };

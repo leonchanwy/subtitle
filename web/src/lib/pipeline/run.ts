@@ -243,7 +243,7 @@ export function fixTerms(lines: LineRecord[], replacements: [string, string][], 
       const r = replaceTerms(t, rules);
       return r.used.length ? clean(r.text) : t;
     };
-    const zh = l.zh ? fix(l.zh.text, replacements, (x) => cleanText(x, "ccy")) : null;
+    const zh = l.zh ? fix(l.zh.text, replacements, (x) => cleanText(x, punct)) : null;
     const source = fix(l.source, rulesFor(l.lang, replacements), (x) => cleanForLang(x, punct, l.lang));
     return zh === (l.zh?.text ?? null) && source === l.source ? l : { ...l, source, ...(l.zh ? { zh: { ...l.zh, text: zh! } } : {}) };
   });
@@ -251,7 +251,7 @@ export function fixTerms(lines: LineRecord[], replacements: [string, string][], 
 
 /** 節目背景：預設背景加上節目名、這集在講什麼、使用者的額外說明 */
 export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt" | "writing">): string {
-  return [i.writing === "general" ? GENERAL_BACKGROUND : DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
+  return [i.writing && i.writing !== "ccy" ? GENERAL_BACKGROUND : DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
     .filter(Boolean)
     .join("");
 }
@@ -326,7 +326,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const conv = input.toTraditional ? (deps.transcriptTraditional ?? deps.toTraditional ?? null) : null;
   const limits = () => ({ maxChars: input.limits?.maxChars ?? segment.maxChars, minDuration: input.limits?.minDuration ?? segment.minDuration, msMaxChars: input.limits?.msMaxChars });
   const flagCtx = () => ({ names: input.names ?? [], brands: input.brands ?? [], limits: limits(), normalize: norm });
-  const clipCtx: ClipContext = { general: input.writing === "general", show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
+  const clipCtx: ClipContext = { general: !!input.writing && input.writing !== "ccy", show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
   const hints = clipKeywords(clipCtx);
   const background = judgeBackground(input);
 
@@ -421,11 +421,17 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   // 沿用上次第三家和重聽的候選（每句主稿的字要一樣才行；時間存檔時取過整數，邊界差一點沒關係）
   const heard = opts.reuse?.heard ?? null;
   const mainText = (l: LineRecord) => l.candidates.find((c) => c.source === "main")?.text ?? "";
-  const sameCut = !!heard && heard.length === lines.length && heard.every((h, i) => h.id === lines[i].id && (Math.abs(h.start - lines[i].start) < 0.01 || mainText(h) === mainText(lines[i])));
+  // 逐句用編號對：人在看一遍刪過、切過幾句是正常的，只有那幾句少一家參考，不要整集重新付錢聽。大半對不上才是真的改了斷句
+  const heardAt = new Map((heard ?? []).map((h) => [h.id, h]));
+  const match = lines.map((l) => {
+    const h = heardAt.get(l.id);
+    return h && (Math.abs(h.start - l.start) < 0.01 || mainText(h) === mainText(l)) ? h : null;
+  });
+  const sameCut = !!heard && lines.length > 0 && match.filter(Boolean).length >= lines.length * 0.7;
   if (heard && !sameCut) warnings.push("斷句和上次不一樣，沒辦法沿用第三家和重聽的結果，重新聽一次。");
   let listened = false;
   if (heard && sameCut) {
-    lines = lines.map((l, i) => ({ ...l, candidates: [...l.candidates, ...heard[i].candidates.filter((c) => c.source === "third" || c.source === "fourth").map(({ hintOnly: _h, norm: _n, ...c }) => c)] }));
+    lines = lines.map((l, i) => ({ ...l, candidates: [...l.candidates, ...(match[i]?.candidates ?? []).filter((c) => c.source === "third" || c.source === "fourth").map(({ hintOnly: _h, norm: _n, ...c }) => c)] }));
     listened = lines.some((l) => l.candidates.some((c) => c.source === "fourth"));
     lines = markHintOnly(lines, hints, norm);
     lines = computeFlags(lines, flagCtx());
@@ -538,8 +544,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         scriptSummary: input.scriptSummary,
         background,
         // CCY 的中文行一律轉繁體，和全中文版翻譯一樣；一般寫法照「轉成繁體」的設定
-        toTraditional: input.writing !== "general" || toTrad ? deps.toTraditional : undefined,
-        ...(input.writing === "general" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
+        toTraditional: !input.writing || input.writing === "ccy" || toTrad ? deps.toTraditional : undefined,
+        ...(input.writing && input.writing !== "ccy" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
         variants: input.variants,
         fullPriceOk: fits(c.estimate(lines.length, minutes, true)),
         signal,
@@ -597,7 +603,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   return finish(mainRaw, secondRaw, lines, thirdClips, secondUsed);
 
   function finish(m: ChunkResult | null, s: ChunkResult | null, ls: LineRecord[], clips: typeof thirdClips = [], secondUsed: PipelineTranscriber | null = null): PipelineRun {
-    episode = { ...episode, lines: ls };
+    // CCY 一次寫定稿：人校對的是中文行，之後的馬來文要從中文行翻
+    episode = { ...episode, lines: ls, ...(deps.composer ? { zhMain: input.writing !== "general" } : {}) };
     const result = buildRunResult({
       appVersion: input.appVersion,
       sourceName: input.sourceName,

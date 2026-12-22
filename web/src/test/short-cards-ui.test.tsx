@@ -26,6 +26,9 @@ let realFetch: typeof fetch;
 
 beforeEach(() => {
   localStorage.clear();
+  // 走「整份清單」和打開的設定；預設的「看一遍」在 watch-ui.test.tsx
+  localStorage.setItem("atsub.setupOpen", "on");
+  localStorage.setItem("atsub.proofView", "list");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -162,7 +165,7 @@ describe("短影片的兩個風格", () => {
     await wait(() => !!container.querySelector(".cue-list"), 15000);
 
     // 短影片多一個「字卡」步驟
-    expect(Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent)).toEqual(["準備", "校對", "字卡Beta", "交片"]);
+    expect(Array.from(container.querySelectorAll(".stepper li")).map((li) => li.textContent)).toEqual(["準備", "看一遍", "字卡Beta", "下載"]);
     // 字卡還是試用版：步驟和匯出 Premiere 都標 Beta
     expect(container.querySelector(".stepper li:nth-child(3) .pill.beta")?.textContent).toBe("Beta");
     const cues = Array.from(container.querySelectorAll<HTMLInputElement>(".cue-text")).map((i) => i.value);
@@ -207,8 +210,8 @@ describe("短影片的兩個風格", () => {
     // 字卡存在瀏覽器
     expect(JSON.parse(localStorage.getItem("atsub.shortCards")!).extras).toHaveLength(2);
 
-    await clickText("下一步：交片");
-    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
+    await clickText("下一步：下載");
+    await wait(() => !!container.querySelector('section[aria-label="下載"]'));
     expect(container.textContent).toContain("匯出給 Premiere");
     expect(container.textContent).toContain("web/docs/premiere-export.md");
     await setValue(field<HTMLSelectElement>("影格率"), "25");

@@ -88,10 +88,12 @@ describe("馬來文行的檢查", () => {
     expect(only(cue("他們不敢曬太陽", long, 0, 4))).toEqual(["msLong"]);
   });
 
-  it("每秒超過 20 個字元算太快，訊息寫出這句最多幾個字元", () => {
-    const issues = runChecks([cue("最主要是我們去的地方", "Yang paling penting ialah tempat", 0, 1)], ccy);
+  it("每秒超過 35 個字元算太快，訊息寫出這句最多幾個字元；停留很短的句子至少給 24 個", () => {
+    const issues = runChecks([cue("最主要是我們去的地方", "Yang paling penting ialah tempat kita pergi", 0, 1)], ccy);
     expect(issues.map((x) => x.kind)).toEqual(["msFast"]);
-    expect(issues[0].msg).toContain("最多 20 個");
+    expect(issues[0].msg).toContain("最多 35 個");
+    // 0.5 秒照每秒 35 個只有 17 個，寫不下意思；24 個以內不算太快
+    expect(only(cue("你會幾點到", "Pukul berapa awak sampai", 0, 0.8))).toEqual([]);
   });
 
   it("馬來文句子中間有逗號、句號", () => {
@@ -129,17 +131,18 @@ describe("馬來文行的檢查", () => {
   it("華馬混講：講馬來文的句子照馬來文規則檢查，不算中文字數", () => {
     const c: CheckCue = { start: 0, end: 3, text: "saya nak makan dekat kedai mamak.", lang: "ms" };
     expect(only(c)).toEqual(["msPunct", "msCase"]);
-    const long: CheckCue = { start: 0, end: 1.5, text: "Saya nak makan nasi lemak dekat kedai mamak", lang: "ms" };
+    const long: CheckCue = { start: 0, end: 1.2, text: "Saya nak makan nasi lemak dekat kedai mamak sebelah rumah", lang: "ms" };
     expect(only(long)).toEqual(["msLong", "msFast"]);
   });
 });
 
 describe("閱讀速度和摘要", () => {
-  it("馬來文上限照停留時間算：1 秒 20 個、1.5 秒 30 個、2 秒 40 個、2.5 秒以上 42 個", () => {
-    expect(malayBudget(1, malay)).toEqual({ target: 17, max: 20 });
-    expect(malayBudget(1.5, malay).max).toBe(30);
-    expect(malayBudget(2, malay)).toEqual({ target: 34, max: 40 });
-    expect(malayBudget(3, malay)).toEqual({ target: 42, max: 42 });
+  it("馬來文上限照停留時間算：最少 24 個、1 秒 35 個、1.5 秒以上 50 個；沒設最少的風格是 10 個", () => {
+    expect(malayBudget(0.4, malay)).toEqual({ target: 24, max: 24 });
+    expect(malayBudget(1, malay)).toEqual({ target: 24, max: 35 });
+    expect(malayBudget(1.5, malay)).toEqual({ target: 36, max: 50 });
+    expect(malayBudget(3, malay)).toEqual({ target: 50, max: 50 });
+    expect(malayBudget(0.1, { ...malay, minChars: undefined }).max).toBe(10);
   });
 
   it("依種類分組，一行摘要同一句只算一次", () => {

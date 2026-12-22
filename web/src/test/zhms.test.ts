@@ -14,6 +14,7 @@ import {
   enforceGlossary,
   finishLines,
   finishZhMeaning,
+  faithful,
   fixItems,
   markGroups,
   parseZhMs,
@@ -266,5 +267,64 @@ describe.each(["Claude", "OpenAI"] as const)("%s：只翻馬來文的整個流�
       expect(calls[0].body.response_format.json_schema.name).toBe("zhms_response");
       expect(calls[1].body.response_format.json_schema.name).toBe("zhms_fix");
     }
+  });
+});
+
+describe("馬來文行不能有中文字", () => {
+  const c = cue("1", "你知道絕了的意思嗎？");
+  it("還有中文字就再送一次修正，改好就不標", () => {
+    const l = finishLines([c], [raw("Awak tahu maksud “絕了”?")], setup(), noGap);
+    expect(fixItems([c], l)[0].fix).toEqual(["馬來文行不能有中文字：把「絕了」換成馬來文的意思"]);
+    const ok = applyFixes([c], l, new Map([["1", "Awak tahu maksud memang terbaik?"]]), setup(), noGap);
+    expect(ok[0].flags).toEqual([]);
+  });
+  it("改不掉就標成要人看；講馬來文的原話不檢查", () => {
+    const l = finishLines([c], [raw("Awak tahu maksud “絕了”?")], setup(), noGap);
+    expect(applyFixes([c], l, new Map(), setup(), noGap)[0].flags.map((f) => f.msg)).toEqual(["馬來文行還有中文字「絕了」"]);
+    const m = cue("2", "saya nak 絕了", { lang: "ms" });
+    expect(fixItems([m], finishLines([m], [null], setup(), noGap))).toEqual([]);
+  });
+});
+
+describe("程式改得準的不用問人", () => {
+  const fin = (zh: string, ms: string, o: Partial<ZhMsCue> = {}) => finishLines([cue("1", zh, o)], [raw(ms)], setup(), noGap)[0].ms;
+  it("中文行不是問句就拿掉 ?；sahaja 寫 saja；金額不加逗號", () => {
+    expect(fin("誰不能", "Siapa tak boleh?")).toBe("Siapa tak boleh");
+    expect(fin("誰不能？", "Siapa tak boleh")).toBe("Siapa tak boleh?");
+    expect(fin("誰不能?", "Siapa tak boleh?")).toBe("Siapa tak boleh?"); // 半形問號也是問句
+    expect(fin("只有一個", "Satu sahaja")).toBe("Satu saja");
+    expect(fin("我要十萬", "Saya nak RM100,000")).toBe("Saya nak RM100000");
+  });
+  it("縮短過還是多一點點不問人；超過兩成五才問", () => {
+    const c = cue("1", "我問一下你們", { max: 24 });
+    const flags = (ms: string) => applyFixes([c], finishLines([c], [raw(ms)], setup(), noGap), new Map(), setup(), noGap)[0].flags.map((f) => f.kind);
+    expect(flags("Saya nak tanya kamu semua")).toEqual([]);
+    expect(flags("Saya nak tanya kamu semua sekarang")).toEqual(["long"]);
+  });
+});
+
+it("本來就講馬來文的句子忠實照寫：太長也不送去縮短、不標太長", () => {
+  const said = "Saya memang suka makan nasi lemak dekat kedai mamak setiap hari dengan kawan";
+  const c = cue("1", "我真的很喜歡每天跟朋友在嘛嘛檔吃椰漿飯", { max: 30, heard: said, verbatim: true });
+  const l = finishLines([c], [raw(said)], setup(), noGap);
+  expect(fixItems([c], l)).toEqual([]);
+  expect(applyFixes([c], l, new Map(), setup(), noGap)[0]).toMatchObject({ ms: said, flags: [] });
+});
+
+describe("本來就講馬來文：模型換了說法就用原話", () => {
+  it("只改聽錯的字就照模型的；換說法、換人稱就用原話，人名照中文行改對", () => {
+    expect(faithful("sebab kena beratur lama nasik lemak dia", "Sebab kena beratur lama nasi lemak dia", "因為他的椰漿飯要排很久")).toBe("Sebab kena beratur lama nasi lemak dia");
+    expect(faithful("korang semua dah makan ke belum", "Kamu semua dah makan belum?", "你們全部吃飽了沒？")).toBe("korang semua dah makan ke belum");
+    expect(faithful("hafis tu selalu lambat", "Dia sentiasa datang lewat", "Hafiz 每次都遲到")).toBe("Hafiz tu selalu lambat");
+  });
+  it("AI 改對聽錯的字不要又換回去；marah 不是 Sarah；一兩個字的不硬換", () => {
+    expect(faithful("sara marah sangat", "Sarah marah sangat", "Sarah 很生氣")).toBe("Sarah marah sangat");
+    expect(faithful("kami pergi panti", "Kami pergi pantai", "我們去海邊")).toBe("Kami pergi pantai");
+    expect(faithful("nama saya hafis", "Nama saya Hafiz", "我叫哈菲茲")).toBe("Nama saya Hafiz");
+    expect(faithful("Make sure", "Mixue", "蜜雪冰城")).toBe("Mixue");
+    expect(faithful("sara marah sangat dengan aku", "Dia begitu berang terhadap saya Sarah marah", "Sarah 對我很生氣")).toContain("marah");
+  });
+  it("短的常見字不會被當成人名改掉", () => {
+    expect(faithful("aku nak ikan je", "Saya mahu ikan sahaja", "我要 Ian 的魚")).toBe("aku nak ikan je");
   });
 });

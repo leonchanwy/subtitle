@@ -5,6 +5,7 @@
 // 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
 import { recordTranscribe } from "./history";
+import type { Output } from "./output";
 import type { Episode, RunResult } from "./pipeline/types";
 import type { ProofCue } from "./proofread";
 import type { ScriptState } from "./script";
@@ -31,6 +32,14 @@ export type SavedWork = {
   /** 轉錄的原始結果；太大就不存（只影響重新斷句） */
   result?: ChunkResult | null;
   second?: ChunkResult | null;
+  /** 「看一遍」看到第幾秒，下次從這裡接著看 */
+  seen?: number;
+  /** 「看一遍」說過沒問題的句子（時間加字），下次不再停 */
+  okCues?: string[];
+  /** 字幕要什麼語言 */
+  output?: Output;
+  /** 已經自動貼齊過鏡頭：接著做的時候不再做一次 */
+  cutAligned?: boolean;
   /** 這份字幕下載過了沒有 */
   downloaded: boolean;
   /** 這集的腳本（可不填；舊存檔沒有）。全文超過 script.ts 的 SCRIPT_SAVE_MAX_CHARS 只存摘要和名詞 */
@@ -66,6 +75,9 @@ export function sameFile(f: File, w: Pick<SavedWork, "fileName" | "fileSize" | "
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 let cache: SavedWork | null = null;
+/** 這個分頁什麼時候打開的：在這之後才存進來、又不是這一頁存的，就是別的分頁做的 */
+const openedAt = Date.now();
+const mine = new Set<string | undefined>();
 let chain: Promise<unknown> = Promise.resolve();
 
 /** 背景寫入排隊進行，順序和呼叫的順序一樣 */
@@ -146,6 +158,12 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
   if (JSON.stringify({ r: full.result, s: full.second }).length > MAX_RAW) full = strip(full);
   cache = full;
   queue(async () => {
+    // 只有一格，別的分頁可能剛存了另一支影片：還沒下載的先放進「紀錄」再蓋
+    const other = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+    if (valid(other) && other.id !== full.id && !mine.has(other.id) && !other.downloaded && other.savedAt > openedAt) {
+      await recordTranscribe(other).catch(() => {});
+    }
+    mine.add(full.id);
     try {
       await kvSet(WORK_KEY, full);
     } catch {

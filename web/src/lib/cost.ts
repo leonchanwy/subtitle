@@ -374,17 +374,18 @@ const TOKENS_PER_LATIN_CHAR = 0.28;
  * 回傳：只有要寫的那幾行。華文句只回馬來文（中文行程式直接用原話），馬來文句只回中文意思（馬來文行用原話），英文句兩行都回；
  * 每句約 12 token 的格式。馬來文大約是中文字數的 3.7 倍字元、英文字元數的 1.1 倍；中文意思大約每 3.5 個英文、馬來文字元一個中文字。
  * 修正：大約四成的馬來文行（太長、沒照對照表）再送一次，和 translateZhMsCost 一樣。
+ * thinking：每次呼叫思考用的 token；模型設成不思考就給 0。
  */
-export function translateLinesCost(model: string, p: LockedPlanStats, systemChars = 2300): number | null {
+export function translateLinesCost(model: string, p: LockedPlanStats, systemChars = 2300, thinking = THINKING_PER_CALL): number | null {
   if (!p.send) return llmCost(model, 0, 0);
   const batches = Math.max(1, Math.ceil(p.send / 30));
   const input = batches * (systemChars * TOKENS_PER_CHAR + 200) + p.send * 28 + p.cjk * TOKENS_PER_CHAR + p.latin * TOKENS_PER_LATIN_CHAR;
   const msOut = p.ms.cjk * 3.7 * 0.25 + p.ms.latin * 1.1 * TOKENS_PER_LATIN_CHAR;
   const zhOut = p.zh.cjk * TOKENS_PER_CHAR + (p.zh.latin / 3.5) * TOKENS_PER_CHAR;
-  const out = msOut + zhOut + p.send * 12 + batches * THINKING_PER_CALL;
+  const out = msOut + zhOut + p.send * 12 + batches * thinking;
   const fixLines = p.ms.n * ZHMS_FIX_RATE;
   const fixCalls = fixLines > 0 ? Math.max(1, Math.ceil(fixLines / 40)) : 0;
   const fixIn = fixCalls * (900 * TOKENS_PER_CHAR) + fixLines * 70;
-  const fixOut = fixLines * 25 + fixCalls * THINKING_PER_CALL;
+  const fixOut = fixLines * 25 + fixCalls * thinking;
   return llmCost(model, input + fixIn, out + fixOut);
 }

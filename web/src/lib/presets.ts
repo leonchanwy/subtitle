@@ -115,7 +115,7 @@ export type Preset = {
    * 一次寫定稿（compose.ts）照哪一套寫法：ccy 是 CCY 定稿（全部寫成中文、價錢寫 RM、中文數字的規則）；
    * 沒給就是一般寫法：照講的語言寫，不翻譯、不套任何節目的規則。
    */
-  writing?: "ccy";
+  writing?: "ccy" | "zh" | "general";
   /** 只有這些語助詞的短句會在交片前檢查裡列出來（沒有反應作用就刪掉） */
   fillers?: string[];
   /** 第 2 步「斷句風格」切換鈕上的短名稱 */
@@ -124,12 +124,12 @@ export type Preset = {
   look?: ShortLook;
   /** 說明數字從哪裡來（顯示在斷句規則面板） */
   source?: string;
-  /** 進到校對時自動把字幕貼齊鏡頭切換；沒設定時短片開、長片關（見 autoCutAlignOf） */
+  /** 自動把字幕貼齊鏡頭切換；沒設定就是開（見 autoCutAlignOf） */
   autoCutAlign?: boolean;
 };
 
-/** 這個風格要不要自動對齊鏡頭：短片預設開，長片預設關 */
-export const autoCutAlignOf = (p: Pick<Preset, "kind" | "autoCutAlign">): boolean => p.autoCutAlign ?? p.kind === "short";
+/** 這個風格要不要自動對齊鏡頭：長片、短片都預設開（Leon 2026-12-22：自動分析、自動套用），可以在規則裡關掉 */
+export const autoCutAlignOf = (p: Pick<Preset, "autoCutAlign">): boolean => p.autoCutAlign ?? true;
 
 export type MalayRules = {
   /** 最多幾個字元（含空格） */
@@ -137,6 +137,8 @@ export type MalayRules = {
   /** 每秒字元數：目標和上限 */
   cpsTarget: number;
   cpsMax: number;
+  /** 停留很短的句子至少給幾個字元（照每秒上限算會短到寫不下意思） */
+  minChars?: number;
   /** 給翻譯模型的馬來文規則，一行一條 */
   rules: string[];
   /** 馬來文的人稱和語體，沒設定就用正式（saya／awak／kamu semua） */
@@ -212,8 +214,10 @@ export const PRESETS: Preset[] = [
       input: "對而且好熱我們馬來人就不介意曬黑又怎樣你最喜歡哪一站我們一起搭LRT過去好不好",
       output: ["對 而且好熱", "我們馬來人就不介意", "曬黑又怎樣", "你最喜歡哪一站？", "我們一起搭 LRT 過去", "好不好？"],
     },
-    rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 42 字元、每秒 17（上限 20）"],
-    malay: { maxChars: 42, cpsTarget: 17, cpsMax: 20, rules: CCY_MALAY_RULES, register: "formal", contLower: false },
+    rules: ["中文 5–10 字為主，最多 14 字", "每句最短 0.8 秒", "停頓用空格，問句用全形？", "中英數之間空一格，RM8 不空格", "馬來文最多 50 字元、每秒 24（上限 35）"],
+    // 2026-12-22 量過兩集定稿 2,524 句：長度 95% 在 49 字元內、每秒 90–95% 在 33–39 字元內。
+    // 以前照一般標準設 42 字元、每秒 20，定稿有一半超過，AI 為了縮短把意思刪掉；放寬後和定稿的字元差異從約 42% 降到 33%
+    malay: { maxChars: 50, cpsTarget: 24, cpsMax: 35, minChars: 24, rules: CCY_MALAY_RULES, register: "formal", contLower: false },
     // 「網路」以後是剪輯組《SRT SOP》的統一用詞（2026-12-09 版）。中間是 CCY 定稿的固定寫法（2026-12-21 對過兩集、2,500 多句）：人、動物、東西都寫「他」，語助詞寫「哦、咯、呢」
     variants: ["什麽=什麼", "那麽=那麼", "禮劵=禮券", "无聊=無聊", "甚麼=什麼", "她=他", "它=他", "牠=他", "喔=哦", "囉=咯", "咧=呢", "豔=艷", "嚐=嘗", "叁巴=參巴", "叁峇=參巴", "參峇=參巴", "網路=網絡", "視頻=影片", "青色=綠色", "身分=身份", "幼稚園=幼兒園", "姊=姐", "兇=凶", "觀衆=觀眾", "抽煙=抽菸", "發布=發佈"].join("\n"),
     fillers: ["嗯", "哦", "對", "喔", "噢"],

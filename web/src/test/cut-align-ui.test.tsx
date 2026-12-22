@@ -37,8 +37,9 @@ const video = new File([new Uint8Array(4)], "海邊.mp4", { type: "video/mp4" })
 const audio = new File([new Uint8Array(4)], "海邊.mp3", { type: "audio/mpeg" });
 
 function Harness({ scan, autoAlign, file = video }: { scan: CutScanView; autoAlign: boolean; file?: File }) {
-  // 模擬第 4 步：還沒改過時用程式產生的字幕（fresh），改過就用改過的
+  // 模擬看一遍：還沒改過時用程式產生的字幕，改過就用改過的；自動對齊過就不再做
   const [edits, setEdits] = useState<ReviewedCue[] | null>(null);
+  const [done, setDone] = useState(false);
   return (
     <SubtitlePreview
       file={file}
@@ -53,7 +54,8 @@ function Harness({ scan, autoAlign, file = video }: { scan: CutScanView; autoAli
       maxChars={16}
       cutScan={scan}
       autoAlign={autoAlign}
-      fresh={edits === null}
+      aligned={done}
+      onAligned={() => setDone(true)}
     />
   );
 }
@@ -83,7 +85,7 @@ describe("短影片自動對齊鏡頭", () => {
     expect(text()).toContain("已把 3 句貼齊鏡頭切換");
   });
 
-  it("分析好之前使用者已經改了字幕：不自動套用，免得蓋掉", async () => {
+  it("分析好之前改了字：時間照樣自動貼齊，改的字留著", async () => {
     await show({ scan: view({ status: "scanning", progress: 0.3, table: table([[0, 10]]) }), autoAlign: true });
     const input = container.querySelector<HTMLInputElement>('[aria-label="第 2 句"]')!;
     await act(async () => {
@@ -93,8 +95,22 @@ describe("短影片自動對齊鏡頭", () => {
     });
     expect(last?.[1].text).toBe("風好大");
     await show({ scan: view({ table: table([[0, 30]]) }), autoAlign: true });
-    expect(last?.[1].start).toBe(2.9);
-    expect(text()).toContain("你已經改過字幕，所以沒有自動貼齊鏡頭");
+    expect(last?.[1]).toMatchObject({ text: "風好大", start: 3.1 });
+    expect(text()).toContain("貼齊鏡頭切換");
+  });
+
+  it("人自己調過時間：不自動套用，免得又移走；對齊過一次之後也不再動", async () => {
+    await show({ scan: view({ status: "scanning", progress: 0.3, table: table([[0, 10]]) }), autoAlign: true });
+    await act(async () => container.querySelectorAll<HTMLElement>(".cue-row")[1].click());
+    const v = container.querySelector("video")!;
+    Object.defineProperty(v, "currentTime", { configurable: true, writable: true, value: 3.4 });
+    await act(async () => void v.dispatchEvent(new Event("seeked")));
+    await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "i", code: "KeyI", bubbles: true })));
+    const mine = last?.[1].start;
+    expect(mine).toBe(3.4);
+    await show({ scan: view({ table: table([[0, 30]]) }), autoAlign: true });
+    expect(last?.[1].start).toBe(mine);
+    expect(text()).toContain("你已經自己調過時間");
   });
 
   it("音檔：安靜略過，說明一行", async () => {
@@ -109,7 +125,7 @@ describe("短影片自動對齊鏡頭", () => {
     expect(text()).toContain("沒有自動對齊鏡頭");
   });
 
-  it("長片（自動對齊關著）不會自己動字幕", async () => {
+  it("設定關掉自動對齊就不會自己動字幕", async () => {
     await show({ scan: view({ table: table([[0, 30]]) }), autoAlign: false });
     expect(last).toBeNull();
     expect(text()).not.toContain("貼齊鏡頭切換");
@@ -137,13 +153,13 @@ describe("按「對齊鏡頭」查表", () => {
 });
 
 describe("自動對齊鏡頭的設定", () => {
-  it("短片預設開、長片預設關，改了會記住", () => {
+  it("長片、短片都預設開，改了會記住", () => {
     expect(autoCutAlignOf(getPreset("short-creative"))).toBe(true);
     expect(autoCutAlignOf(getPreset("short-show"))).toBe(true);
-    expect(autoCutAlignOf(getPreset("ccy-long"))).toBe(false);
+    expect(autoCutAlignOf(getPreset("ccy-long"))).toBe(true);
     savePresetEdits("short-show", { autoCutAlign: false });
     expect(autoCutAlignOf(getPreset("short-show"))).toBe(false);
-    savePresetEdits("ccy-long", { autoCutAlign: true });
-    expect(autoCutAlignOf(getPreset("ccy-long"))).toBe(true);
+    savePresetEdits("ccy-long", { autoCutAlign: false });
+    expect(autoCutAlignOf(getPreset("ccy-long"))).toBe(false);
   });
 });

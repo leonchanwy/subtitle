@@ -163,7 +163,7 @@ describe("CCY 長影片的馬來文規則、用字表、語助詞", () => {
     expect(p.malay).toEqual({ ...base.malay, maxChars: 36 });
     expect(p.variants).toBe("什麽=什麼\n部份=部分");
     expect(p.fillers).toEqual(["嗯", "啊"]);
-    expect(p.rules.at(-1)).toBe("馬來文最多 36 字元、每秒 17（上限 20）");
+    expect(p.rules.at(-1)).toBe("馬來文最多 36 字元、每秒 24（上限 35）");
     // 規則留空就用預設的
     savePresetEdits("ccy-long", { malay: { cpsMax: 22, rules: ["", " "] } });
     p = getPreset("ccy-long");

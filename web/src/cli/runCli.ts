@@ -594,6 +594,7 @@ async function translateRun(result: RunResult, o: { target: TranslateTarget; api
       model: DEFAULT_TRANSLATE_MODEL,
       target: o.target,
       zhRow: "zh",
+      fromZh: result.episode.zhMain,
       setup: translationSetup(o.glossary, { preset: o.preset, extraPeople: o.names }),
       budgetOf: (sec) => malayBudget(sec, malay).max,
     });
@@ -643,11 +644,14 @@ const usdText = (n: number | null) => (n == null ? "價格未知" : n < 0.01 ? "
 /** 上限照使用者給的寫，不四捨五入（0.001 不要寫成 0.00） */
 const budgetText = (n: number) => `US$${n >= 0.01 ? n.toFixed(2) : String(n)}`;
 
+/** 翻譯重來一次。一次寫定稿的中文行就是定稿，不能清掉 */
+const withoutTranslation = (lines: LineRecord[], zhMain = false): LineRecord[] => lines.map((l) => (zhMain ? { ...l, ms: undefined } : { ...l, zh: undefined, ms: undefined, locked: false }));
+
 /** 翻譯這些句子大約多少錢 */
-function keepCost(lines: LineRecord[], target: TranslateTarget, glossary: Glossary, names: string[], preset: PresetId, keepDone = false): number | null {
+function keepCost(lines: LineRecord[], target: TranslateTarget, glossary: Glossary, names: string[], preset: PresetId, keepDone = false, zhMain = false): number | null {
   const setup = translationSetup(glossary, { preset, extraPeople: names });
-  const fresh = lockNew(keepDone ? lines : lines.map((l) => ({ ...l, zh: undefined, ms: undefined, locked: false })));
-  return translateLinesCost(DEFAULT_TRANSLATE_MODEL, planTranslation(fresh, { target, zhRow: "zh", keep: keepWords(setup) }), lockedSystemPrompt(setup).length);
+  const fresh = lockNew(keepDone ? lines : withoutTranslation(lines, zhMain));
+  return translateLinesCost(DEFAULT_TRANSLATE_MODEL, planTranslation(fresh, { target, zhRow: "zh", keep: keepWords(setup), fromZh: zhMain }), lockedSystemPrompt({ ...setup, fromZh: zhMain }).length);
 }
 
 type EstimatePart = { label: string; usd: number | null };
@@ -826,7 +830,10 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     if (a.keep && a.translate) {
       const kept = JSON.parse(decodeText(io.readBytes(a.reuse!))) as RunResult;
       const n = kept.episode.lines.filter((l) => l.source.trim()).length;
-      const usd = keepCost(kept.episode.lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset);
+      // 舊的結果檔沒有 zhMain：有 composer 又是 CCY 寫法，中文行就是定稿
+      const wrote = kept.settings.writing as string | undefined;
+      const zhMain = kept.episode.zhMain ?? (!!(kept.settings.services as { composer?: unknown } | undefined)?.composer && (wrote ? wrote !== "general" : writingOf(basePreset(a.preset)) === "ccy"));
+      const usd = keepCost(kept.episode.lines, a.translate, inputs.glossary, ctx.scoreNames, a.preset, false, zhMain);
       say(`只翻譯 ${n} 句，預估約 ${usdText(usd)}；花費上限：${budgetText(a.budget)}`);
       if (a.dryRun) return 0;
       if ((usd ?? 0) > a.budget) {
@@ -834,7 +841,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
         return 2;
       }
       const out = a.out ?? `${basename(a.reuse!).replace(/(\.run)?\.json$/, "")}-${a.translate}.run.json`;
-      const fresh: RunResult = { ...kept, episode: { ...kept.episode, lines: kept.episode.lines.map((l) => ({ ...l, zh: undefined, ms: undefined, locked: false })) }, usage: [] };
+      const fresh: RunResult = { ...kept, episode: { ...kept.episode, ...(zhMain ? { zhMain } : {}), lines: withoutTranslation(kept.episode.lines, zhMain) }, usage: [] };
       const done = await translateRun(fresh, translateOpts(0));
       io.write(out, clean(JSON.stringify(done, null, 2)) + "\n");
       writeSrt(done);
@@ -951,7 +958,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     let result = io.createdAt ? { ...run.result, createdAt: io.createdAt } : run.result;
     if (translate && run.main && !run.stopped) {
       const spent = (result.settings as { costUsd?: number }).costUsd ?? 0;
-      const usd = keepCost(result.episode.lines, translate, inputs.glossary, ctx.scoreNames, a.preset, composing) ?? 0;
+      const usd = keepCost(result.episode.lines, translate, inputs.glossary, ctx.scoreNames, a.preset, composing, result.episode.zhMain) ?? 0;
       if (spent + usd > a.budget) say(`全中文版估計要 ${usdText(usd)}，加上已經花的會超過上限，先不做。可以之後用 --reuse ${a.out ?? "結果檔"} --keep --translate ${translate} 補。`);
       else result = await translateRun(result, translateOpts(spent));
     }

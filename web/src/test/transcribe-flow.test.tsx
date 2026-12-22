@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { clearKeys, setKey } from "../lib/keys";
-import { setClientOverridesForTests } from "../lib/llm";
+import { getClientOverrides, setClientOverridesForTests } from "../lib/llm";
 import { clearPending, loadPendings, savePending } from "../lib/pending";
 import { clearWork, keepFile, loadWork, workSaved } from "../lib/work";
 import { validateRunResult } from "../lib/pipeline/runResult";
@@ -29,6 +29,9 @@ const realRevoke = URL.revokeObjectURL;
 let blobs: Blob[] = [];
 
 beforeEach(() => {
+  // 走「整份清單」和打開的設定；預設的「看一遍」在 watch-ui.test.tsx
+  localStorage.setItem("atsub.setupOpen", "on");
+  localStorage.setItem("atsub.proofView", "list");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -44,6 +47,8 @@ beforeEach(() => {
   localStorage.removeItem("atsub.thirdListen");
   localStorage.removeItem("atsub.plan");
   localStorage.removeItem("atsub.flex");
+  localStorage.removeItem("atsub.output.ccy-long");
+  localStorage.removeItem("atsub.output.long");
 });
 afterEach(async () => {
   act(() => root.unmount());
@@ -159,14 +164,20 @@ function mockApis(): Calls {
           status: 200,
           headers: { "content-type": "application/json" },
         });
-      const content = body.messages?.[0]?.content;
+      // 馬來文行預設用 OpenAI：system 在第一則，題目在第二則
+      const gpt = /\/chat\/completions/.test(String(input instanceof Request ? input.url : input));
+      const content = body.messages?.[gpt ? 1 : 0]?.content;
       const user = typeof content === "string" ? content : Array.isArray(content) ? content.map((b: { text?: string }) => b.text ?? "").join("") : "";
       // 交片步驟寫馬來文行：照每句要的寫（馬來文寫 Terjemahan、外語句的中文寫中文意思）
       const at = user.indexOf("翻譯以下字幕 (JSON):\n");
       if (at >= 0) {
         const items = JSON.parse(user.slice(at + "翻譯以下字幕 (JSON):\n".length).split("\n\n")[0]) as { id: string; need?: string[] }[];
         calls.translate.push(items.map((it) => it.id));
-        return claude(JSON.stringify({ items: items.map((it) => ({ id: it.id, ...(it.need?.includes("ms") ? { ms: `Terjemahan ${it.id}` } : {}), ...(it.need?.includes("zh") ? { zh: "中文意思" } : {}) })) }));
+        const reply = (text: string) =>
+          gpt
+            ? new Response(JSON.stringify({ id: "c", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20 } }), { status: 200, headers: { "content-type": "application/json" } })
+            : claude(text);
+        return reply(JSON.stringify({ items: items.map((it) => ({ id: it.id, ...(it.need?.includes("ms") ? { ms: `Terjemahan ${it.id}` } : {}), ...(it.need?.includes("zh") ? { zh: "中文意思" } : {}) })) }));
       }
       if (!body.output_config) return claude('{"items":[]}');
       calls.judge.push({ system: (body.system ?? []).map((b: { text: string }) => b.text).join("\n"), user: String(body.messages?.[0]?.content ?? "") });
@@ -185,6 +196,11 @@ const KEYS = { elevenlabs: "el-secret-111", google: "AIza-secret-222", openai: "
 
 /** 上傳 → 風格 → 第 3 步，填人名和「只跑這幾段」 */
 async function toStep3(o: { ranges?: string; third?: boolean } = {}) {
+  await toStep3Closed();
+  if (o.third === false) await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="再請 GPT Transcribe 聽一次"]')!.click());
+  if (o.ranges) await setValue(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="只跑這幾段的時間範圍"]')!, o.ranges);
+}
+async function toStep3Closed() {
   setKey("elevenlabs", KEYS.elevenlabs);
   setKey("google", KEYS.google);
   setKey("openai", KEYS.openai);
@@ -199,8 +215,6 @@ async function toStep3(o: { ranges?: string; third?: boolean } = {}) {
   });
   await wait(() => !!container.querySelector(".drop.has-file"));
   await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, "Amira, Kenji");
-  if (o.third === false) await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="再請 GPT Transcribe 聽一次"]')!.click());
-  if (o.ranges) await setValue(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="只跑這幾段的時間範圍"]')!, o.ranges);
 }
 
 async function lastBlobText(): Promise<string> {
@@ -310,9 +324,9 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     const adv = Array.from(container.querySelectorAll<HTMLElement>("button, summary")).find((b) => b.textContent!.includes("進階設定"))!;
     if (!container.querySelector(".glossary-group textarea")) await act(async () => adv.click());
     expect(container.querySelector<HTMLTextAreaElement>(".glossary-group textarea")!.value).toContain("小胖");
-    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("校對"))!.click());
-    await clickText("校對好了，下一步：交片");
-    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
+    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("看一遍"))!.click());
+    await clickText("寫馬來文");
+    await wait(() => !!container.querySelector('section[aria-label="下載"]'));
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("下載結果檔"))!.click());
     const r = JSON.parse(await lastBlobText()) as RunResult;
     expect(r.episode.lines[2].source).toBe("今天我們去夜市吧");
@@ -320,13 +334,14 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     expect((r.settings.services as { third: unknown }).third).toBeNull();
   }, 30000);
 
-  it("交片：雙語 SRT 要先寫馬來文行，在交片這一步直接寫；寫好下載深藍字的雙語 SRT；全中文、原話版也能下載", async () => {
+  it("下載：雙語 SRT 要先寫馬來文行，在這一步直接寫，點步驟過來不會自己花錢；寫好下載深藍字的雙語 SRT；全中文、原話版也能下載", async () => {
     const calls = mockApis();
     await toStep3();
     await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);
-    await clickText("校對好了，下一步：交片");
-    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
+    await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("下載"))!.click());
+    await wait(() => !!container.querySelector('section[aria-label="下載"]'));
+    expect(calls.translate).toEqual([]);
 
     // 原話版收在「其他格式」
     await clickText("下載原話 SRT");
@@ -343,13 +358,12 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
 
     // 雙語要先寫馬來文行：不用跳到翻譯頁
     expect(button("下載雙語 SRT")!.disabled).toBe(true);
-    expect(container.textContent).toContain("先寫好馬來文行才能下載");
-    expect(container.textContent).toContain("講馬來文的句子直接用原話");
+    expect(container.textContent).toContain("馬來文寫好就能下載");
     await clickText("寫馬來文");
     await wait(() => !button("下載雙語 SRT")!.disabled);
     // 講馬來文的那句不送 AI 寫馬來文
     expect(calls.translate.flat()).toHaveLength(3);
-    expect(container.textContent).toContain("3 句都有馬來文了");
+    expect(container.textContent).toContain("AI 寫了 2 句馬來文");
     await clickText("下載雙語 SRT");
     const bi = await lastBlobText();
     // 和 CCY 定稿一樣：中文在上、馬來文在下，每行深藍字
@@ -389,8 +403,14 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await wait(() => loadWork()?.episode?.lines[1].zh?.text === "你想吃什麼？", 3000);
     expect(loadWork()!.episode!.lines[1].source).toBe("kau nak makan apa");
 
-    await clickText("校對好了，下一步：交片");
-    await wait(() => !!container.querySelector('section[aria-label="交片"]'));
+    // 按「寫馬來文」過去就自動寫，不用再按一次
+    await clickText("寫馬來文");
+    await wait(() => !!container.querySelector('section[aria-label="下載"]'));
+    await wait(() => calls.translate.length > 0 && !button("下載雙語 SRT")!.disabled);
+    // 三句都有送；第二句人改過中文，照模型寫的
+    expect(calls.translate.flat()).toEqual(["l0001", "l0002", "l0003"]);
+    await clickText("下載雙語 SRT");
+    expect(await lastBlobText()).toContain("你想吃什麼？</font>\n<font color=#32347CFF>Terjemahan l0002?</font>");
     await clickText("下載全中文 SRT");
     const zh = await lastBlobText();
     expect(zh).toContain("你想吃什麼？");
@@ -678,7 +698,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await wait(() => !!container.querySelector(".cue-list"), 15000);
     await clickText("回到準備");
     await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, "Amiera");
-    await clickText("回到校對");
+    await clickText("回去看字幕");
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".view-tab")).find((b) => b.textContent!.startsWith("全部"))!.click());
     const last = container.querySelectorAll<HTMLInputElement>(".cue-text")[2];
     await act(async () => last.focus());
@@ -711,7 +731,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await clickText("回到準備");
     await clickText("只重寫字幕");
     await wait(() => container.textContent!.includes("原本的字幕沒有變"), 15000);
-    await clickText("回到校對");
+    await clickText("回去看字幕");
     await wait(() => !!container.querySelector(".cue-list"));
     expect(loadWork()!.episode!.lines.map((l) => l.zh?.text)).toEqual(["大家好我是 Amira", "人手改過的", "今天我們去夜市"]);
   }, 40000);
@@ -724,7 +744,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     const nameBox = async (v: string) => {
       await clickText("回到準備");
       await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, v);
-      await clickText("回到校對");
+      await clickText("回去看字幕");
       await wait(() => !!container.querySelector(".names-fix button"), 3000);
     };
     await nameBox("Amiera");
@@ -736,6 +756,106 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(loadWork()!.episode!.lines[0].source).toContain("Amira");
     expect(loadWork()!.episode!.lines[0].decision?.by).not.toBe("human");
   }, 40000);
+
+  const drop = async (name = "ep.mp4") => {
+    const input = container.querySelector<HTMLInputElement>(".drop input[type=file]")!;
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: [new File(["x"], name, { type: "video/mp4", lastModified: 5 })], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  const goHash = (h: string) => act(async () => void ((window.location.hash = h), window.dispatchEvent(new HashChangeEvent("hashchange"))));
+
+  it("改完馬上點別頁也有存；重開後把同一支影片放進來：可以直接接著上次的，按重新做要先問", async () => {
+    const calls = mockApis();
+    await toStep3();
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    const box = container.querySelector<HTMLInputElement>(".cue-text")!;
+    await act(async () => box.focus());
+    await setValue(box, "人手改過的");
+    await act(async () => box.blur());
+    await goHash("#/history");
+    act(() => root.unmount());
+    expect(loadWork()!.episode!.lines[1].zh!.text).toBe("人手改過的");
+    keepFile(null);
+    root = createRoot(container);
+    window.location.hash = "#/transcribe";
+    await act(async () => root.render(<App />));
+    await wait(() => !!container.querySelector(".resume-card"));
+    await drop();
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await clickText("開始做字幕");
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(calls.eleven).toHaveLength(1);
+    await clickText("接著上次的字幕");
+    await wait(() => !!container.querySelector(".cue-list"));
+    expect(loadWork()!.episode!.lines[1].zh!.text).toBe("人手改過的");
+  }, 30000);
+
+  it("寫馬來文的時候：按瀏覽器上一頁留在下載頁；切到別的頁面照樣寫完存好，不用再付一次", async () => {
+    const calls = mockApis();
+    await toStep3();
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const real = getClientOverrides().fetch!;
+    setClientOverridesForTests({ baseURL: "https://fake.test", fetch: async (u, i) => (/chat\/completions/.test(String(u)) ? (await gate, real(u, i)) : real(u, i)) });
+    await clickText("寫馬來文");
+    await wait(() => container.textContent!.includes("AI 正在寫馬來文"));
+    await goHash("#/transcribe/2");
+    expect(container.querySelector('section[aria-label="下載"]')).toBeTruthy();
+    await goHash("#/history");
+    release();
+    await wait(() => !!loadWork()?.episode?.lines.every((l) => l.ms?.text), 6000);
+    await goHash("#/transcribe/3");
+    await wait(() => !!button("下載雙語 SRT") && !button("下載雙語 SRT")!.disabled, 6000);
+    expect(calls.translate).toHaveLength(1);
+  }, 30000);
+
+  it("先選字幕要什麼語言：選原文就照講的寫、下載原文；改成中文會說要重寫，重寫完下載中文", async () => {
+    const calls = mockApis();
+    await toStep3();
+    const pick = (label: string) => act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".output-card")).find((b) => b.querySelector("strong")!.textContent === label)!.click());
+    expect(container.querySelector('.output-card[aria-checked="true"]')!.textContent).toContain("翻譯");
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="翻譯成什麼語言"]')!.value).toBe("ms");
+    await pick("原文");
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect(loadWork()?.episode?.zhMain ?? false).toBe(false);
+    await clickText("去下載");
+    await clickText("下載原文 SRT");
+    expect(await lastBlobText()).not.toContain("<font");
+    expect(calls.translate).toEqual([]);
+    await clickText("回去看字幕");
+    await clickText("回到準備");
+    await pick("中文");
+    expect(container.textContent).toContain("輸出語言改成「中文」了？");
+    await clickText("只重寫字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect(calls.eleven).toHaveLength(1);
+    await wait(() => loadWork()?.episode?.zhMain === true && loadWork()?.output?.kind === "zh", 3000);
+    await clickText("去下載");
+    await clickText("下載中文 SRT");
+    expect(await lastBlobText()).toContain("你要吃什麼？");
+  }, 40000);
+
+  it("設定收起來時：只跑幾段、時間填錯、費用上限看不懂都要看得到；換影片就清掉時間", async () => {
+    mockApis();
+    localStorage.setItem("atsub.setupOpen", "off");
+    await toStep3Closed();
+    const open = () => act(async () => container.querySelector<HTMLButtonElement>(".setup-line")!.click());
+    await open();
+    await setValue(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="只跑這幾段的時間範圍"]')!, "0:01–0:08");
+    await setValue(container.querySelector<HTMLInputElement>('input[placeholder="例如 2"]')!, "US$2");
+    await open();
+    expect(container.querySelector(".prep-setup")).toBeNull();
+    expect(container.textContent).toContain("只跑 0:01–0:08，不是整集");
+    expect(container.textContent).toContain("費用上限「US$2」看不懂");
+    await drop("另一支.mp4");
+    expect(container.textContent).not.toContain("只跑 0:01–0:08");
+  }, 30000);
 
   it("最準確：越能等越便宜，預設等一下（7 折），記在瀏覽器", async () => {
     mockApis();

@@ -194,7 +194,7 @@ export default function CardsStep({
             : "字幕就是小字對白。這一步加黃色大字、人物標籤和綜藝花字；大字出現時可以讓小字收起。"}
         </p>
 
-        <div className="option-row">
+        <div className="actions">
           <button type="button" className="btn" disabled={!apiKey || running || !cues.length} onClick={ask}>
             {suggestions ? "請 Claude Opus 再建議一次" : "請 Claude Opus 建議字卡"}
           </button>

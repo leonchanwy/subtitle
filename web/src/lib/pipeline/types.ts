@@ -2,6 +2,8 @@
 // 自動存檔、紀錄、測試結果檔、評分工具都用這裡的型別，不要在別處另外定義一份。
 // 這個檔案只放型別和不依賴瀏覽器的小工具，Node 命令列也能直接 import。
 
+import type { OutLang } from "../output";
+
 /** 一句講的是什麼語言 */
 export type Lang = "zh" | "ms" | "en";
 
@@ -121,6 +123,12 @@ export type Episode = {
   /** 跑過哪些時間範圍（整集時為 null） */
   ranges: { start: number; end: number }[] | null;
   lines: LineRecord[];
+  /** 中文行就是全中文版的定稿、人校對的是中文行（CCY 一次寫定稿）：翻譯從中文行翻，不從沒校對過的原話翻 */
+  zhMain?: boolean;
+  /** 第二行（LineRecord.ms）是哪種語言；沒有就是馬來文 */
+  to?: OutLang;
+  /** 翻過的其他語言：換語言時收起來，換回來不用重翻，人改過的也還在。每句的 id → 那句 */
+  other?: Partial<Record<OutLang, Record<string, TranslatedLine & { from: string }>>>;
   /** 這集的名詞（名詞表加這集人名加腳本抽出的），送給轉錄和 Opus 的就是這份 */
   terms: string[];
   /** 腳本濃縮後的摘要（不是整份腳本） */

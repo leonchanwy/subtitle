@@ -1,7 +1,8 @@
 // 做字幕時的進度：現在在哪一步、還有哪幾步、跑了多久。分頁標題也寫進度，切到別的分頁也看得到。
 import { useEffect, useRef, useState } from "react";
 import { Progress } from "../components";
-import { IconCheck } from "../icons";
+import { IconBell, IconBellOff, IconCheck } from "../icons";
+import { type NotifyState, askNotify, notify, notifyState } from "../lib/notify";
 
 export type RunStage = "prepare" | "transcribe" | "relisten" | "judge";
 
@@ -33,8 +34,33 @@ export default function RunSteps({ stage, progress, label, third, write, canLeav
         ))}
       </ol>
       <Progress value={progress} label={label} />
-      <p className="hint">已經跑了 {clock(sec)}。{canLeave ? "可以去做別的事" : "可以去做別的事，但不要關掉這個分頁"}；做好會自動跳到校對，分頁標題也會寫「好了」。</p>
+      <p className="hint">已經跑了 {clock(sec)}。{canLeave ? "可以去做別的事" : "可以去做別的事，但不要關掉這個分頁"}。</p>
+      <NotifyLine />
     </div>
+  );
+}
+
+/** 做好會跳通知；還沒允許就給一顆鈕，被擋了就說改看哪裡 */
+function NotifyLine() {
+  const [state, setState] = useState<NotifyState>(() => notifyState());
+  // 按「開始」時瀏覽器正在問要不要允許，回答完這裡跟著變
+  useEffect(() => {
+    if (state !== "ask") return;
+    const t = setInterval(() => setState(notifyState()), 1000);
+    return () => clearInterval(t);
+  }, [state]);
+  if (state === "ask")
+    return (
+      <button type="button" className="btn small notify-ask" onClick={() => void askNotify().then(setState)}>
+        <IconBell size={16} />
+        做好時通知我
+      </button>
+    );
+  return (
+    <p className="hint notify-line">
+      {state === "on" ? <IconBell size={16} /> : <IconBellOff size={16} />}
+      {state === "on" ? "做好會跳通知。" : "這個瀏覽器不會跳通知；做好時分頁標題會寫「好了」。"}
+    </p>
   );
 }
 
@@ -53,6 +79,7 @@ export function useRunSignals(running: boolean, progress: number, label: string 
     }
     if (!was.current) return;
     was.current = false;
+    notify(failed ? "字幕沒做完" : "字幕做好了", failed ? "點一下回去看原因" : "點一下回去看一遍", failed ? "#/transcribe" : "#/transcribe/2");
     const back = title.current;
     if (!document.hidden) {
       document.title = back;
