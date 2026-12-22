@@ -3022,3 +3022,33 @@ button.check-item:hover {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+
+/* 校對頁：這集的名字 */
+.names-check {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.names-check summary {
+  cursor: pointer;
+}
+.names-check .learn-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.names-forms {
+  flex: 1 1 220px;
+}
+.names-fix {
+  display: flex;
+  flex: 1 1 260px;
+  gap: 8px;
+}
+.names-fix input {
+  flex: 1;
+  min-width: 0;
+}

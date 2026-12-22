@@ -452,8 +452,13 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await act(async () => {
       setKey("google", "");
       setKey("openai", "");
+      setKey("anthropic", "");
     });
-    expect(container.textContent).toContain("還沒有可以轉錄的 key：填 ElevenLabs 的最準，只有 Gemini 的也可以。");
+    // 一把 key 都沒有：停在「最準確」，只用一句話說還缺哪幾把
+    expect(container.querySelector(".need-key")!.textContent).toContain("還需要 ElevenLabs、OpenAI 的 API Key");
+    expect(container.querySelector('.mode-card[aria-checked="true"]')!.textContent).toContain("最準確");
+    expect(container.querySelectorAll(".mode-card")).toHaveLength(2);
+    expect(container.querySelectorAll(".fallback-note")).toHaveLength(0);
     expect(button("重新做一次")!.disabled).toBe(true);
   }, 30000);
 
@@ -490,6 +495,49 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await clickText("只重寫字幕");
     await wait(() => calls.compose.length === 2 && !!container.querySelector(".cue-list"), 15000);
     expect([calls.eleven.length, calls.gemini, calls.openai.length]).toEqual([1, 1, 1]);
+  }, 40000);
+
+  it("打 7 折要等的時候關掉分頁：回來選同一支影片就接著拿，不重新轉錄、不重送；設定一起放回來", async () => {
+    const calls = mockApis();
+    const real = globalThis.fetch;
+    let ready = false;
+    let posts = 0;
+    globalThis.fetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(u);
+      if (!url.includes("/v1/responses")) return real(u, init);
+      if (init?.method === "POST") {
+        posts++;
+        expect(JSON.parse(String(init.body))).toMatchObject({ background: true, background_options: { completion_window: "2h" } });
+        return new Response(JSON.stringify({ id: "job1", status: "queued" }), { status: 200 });
+      }
+      return new Response(JSON.stringify(ready ? { id: "job1", status: "completed", output: [{ type: "message", content: [{ text: "1|大家好 我是 Amira\n2|你要吃什麼？\n3|今天我們去夜市" }] }], usage: {} } : { id: "job1", status: "in_progress" }), { status: 200 });
+    }) as typeof fetch;
+    await toStep3();
+    await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, "Amira, Kenji");
+    await clickText("開始做字幕");
+    await wait(() => container.textContent!.includes("也可以關掉分頁"), 15000);
+    // 關掉分頁、重新打開
+    act(() => root.unmount());
+    keepFile(null);
+    ready = true;
+    root = createRoot(container);
+    window.location.hash = "#/transcribe";
+    await act(async () => root.render(<App />));
+    await wait(() => container.textContent!.includes("上次做到一半，要接著做嗎？"));
+    const again = container.querySelector<HTMLInputElement>('input[aria-label="選同一支影片，接著做"]')!;
+    const pick = (f: File) =>
+      act(async () => {
+        Object.defineProperty(again, "files", { value: [f], configurable: true });
+        again.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    await pick(new File(["yy"], "別支.mp4", { type: "video/mp4", lastModified: 9 }));
+    expect(container.textContent).toContain("接不上。請選同一支影片");
+    await pick(new File(["x"], "ep.mp4", { type: "video/mp4", lastModified: 5 }));
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect([calls.eleven.length, posts]).toEqual([1, 1]);
+    await clickText("回到準備");
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!.value).toBe("Amira, Kenji");
+    expect(container.textContent).not.toContain("上次做到一半");
   }, 40000);
 
   it("平衡可以選半價慢速，記在瀏覽器；最準確沒有這個選項", async () => {

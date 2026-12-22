@@ -171,7 +171,7 @@ export function estimate(o: {
   /** 新流程：Opus 只判斷要看的句子（取代 opus 的整份校對估算） */
   judge?: boolean;
   /** 一次寫定稿（取代重聽和判斷） */
-  composer?: { model: string; label: string; flex?: boolean } | null;
+  composer?: { model: string; label: string; flex?: boolean; window?: "2h" | "8h" } | null;
   mixed?: boolean;
   terms?: boolean;
   script?: { model: string; label: string; chars: number } | null;
@@ -186,7 +186,7 @@ export function estimate(o: {
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes, { terms: o.terms }));
   if (o.third) add(o.third.label, sttCost(o.third.id, o.third.model, o.minutes * (o.third.share ?? THIRD_SHARE)));
   if (o.listener) add(o.listener.label, listenCost(o.minutes, o.listener.model));
-  if (o.composer) add(o.composer.label, composeCostFor(Math.round(o.minutes * LINES_PER_MINUTE), o.minutes, o.composer.model, { flex: o.composer.flex }));
+  if (o.composer) add(o.composer.label, composeCostFor(Math.round(o.minutes * LINES_PER_MINUTE), o.minutes, o.composer.model, { flex: o.composer.flex, window: o.composer.window }));
   if (o.judge) add("Claude Opus", judgeCost(o.minutes, { second: !!o.second, third: !!o.third, thirdAll: (o.third?.share ?? THIRD_SHARE) >= 1, listener: !!o.listener }));
   else if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
   if (o.script) add(o.script.label, scriptCost(o.script.model, o.script.chars));
@@ -236,12 +236,14 @@ export function composeModelCost(model: string, u: { inputTokens: number; output
  * 每句送出約 20、寫回約 10 token（Gemini 加上思考約 18）。
  * 固定提示的快取折扣沒有算進去，實際會再低一點。flex 是 Gemini 的半價慢速通道。
  */
-export function composeCostFor(lines: number, minutes: number, model: string, o: { flex?: boolean } = {}): number | null {
+export function composeCostFor(lines: number, minutes: number, model: string, o: { flex?: boolean; window?: "2h" | "8h" } = {}): number | null {
   if (lines <= 0) return 0;
   const gemini = model.startsWith("gemini");
   const batches = Math.max(1, Math.ceil(Math.max(lines / 200, minutes / 4)));
   const usd = llmCost(model, minutes * (gemini ? 1920 : 1200) + batches * 2300 + lines * 20, lines * (gemini ? 18 : 10));
-  return usd != null && o.flex && gemini ? usd / 2 : usd;
+  if (usd == null) return null;
+  // 背景折扣見 compose.ts 的 WINDOW_RATE
+  return gemini ? (o.flex ? usd / 2 : usd) : o.window ? usd * (o.window === "2h" ? 0.7 : 0.6) : usd;
 }
 
 /** 從 SRT 文字算字幕條數和字數（不含編號和時間）。 */

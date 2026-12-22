@@ -63,6 +63,8 @@ export type DepsChoice = {
   judgeEffort?: "low" | "medium" | "high";
   /** 平衡：Gemini 走半價慢速通道（要付費額度；通道滿了自動改走原價） */
   flex?: boolean;
+  /** 最準確走 OpenAI 的背景折扣 */
+  wait?: boolean;
   /** 轉錄語言：zh+ms 是華馬混講（預設），其他照 transcribe.ts 的 LANGUAGES */
   language?: string;
   /** 送給轉錄服務的專有名詞（只有收名詞清單的服務會送） */
@@ -189,7 +191,7 @@ export function createDeps(keys: KeySet, c: DepsChoice = {}): RunDeps {
     const id = PLAN_KEY[plan];
     const k = keys[id];
     if (!k) throw new MissingKeyError(`沒有 ${KEY_LABEL[id]} 的 key，「${PLAN_LABEL[plan]}」的方案沒辦法跑。`);
-    const inner = createComposer(plan, k, { effort: c.listenThinking, flex: c.flex && plan === "saver", sleep: c.sleep });
+    const inner = createComposer(plan, k, { effort: c.listenThinking, flex: c.flex && plan === "saver", ...(c.wait && plan === "best" ? { window: "2h" as const } : {}), sleep: c.sleep });
     composer = {
       ...inner,
       run: async (lines, o) => {

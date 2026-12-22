@@ -391,6 +391,8 @@ export function enforceGlossary(zh: string, ms: string, pairs: [string, string][
 export function finishZhMeaning(zh: string, original: string, variants: [string, string][] = []): string {
   let t = cleanText(zh, "ccy");
   t = applyVariants(t, variants);
+  // 單獨的「哎」定稿寫「欸」（兩集定稿 48 次對 0 次）；哎呀、哎喲不動
+  t = t.replace(/哎(?![呀喲哟])/g, "欸");
   // 原話裡的英文字照原本的大小寫，例如原話寫 bubble tea，不改成 Bubble Tea
   const words = new Map<string, string>();
   for (const w of original.match(/[A-Za-z][A-Za-z'-]*/g) ?? []) if (!words.has(w.toLowerCase())) words.set(w.toLowerCase(), w);

@@ -167,6 +167,103 @@ describe("省錢：快取、半價慢速通道、補寫", () => {
   it("寫進快取的 token 算 1.25 倍", () => {
     expect(composeModelCost("gpt-6.3-astra", { inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 0, cacheWriteTokens: 1_000_000 })).toBeCloseTo(10);
   });
+  describe("OpenAI 背景折扣", () => {
+    /** 假的 OpenAI：POST 給編號，GET 照劇本回狀態 */
+    function backend(states: (id: string, n: number) => { status: string; text?: string } | number) {
+      const log: string[] = [];
+      const bodies: Record<string, any>[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
+      const polls: Record<string, number> = {};
+      let made = 0;
+      const f = (async (u: unknown, init?: RequestInit) => {
+        const url = String(u);
+        const id = url.match(/responses\/([^/]+)/)?.[1];
+        if (!id) {
+          bodies.push(JSON.parse(String(init!.body)));
+          log.push("送");
+          if (!bodies[bodies.length - 1].background) return Response.json({ output: [{ type: "message", content: [{ text: "1|原價寫的\n2|原價寫的" }] }], usage: { input_tokens: 1000, output_tokens: 100 } });
+          return Response.json({ id: `job${++made}`, status: "queued" });
+        }
+        if (url.endsWith("/cancel")) {
+          log.push(`取消 ${id}`);
+          return Response.json({ id, status: "cancelled" });
+        }
+        log.push(`問 ${id}`);
+        const s = states(id, (polls[id] = (polls[id] ?? 0) + 1));
+        if (typeof s === "number") return Response.json({ error: { message: "x" } }, { status: s });
+        return Response.json({ id, status: s.status, output: s.text ? [{ type: "message", content: [{ text: s.text }] }] : [], usage: { input_tokens: 1000, output_tokens: 100 } });
+      }) as typeof fetch;
+      return { f, log, bodies };
+    }
+    const two = [line(1, ["一"]), line(40, ["二"])];
+    const go = async (b: ReturnType<typeof backend>, x: Partial<Parameters<typeof composeLines>[1]> = {}, lines = two) => {
+      setClientOverridesForTests({ fetch: b.f });
+      try {
+        return await composeLines(lines, { ...opts, window: "2h", ...x });
+      } finally {
+        setClientOverridesForTests({});
+      }
+    };
+    it("各批一起送、等做完再拿；斷線一下不算失敗；付七成；不付寫快取的錢；編號回報出去", async () => {
+      const b = backend((id, n) => (n === 1 ? { status: "queued" } : n === 2 ? 502 : { status: "completed", text: id === "job1" ? "1|一樓" : "2|二樓" }));
+      const jobs: Record<string, string> = {};
+      const r = await go(b, { onJob: (k, id) => (jobs[k] = id) });
+      expect(b.log.slice(0, 2)).toEqual(["送", "送"]);
+      expect(b.bodies[0]).toMatchObject({ background: true, service_tier: "default", store: false, background_options: { completion_window: "2h" } });
+      expect(JSON.stringify(b.bodies)).not.toContain("prompt_cache_breakpoint");
+      expect(r.lines.map((l) => l.zh?.text)).toEqual(["一樓", "二樓"]);
+      expect(Object.values(jobs).sort()).toEqual(["job1", "job2"]);
+      expect(r.usage.costUsd).toBeCloseTo(2 * composeModelCost("gpt-6.3-astra", { inputTokens: 1000, outputTokens: 100, cachedTokens: 0 })! * 0.7);
+      // 關掉分頁再回來：直接去拿，不重送
+      const again = backend((id) => ({ status: "completed", text: id === "job1" ? "1|一樓" : "2|二樓" }));
+      expect((await go(again, { jobs })).lines.map((l) => l.zh?.text)).toEqual(["一樓", "二樓"]);
+      expect(again.log).not.toContain("送");
+    });
+    it("上次的工作過期或被取消：重送一次", async () => {
+      const jobs: Record<string, string> = {};
+      await go(backend((id) => ({ status: "completed", text: id === "job1" ? "1|一" : "2|二" })), { onJob: (k, id) => (jobs[k] = `old-${id}`) });
+      const b = backend((id) => (id === "old-job1" ? 404 : id === "old-job2" ? { status: "cancelled" } : { status: "completed", text: "1|新的\n2|新的" }));
+      const r = await go(b, { jobs });
+      expect(r.lines.map((l) => l.zh?.text)).toEqual(["新的", "新的"]);
+      expect(b.log.filter((x) => x === "送")).toHaveLength(2);
+    });
+    it("折扣通道不能用：改走原價，照原價算錢", async () => {
+      const base = backend(() => 404);
+      const f = (async (u: unknown, init?: RequestInit) => (init?.method === "POST" && String(init.body).includes('"background":true') ? Response.json({ error: { message: "Batch/Background limit" } }, { status: 400 }) : base.f(u as string, init))) as typeof fetch;
+      const r = await go({ ...base, f }, {}, [line(1, ["一"])]);
+      expect(r.failures).toEqual([]);
+      expect(r.lines[0].zh?.text).toBe("原價寫的");
+      expect(r.usage.costUsd).toBeCloseTo(composeModelCost("gpt-6.3-astra", { inputTokens: 1000, outputTokens: 100, cachedTokens: 0 })!);
+    });
+    it("按停止：取消送出去的工作", async () => {
+      const ctrl = new AbortController();
+      const b = backend((_id, n) => {
+        if (n === 2) ctrl.abort();
+        return { status: "in_progress" };
+      });
+      await expect(go(b, { signal: ctrl.signal }, [line(1, ["一"])])).rejects.toMatchObject({ name: "AbortError" });
+      expect(b.log).toContain("取消 job1");
+    });
+  });
+  describe("只寫要改的行（lean）", () => {
+    it("沒寫的照整理好的 A；提示和題目說清楚；沒寫到「完」就把後面的補問一次", async () => {
+      const lines = [line(1, ["这个八块钱。", "這個八塊錢"]), line(2, ["我們去買菜", "我們去賣菜"]), line(3, ["好吃"]), line(4, ["走吧"])];
+      const { ask, sent } = scripted(["1|這個 RM8\n2?|我們去買菜", "4|走囉\n完"]);
+      const r = await composeLines(lines, { ...opts, ask, lean: true, toTraditional: (s) => s.replace("这个八块钱", "這個八塊錢") });
+      expect(sent[0].system).toContain("只輸出要改的行");
+      expect(sent[0].user).toMatch(/1 \S+ AB這個八塊錢\n/);
+      expect(sent[0].user).toContain("A我們去買菜 ┃ B我們去賣菜");
+      expect(sent[1].user).toContain("要看的 2 行");
+      expect(r.lines.map((l) => l.zh?.text)).toEqual(["這個 RM8", "我們去買菜", "好吃", "走囉"]);
+      expect(r.lines.map((l) => l.status)).toEqual(["auto", "needs_review", "auto", "auto"]);
+      expect(r.missing).toEqual([]);
+    });
+    it("一行都不用改：回「完」就好，不算漏寫", async () => {
+      const { ask, sent } = scripted(["完"]);
+      const r = await composeLines([line(1, ["好吃"]), line(2, ["走吧"])], { ...opts, ask, lean: true });
+      expect(sent).toHaveLength(1);
+      expect(r.lines.map((l) => l.zh?.text)).toEqual(["好吃", "走吧"]);
+    });
+  });
   it("半價慢速只是一時太忙：等一下再試慢速，不馬上改走原價", async () => {
     const tries: boolean[] = [];
     const ask = async (q: { flex?: boolean }) => {

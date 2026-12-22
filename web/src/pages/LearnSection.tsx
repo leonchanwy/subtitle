@@ -74,7 +74,7 @@ export function LearnSection({ entries }: { entries: HistoryEntry[] }) {
   return (
     <Section title="從定稿學">
       <p className="hint">
-        在上面每一集按「放剪完的定稿」，放 Premiere 匯出的 SRT。這裡會比對 AI 寫的和定稿，列出一直重複改的詞；加進名詞表後，下一集就會照著寫。預設只勾人名和兩集以上都這樣改的。在瀏覽器裡算，不上傳、不花錢。
+        在上面每一集按「放剪完的定稿」，放 Premiere 匯出的 SRT。這裡會比對 AI 寫的和定稿，列出一直重複改的詞；加進名詞表後，下一集就會照著寫。預設只勾英文人名和品牌，其他請自己看過再勾。在瀏覽器裡算，不上傳、不花錢。
       </p>
       {!styles.length ? <p className="hint">還沒有可以比的。先放一集定稿。</p> : styles.map(([id, pairs]) => <StyleLearn key={id} id={id} pairs={pairs} />)}
     </Section>

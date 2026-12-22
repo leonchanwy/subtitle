@@ -290,10 +290,22 @@ export function decideWithoutJudge(lines: LineRecord[], normalize: NormalizeOpti
  * 有給 composer 時，3 之後直接一次寫定稿（compose.ts），不重聽、不判斷：全中文版寫進每句的 zh，沒把握的句子標成要確認。
  * 每一步跑完記下階段雜湊（stages.ts）和用量；預算上限：下一步估計會超過就停，後面花錢的步驟都不跑，回傳已完成的部分。
  */
+/**
+ * 匯出時序列沒收尾，最後常常留好幾分鐘靜音（第二集多了 5 分鐘）：轉錄照長度收錢，靜音不送。
+ * 最後有聲音的地方再留 2 秒；靜音不到 10 秒就不用切。
+ */
+export function trimTail(pcm: Float32Array, rate: number): Float32Array {
+  let end = pcm.length;
+  while (end > 0 && Math.abs(pcm[end - 1]) < 0.003) end--;
+  const keep = Math.min(pcm.length, end + rate * 2);
+  return end > 0 && pcm.length - keep > rate * 10 ? pcm.subarray(0, keep) : pcm;
+}
+
 export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts: PipelineOptions = {}): Promise<PipelineRun> {
   const rate = input.sampleRate ?? TARGET_SAMPLE_RATE;
+  const heardPcm = trimTail(input.pcm, rate);
   const ranges = opts.ranges?.length ? opts.ranges : null;
-  const seconds = ranges ? rangesSeconds(ranges) : input.pcm.length / rate;
+  const seconds = ranges ? rangesSeconds(ranges) : heardPcm.length / rate;
   const minutes = seconds / 60;
   const warnings: string[] = [];
   const usage: RunResult["usage"] = [...(opts.priorUsage ?? [])];
@@ -360,14 +372,14 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const [mainRaw0, secondRaw0] = await Promise.all([
     reuseMain
       ? Promise.resolve(reuseMain)
-      : deps.main.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[0] = f), report()) }).then((r) => {
+      : deps.main.run(heardPcm, ranges, { signal, onProgress: (f) => ((prog[0] = f), report()) }).then((r) => {
           if (r.words.length || r.segments.length) opts.onCheckpoint?.({ main: r });
           return r;
         }),
     reuseSecond
       ? Promise.resolve(reuseSecond)
       : secondSpec
-        ? secondSpec.run(input.pcm, ranges, { signal, onProgress: (f) => ((prog[1] = f), report()) }).then((r) => {
+        ? secondSpec.run(heardPcm, ranges, { signal, onProgress: (f) => ((prog[1] = f), report()) }).then((r) => {
             opts.onCheckpoint?.({ second: r });
             return r;
           }).catch((e: unknown) => {
