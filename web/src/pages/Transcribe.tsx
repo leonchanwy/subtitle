@@ -2760,7 +2760,7 @@ export default function Transcribe() {
               file={file}
               cues={clipCues}
               ccy={ccyStyle}
-              keys={{ openai: keys.openai, google: keys.google }}
+              keys={{ anthropic: keys.anthropic, openai: keys.openai, google: keys.google }}
               found={highlights}
               wait={bilingualFlow && (malay.missing > 0 || translating) ? `${toName}寫好就能下載字幕。` : null}
               note={

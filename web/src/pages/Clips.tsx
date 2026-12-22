@@ -1,7 +1,7 @@
 // 「挑短片」獨立頁：放字幕（SRT 或 Premiere 專案檔）和影片，直接挑，不用重新轉錄。
 // 挑選、預覽、交給 Claude 和下載頁用的是同一個面板（HighlightsPanel）。
 import { useEffect, useMemo, useState } from "react";
-import { Advanced, Alert, FileDrop, NeedKeys, PageHeader, Section, Segmented } from "../components";
+import { Advanced, Alert, FileDrop, PageHeader, Section, Segmented } from "../components";
 import { IconScissors } from "../icons";
 import { type ClipLine, type ClipSource, clipsId, linesFromSequence, linesFromSrt, loadClips, longSequences, mainRow, saveClips } from "../lib/clipSource";
 import { type HistoryEntry, listHistory } from "../lib/history";
@@ -113,7 +113,7 @@ export default function Clips() {
   const over = source && seconds ? endOf(source.lines) - seconds : 0;
   return (
     <div>
-      <PageHeader icon={<IconScissors size={24} />} title="挑短片" desc="放做好的字幕和影片，AI 挑出適合剪短片的段落，不用重新轉錄。" />
+      <PageHeader icon={<IconScissors size={24} />} title="挑短片" desc="放做好的字幕和影片，Claude 挑出適合剪短片的段落。不用重新轉錄，也不用 key。" />
       <Section step={1} title="放檔案">
         <div className="drop-row">
           <FileDrop compact accept=".srt,.prproj" label={subName ?? "字幕"} hint="定稿 SRT，或剪好的 Premiere 專案檔" file={null} onFile={(f) => void take(f)} />
@@ -141,14 +141,17 @@ export default function Clips() {
             ))}
           </div>
         )}
-        <Advanced title="頻道成績" summary={scores ? `${scores.name} ${scores.list.length} 支短片，到 ${scores.until}` : "放一次，會列出以前類似的短片成績怎樣，給人參考"}>
-          <FileDrop compact accept=".json" label={scores ? "換新的成績檔" : "頻道成績檔"} hint="只存在這個瀏覽器" file={null} onFile={(f) => void take(f)} />
-          {scores && (
-            <button className="link-btn" onClick={() => void savePastShorts(null)}>
-              拿掉
-            </button>
-          )}
-        </Advanced>
+        {/* 找類似的要用 OpenAI 算；在瀏覽器裡照字面比對試過，差很多（研究 001） */}
+        {keys.openai && (
+          <Advanced title="頻道成績" summary={scores ? `${scores.name} ${scores.list.length} 支短片，到 ${scores.until}` : "放一次，會列出以前類似的短片成績怎樣，給人參考"}>
+            <FileDrop compact accept=".json" label={scores ? "換新的成績檔" : "頻道成績檔"} hint="只存在這個瀏覽器" file={null} onFile={(f) => void take(f)} />
+            {scores && (
+              <button className="link-btn" onClick={() => void savePastShorts(null)}>
+                拿掉
+              </button>
+            )}
+          </Advanced>
+        )}
       </Section>
       {source && (
         <Section step={2} title="看過再選">
@@ -159,7 +162,6 @@ export default function Clips() {
             <Segmented label="什麼節目" value={ccy ? "ccy" : "other"} options={[{ value: "ccy", label: "CCY 節目" }, { value: "other", label: "其他影片" }]} onChange={(v) => set({ ccy: v === "ccy" })} />
           </div>
           {over > 2 && <Alert kind="warn">字幕比影片長 {Math.round(over)} 秒，可能不是同一支影片，時間會對不上。</Alert>}
-          {!keys.openai && !keys.google && <NeedKeys ids={["openai"]} />}
           <HighlightsPanel
             key={id}
             id={id}
@@ -167,7 +169,7 @@ export default function Clips() {
             file={media}
             cues={cues}
             ccy={ccy}
-            keys={{ openai: keys.openai, google: keys.google }}
+            keys={{ anthropic: keys.anthropic, openai: keys.openai, google: keys.google }}
             found={found}
             wait={null}
             note={null}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { claudeLink, clipsPrompt } from "../lib/claudeClips";
 import { speechTimes } from "../lib/pipeline/speechTimes";
-import { asPicked, cutRows, cutsOf, findHighlights, highlightCount, highlighterFor, highlightsInput, highlightsPrompt, highlightsText, lengthOf, linesIn, parseHighlights, settle, timecode, toggleRow } from "../lib/pipeline/highlights";
+import { asPicked, claudeAsk, cutRows, cutsOf, findHighlights, highlightCount, highlighterFor, highlightsInput, highlightsPrompt, highlightsText, lengthOf, linesIn, parseHighlights, readClaude, settle, timecode, toggleRow } from "../lib/pipeline/highlights";
 
 /** 每句 3 秒的假字幕 */
 const cues = Array.from({ length: 200 }, (_, i) => ({ start: i * 3, end: i * 3 + 3, text: `第${i}句` }));
@@ -23,6 +23,28 @@ describe("從長片挑短片", () => {
     expect(s[1]).toBe("1|第1句");
     expect(s[5]).toBe("5|0:15|中文 Melayu");
     expect(s).toHaveLength(6);
+  });
+
+  it("用訂閱的 Claude：指令整集都在；回答對得上這一份才收，中間改過字照請它挑的那一份對", () => {
+    const ask = claudeAsk(cues, true);
+    expect(ask).toContain(highlightsPrompt(highlightCount(600), true));
+    expect(ask).toContain("199|第199句");
+    expect(ask).toContain("score");
+    // 其他節目沒考過，不猜分數
+    expect(claudeAsk(cues, false)).not.toContain("score");
+    const code = /"for":"(\w+)"/.exec(ask)![1];
+    const answer = `\`\`\`json\n{"for": "${code}", "clips": [{"parts":[{"from":10,"to":19}],"title":"甲","why":"","score":"88"},{"parts":[{"from":30,"to":39}],"title":"乙","why":"","score":-5}]}\n\`\`\``;
+    const got = readClaude(answer, cues);
+    expect(got.map((h) => [h.start, h.title, h.guess?.score])).toEqual([[30, "甲", 88], [90, "乙", undefined]]);
+    const edited = cues.filter((_, i) => i !== 3);
+    expect(() => readClaude(answer, edited)).toThrow("另一份字幕");
+    expect(readClaude(answer, edited, cues)[0].start).toBe(30);
+    expect(() => readClaude(ask, cues)).toThrow("不是它的回答");
+    expect(() => readClaude(" ", cues)).toThrow("還沒有複製到東西");
+    expect(() => readClaude("我看完了，這集很精彩", cues)).toThrow("看不懂");
+    expect(() => readClaude(answer.slice(0, 90), cues)).toThrow("看不懂");
+    // 只複製到程式碼、沒有代號的也收
+    expect(readClaude('{"clips":[{"parts":[{"from":10,"to":19}],"title":"甲"}]}', cues)).toHaveLength(1);
   });
 
   it("照編號換成時間；編號不存在、頭尾顛倒、太短、太長、沒標題的丟掉", () => {
