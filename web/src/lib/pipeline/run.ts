@@ -6,7 +6,7 @@ import type { CandidateSource, ClipTranscript, Episode, LineRecord, RunResult, S
 import { attachClip, attachHeard, attachTranscript, buildLines } from "./align";
 import { type ClipOptions as PickOptions, type ThirdClip, coverWindows, markDivergence, pickThirdClips } from "./diverge";
 import { computeFlags, isHighRisk } from "./flags";
-import { applyGlossary } from "./glossaryLayer";
+import { applyGlossary, replaceTerms } from "./glossaryLayer";
 import { DEFAULT_BACKGROUND, GENERAL_BACKGROUND, JUDGE_MODEL, type JudgeOutcome, autoDecide, judgeLines, judgeUsageRow, markHintOnly, needsJudge } from "./judge";
 import type { NormalizeOptions } from "./normalize";
 import { collapseRepeats, collapseWords, convertWords, tidyWords } from "./words";
@@ -231,6 +231,17 @@ function traditional(t: ChunkResult, conv: (s: string) => string): ChunkResult {
 const tidy = (t: ChunkResult): ChunkResult => ({ ...t, words: tidyWords(t.words) });
 /** 連講兩三次的詞先留一次（CCY），斷句和比對都用收過的；結果檔照樣存原本的 */
 const once = (t: ChunkResult): ChunkResult => ({ ...t, words: collapseWords(t.words) });
+
+/** 一次寫定稿的模型偶爾照聲音寫回名詞表裡的錯寫法（Diana），寫完再套一次名詞表 */
+export function fixTerms(lines: LineRecord[], replacements: [string, string][]): LineRecord[] {
+  if (!replacements.length) return lines;
+  return lines.map((l) => {
+    if (l.decision?.by === "human") return l;
+    const zh = l.zh ? replaceTerms(l.zh.text, replacements).text : null;
+    const source = replaceTerms(l.source, replacements).text;
+    return zh === (l.zh?.text ?? null) && source === l.source ? l : { ...l, source, ...(l.zh ? { zh: { ...l.zh, text: zh! } } : {}) };
+  });
+}
 
 /** 節目背景：預設背景加上節目名、這集在講什麼、使用者的額外說明 */
 export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt" | "writing">): string {
@@ -515,7 +526,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         signal,
         onProgress: (d, t) => progress("judge", label, t ? d / t : 1),
       });
-      lines = out.lines;
+      lines = fixTerms(out.lines, replacements);
       usage.push({ provider: c.provider, model: c.model, stage: "judge", inputTokens: out.usage.inputTokens, outputTokens: out.usage.outputTokens, costUsd: out.usage.costUsd });
       const lost = out.failures.reduce((s, f) => s + f.ids.length, 0);
       if (lost) warnings.push(`有 ${lost} 句沒有寫成，先用主稿的寫法並標成要確認：${out.failures.find((f) => f.ids.length)!.message}`);

@@ -113,8 +113,8 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
   const [continuous, setContinuous] = useState(true);
   const [temperature, setTemperature] = useState(TEMPERATURE);
   const [effort, setEffort] = useState("none");
-  // 套用 CCY 長影片標準：從影音轉字幕的 CCY 長影片或華馬混講接過來時預設勾起來
-  const [standard, setStandard] = useState(ccy || !!handoff?.langs);
+  // 套用 CCY 長影片標準：從影音轉字幕的 CCY 長影片接過來時預設勾起來；別的風格不套
+  const [standard, setStandard] = useState(ccy || (!!handoff?.langs && !handoff.preset));
   const hasMalay = lang1 === MS || lang2 === MS;
   // 標準只用在中文 ↔ 馬來文：中文行保留原樣，只翻馬來文
   const zhMsPair = hasMalay && (lang1 === ZH || lang2 === ZH);

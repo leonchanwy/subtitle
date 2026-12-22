@@ -24,6 +24,7 @@ import {
   setPendingOpen,
   stripExt,
 } from "../lib/history";
+import { FinalButton, LearnSection } from "./LearnSection";
 import { downloadText, formatSrt } from "../lib/srt";
 import { type BackendKind, formatBytes } from "../lib/store";
 import { downloadFileName, downloadFormats } from "../lib/translator";
@@ -205,6 +206,8 @@ export default function History() {
         )}
       </Section>
 
+      {!!entries?.length && <LearnSection entries={entries} />}
+
       <Section title="備份和清理">
         <div className="actions">
           <button className="btn" onClick={() => void doExport()} disabled={!entries?.length}>
@@ -302,6 +305,7 @@ function Item({ entry: e }: { entry: HistoryEntry }) {
             打開繼續
           </button>
         )}
+        {e.tool === "transcribe" && <FinalButton entry={e} />}
         <button className="btn small" onClick={() => setPeek((v) => !v)} aria-expanded={peek}>
           {peek ? "收起內容" : "看內容"}
         </button>

@@ -1,0 +1,136 @@
+// 紀錄頁「從定稿學」：把剪完的定稿放回每一集，列出一直重複改的詞，勾選後加進那個風格的名詞表，下一集就會照著寫。
+// 都在瀏覽器裡算，不上傳、不花錢。
+import { useMemo, useState } from "react";
+import { Alert, Section } from "../components";
+import { glossaryEntries, glossaryRules, loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
+import { type HistoryEntry, setFinalSrt } from "../lib/history";
+import { type LearnPair, type Learned, isSafe, learnFrom, learnedGroup } from "../lib/learn";
+import { type PresetId, getPreset, normalizePresetId, variantPairs } from "../lib/presets";
+import { formatClock } from "../lib/ranges";
+import { parseCues } from "../lib/score";
+
+const readText = async (f: File) => {
+  const b = new Uint8Array(await f.arrayBuffer());
+  // Premiere 在 Windows 匯出的 SRT 可能是 UTF-16
+  return new TextDecoder(b[0] === 0xff && b[1] === 0xfe ? "utf-16le" : b[0] === 0xfe && b[1] === 0xff ? "utf-16be" : "utf-8").decode(b);
+};
+
+export function FinalButton({ entry: e }: { entry: HistoryEntry }) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <label className="btn small">
+        {e.finalSrt ? "換一份定稿" : "放剪完的定稿"}
+        <input
+          type="file"
+          hidden
+          accept=".srt"
+          aria-label={`${e.title} 的定稿`}
+          onChange={async (ev) => {
+            const f = ev.target.files?.[0];
+            ev.target.value = "";
+            if (!f) return;
+            const text = await readText(f);
+            if (!parseCues(text).length) return setError("這個檔案讀不到字幕，請放 SRT 檔。");
+            setError(null);
+            await setFinalSrt(e.id, text);
+          }}
+        />
+      </label>
+      {e.finalSrt && <span className="pill accent">有定稿</span>}
+      {error && <span role="alert">{error}</span>}
+    </>
+  );
+}
+
+/** 這一集拿什麼比：有放定稿就用定稿，沒有就用在網站上校對過的；AI 原稿舊紀錄沒有，用當時下載的 */
+export function learnPairOf(e: HistoryEntry): LearnPair | null {
+  const downloaded = e.files[0]?.content;
+  const ai = e.aiSrt ?? (e.finalSrt ? downloaded : undefined);
+  const final = e.finalSrt ?? downloaded;
+  if (e.tool !== "transcribe" || !ai || !final || ai === final) return null;
+  return { name: e.title, ai: parseCues(ai), final: parseCues(final) };
+}
+
+export function LearnSection({ entries }: { entries: HistoryEntry[] }) {
+  const styles = useMemo(() => {
+    const m = new Map<PresetId, LearnPair[]>();
+    for (const e of entries) {
+      const id = normalizePresetId(e.preset);
+      const p = learnPairOf(e);
+      if (id && p) m.set(id, [...(m.get(id) ?? []), p]);
+    }
+    return [...m];
+  }, [entries]);
+  return (
+    <Section title="從定稿學">
+      <p className="hint">
+        在上面每一集按「放剪完的定稿」，放 Premiere 匯出的 SRT。這裡會比對 AI 寫的和定稿，列出一直重複改的詞；加進名詞表後，下一集就會照著寫。預設只勾人名和兩集以上都這樣改的。在瀏覽器裡算，不上傳、不花錢。
+      </p>
+      {!styles.length ? <p className="hint">還沒有可以比的。先放一集定稿。</p> : styles.map(([id, pairs]) => <StyleLearn key={id} id={id} pairs={pairs} />)}
+    </Section>
+  );
+}
+
+const keyOf = (x: Learned) => `${x.from}→${x.to}`;
+
+function StyleLearn({ id, pairs }: { id: PresetId; pairs: LearnPair[] }) {
+  const [saved, setSaved] = useState(0);
+  const [note, setNote] = useState<string | null>(null);
+  // 預設只勾有把握的（見 isSafe），其他讓人自己決定
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const report = useMemo(() => {
+    const known = [...glossaryRules(loadGlossary(id)).replacements, ...variantPairs(getPreset(id).variants)];
+    return learnFrom(pairs, { known });
+  }, [id, pairs, saved]); // eslint-disable-line react-hooks/exhaustive-deps
+  const on = (x: Learned) => picked[keyOf(x)] ?? isSafe(x);
+  const chosen = report.learned.filter(on);
+
+  function add() {
+    const g = loadGlossary(id);
+    const groups = new Map(glossaryEntries(g).map((e) => [e.zh.toLowerCase(), e.group]));
+    const r = mergeEntries(g, chosen.map((x) => ({ group: groups.get(x.to.toLowerCase()) ?? learnedGroup(x), zh: x.to, ms: "", misheard: [x.from] })), "merge");
+    saveGlossary(id, r.glossary);
+    setNote(`已加進「${getPreset(id).label}」的名詞表 ${chosen.length} 個，下一集開始就會照著寫。要改或刪，在影音轉字幕的「進階設定」。`);
+    setSaved((n) => n + 1);
+  }
+
+  return (
+    <div className="learn">
+      <h3 className="adv-title">
+        {getPreset(id).label}（比了 {pairs.length} 集）
+      </h3>
+      {note && <Alert kind="success">{note}</Alert>}
+      {!report.learned.length ? (
+        <p className="hint">沒有新的重複改法。</p>
+      ) : (
+        <>
+          <ul className="learn-list">
+            {report.learned.map((x) => (
+              <li key={keyOf(x)}>
+                <label>
+                  <input type="checkbox" checked={on(x)} onChange={(e) => setPicked((p) => ({ ...p, [keyOf(x)]: e.target.checked }))} />
+                  <span>
+                    <strong>
+                      {x.from} → {x.to}
+                    </strong>
+                    <small>
+                      改了 {x.count} 次{x.episodes > 1 ? `、${x.episodes} 集都有` : ""}
+                      {x.kept ? `；但定稿也有 ${x.kept} 處照樣寫「${x.from}」，加了會全部換掉` : ""}
+                    </small>
+                    <small>
+                      例：{formatClock(x.examples[0].start)} {x.examples[0].ai} ⇒ {x.examples[0].final}
+                    </small>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <button className="btn primary" disabled={!chosen.length} onClick={add}>
+            把勾選的 {chosen.length} 個加進名詞表
+          </button>
+        </>
+      )}
+    </div>
+  );
+}

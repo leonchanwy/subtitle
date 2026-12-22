@@ -211,6 +211,7 @@ node scripts/run-pipeline.mjs ~/Desktop/第12集.mp4 \
 | `--budget` | 花費上限（美元），預設 3。預估就超過時不跑（結束碼 2）。跑的時候每一步花錢的步驟之前，再用「已經花的＋這一步的估計」檢查一次，會超過就停在那一步之前，後面花錢的步驟都不跑，輸出已完成的部分（結束碼 2），結果檔的 `settings.stopped` 寫停在哪一步、為什麼。對照會超過時只用主稿繼續，寫成一行警告 |
 | `--dry-run` | 只算預估費用 |
 | `--out` | 結果檔放哪裡，預設是「影片檔名.run.json」放在目前資料夾 |
+| `--srt` | 另外存一份 SRT：`ccy-long` 是全中文，加 `--translate bilingual` 是雙語深藍字；其他風格是原話。給 Premiere 面板或其他程式直接接 |
 | `--score` | 跑完和定稿比，報告寫在「結果檔名.report.md」 |
 | `--preset` | 斷句風格，預設 `ccy-long` |
 | `--language` | `zh+ms`（華馬混講，預設）、`zh`、`ms`、`en` |
