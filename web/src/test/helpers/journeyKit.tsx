@@ -129,7 +129,7 @@ export function api(o: Api): Calls {
         return json({ id: "c", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20 } });
       }
       // 挑短片：o.clips 給模型回的片段；丟錯就當服務出錯
-      if (gpt && JSON.stringify(body.messages ?? "").includes("短片企劃")) {
+      if (gpt && JSON.stringify(body.messages ?? "").includes("單獨剪成直式短片")) {
         c.clips++;
         const text = JSON.stringify({ clips: (await o.clips?.()) ?? [] });
         return json({ id: "c", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20 } });

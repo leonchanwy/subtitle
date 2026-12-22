@@ -39,7 +39,13 @@ export type TranscribeData = {
   script?: ScriptState;
   /** 「挑短片」挑到的片段 */
   highlights?: Highlight[];
+  /** 每句一筆資料（中文行、另一種語言）：打開舊的一集，雙語還在。2026-12-22 以前的紀錄沒有 */
+  episode?: Episode;
+  runMeta?: SavedWork["runMeta"];
+  output?: SavedWork["output"];
 };
+/** 各家聽到的不留（句子裡已經有一份），省一半空間 */
+const lean = (ep: Episode): Episode => ({ ...ep, lines: ep.lines.map((l) => ({ ...l, candidates: [] })) });
 export type TranslateData = {
   kind: "translate";
   subs: Subtitle[];
@@ -164,11 +170,12 @@ export function learnTexts(ep: Episode): { aiSrt: string; editedSrt?: string } {
 }
 
 /** 挑短片的結果補進已經有的紀錄；還沒有這一筆就不用管，之後記的時候會一起記 */
-export async function setEntryHighlights(workId: string, highlights: Highlight[]): Promise<void> {
+export async function setEntryHighlights(workId: string, highlights: Highlight[], savedAt = 0): Promise<void> {
   const id = `transcribe-${workId}`;
   const e = await get<HistoryEntry>("history", id);
   if (e?.data?.kind !== "transcribe") return;
-  await put("history", id, { ...e, data: { ...e.data, highlights } });
+  // 時間要跟著動，匯到別台電腦才不會當成舊的；但不能比自動存檔新，不然打開時會蓋掉自動存檔
+  await put("history", id, { ...e, updatedAt: Math.max(e.updatedAt, savedAt), data: { ...e.data, highlights } });
   changed();
 }
 
@@ -193,7 +200,7 @@ export function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: 
     lines: w.cues.length,
     ...(w.episode ? learnTexts(w.episode) : {}),
     files: [{ label: "SRT 字幕", name: `${stripExt(w.fileName)}.srt`, content: srt }],
-    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.highlights?.length ? { highlights: w.highlights } : {}), ...(w.script ? { script: w.script } : {}) },
+    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.highlights?.length ? { highlights: w.highlights } : {}), ...(w.script ? { script: w.script } : {}), ...(w.episode ? { episode: lean(w.episode), ...(w.runMeta ? { runMeta: w.runMeta } : {}) } : {}), ...(w.output ? { output: w.output } : {}) },
   });
 }
 

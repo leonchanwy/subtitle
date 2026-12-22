@@ -6,11 +6,22 @@ import { PRICES_CHECKED, aboutUsd, formatUsd, per1000Chars, srtStats } from "./l
 
 // ---------- 離開前提醒 ----------
 
+/** 打開別的程式（claude://）時頁面還在，但瀏覽器一樣會問「確定離開」：這一下不要問 */
+let openingApp = false;
+export function openApp(href: string) {
+  openingApp = true;
+  const a = document.createElement("a");
+  a.href = href;
+  a.click();
+  setTimeout(() => (openingApp = false), 1000);
+}
+
 /** 有還沒下載的結果時，關閉或離開頁面前請瀏覽器提醒 */
 export function useLeaveWarning(active: boolean) {
   useEffect(() => {
     if (!active) return;
     const warn = (e: BeforeUnloadEvent) => {
+      if (openingApp) return;
       e.preventDefault();
       e.returnValue = "";
     };

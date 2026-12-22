@@ -1,14 +1,17 @@
-// 下載頁「挑短片」：AI 看整集字幕，列出適合剪成短片的片段；人看過決定要哪幾段，拿時間回 Premiere 的長片時間軸剪。
+// 下載頁「挑短片」：AI 看整集字幕，列出適合剪成短片的片段；人看過、改過，決定要剪哪幾支，
+// 交給 Claude 在 Premiere 裡剪（CCY），或拿時間回長片時間軸自己剪。
 // 只給建議，不會動到字幕。挑選的邏輯在 lib/pipeline/highlights.ts。
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Advanced, Alert, CopyButton } from "../components";
-import { IconDownload, IconPlay, IconScissors } from "../icons";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Advanced, Alert, CopyButton, openApp } from "../components";
+import { IconDownload, IconPlay, IconScissors, IconSparkle } from "../icons";
+import { claudeLink, clipsPrompt } from "../lib/claudeClips";
 import { aboutUsd } from "../lib/cost";
 import { friendlyError } from "../lib/llm";
-import { type Highlight, findHighlights, highlighterFor, highlightsText, timecode } from "../lib/pipeline/highlights";
+import { type Highlight, findHighlights, cutsOf, highlighterFor, highlightsText, lengthOf, settle, timecode } from "../lib/pipeline/highlights";
 import { formatClock } from "../lib/ranges";
 import { saveHighlights } from "../lib/work";
 import { type ZipEntry, makeZip } from "../lib/zip";
+import ClipCut from "./ClipCut";
 
 type Cue = { start: number; end: number; text: string };
 
@@ -51,9 +54,12 @@ export default function HighlightsPanel({
   cues,
   ccy,
   keys,
-  found,
+  found: saved,
   wait,
+  note,
+  seconds,
   srtOf,
+  onChange,
 }: {
   name: string;
   file: File;
@@ -63,39 +69,34 @@ export default function HighlightsPanel({
   found: Highlight[] | null;
   /** 字幕還不能下載的原因（例如馬來文還在寫） */
   wait: string | null;
-  /** 這一段的 SRT，時間從 0 開始 */
-  srtOf: (h: Highlight) => string;
+  /** 可以交，但要先知道的（例如馬來文還沒跟著更新） */
+  note: string | null;
+  /** 影片全長（秒）：給 Claude 認出是哪一條長片時間軸 */
+  seconds: number | null;
+  /** 這一支的 SRT，時間從 0 開始。whole：照清單上的整秒剪 */
+  srtOf: (h: Highlight, whole: boolean) => string;
+  /** 改了留哪幾句 */
+  onChange: (list: Highlight[]) => void;
 }) {
   const id = fileKey(file);
   const job = useSyncExternalStore(watch, () => jobs.get(id) ?? IDLE);
   const finder = highlighterFor(keys);
-  const [playing, setPlaying] = useState<Highlight | null>(null);
-  const video = useRef<HTMLVideoElement>(null);
-  /** 播到這裡自動停一次；停過、或人自己拉到後面，就不再管 */
-  const stopAt = useRef(Infinity);
-
-  // 影片只在按了播放才打開
-  const [url, setUrl] = useState<string | null>(null);
-  const open = !!playing;
+  // 挑完之後字幕可能又改過：照現在的句子重新對一次
+  const found = useMemo(() => saved?.map((h) => settle(cues, h)) ?? null, [saved, cues]);
+  const picked = found?.filter((h) => h.picked) ?? [];
+  /** 打開哪一支（第幾個、按了幾次：同一支再按一次就重播） */
+  const [open, setOpen] = useState<{ k: number; n: number } | null>(null);
+  const [sent, setSent] = useState<string | null>(null);
+  // 換了一份清單：打開的、說過的都不算
+  const titles = saved?.map((h) => h.title).join("\n");
   useEffect(() => {
-    if (!open) return;
-    const u = URL.createObjectURL(file);
-    setUrl(u);
-    return () => {
-      setUrl(null);
-      URL.revokeObjectURL(u);
-    };
-  }, [open, file]);
-  useEffect(() => {
-    const v = video.current;
-    if (!v || !playing || !url) return;
-    v.currentTime = playing.start;
-    stopAt.current = playing.end;
-    void Promise.resolve(v.play?.()).catch(() => {});
-  }, [playing, url]);
+    setOpen(null);
+    setSent(null);
+  }, [titles]);
 
   async function run() {
     if (!finder || jobs.get(id)?.busy) return;
+    if (found?.some((h) => h.ai || h.picked) && !window.confirm("重新挑會換掉現在這幾支，勾過、改過的都會不見。要重新挑嗎？")) return;
     const mine: Job = { ...IDLE, busy: true };
     setJob(id, mine);
     const done = (job: Job) => jobs.get(id) === mine && (setJob(id, job), true);
@@ -103,7 +104,6 @@ export default function HighlightsPanel({
       const list = await findHighlights(cues, { ask: finder.ask(), ccy });
       if (!done({ ...IDLE, found: list })) return;
       saveHighlights(file, list);
-      setPlaying(null);
     } catch (e) {
       done({ ...IDLE, error: friendlyError(e) });
     }
@@ -112,12 +112,32 @@ export default function HighlightsPanel({
   function downloadAll() {
     if (!found) return;
     const entries: ZipEntry[] = [{ name: "清單.txt", content: `${highlightsText(found)}\n` }];
-    [...found].sort((a, b) => a.start - b.start).forEach((h, i) => entries.push({ name: `${String(i + 1).padStart(2, "0")}_${safeName(h.title)}.srt`, content: srtOf(h) }));
+    [...found].sort((a, b) => a.start - b.start).forEach((h, i) => entries.push({ name: `${String(i + 1).padStart(2, "0")}_${safeName(h.title)}.srt`, content: srtOf(h, true) }));
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([makeZip(entries) as BlobPart], { type: "application/zip" }));
     a.download = `${name}_短片.zip`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function change(k: number, h: Highlight) {
+    if (!found) return;
+    const list = found.map((x, i) => (i === k ? h : x));
+    onChange(list);
+    saveHighlights(file, list);
+    setSent(null);
+  }
+
+  /** 指令一定先複製：Claude 沒打開、或太長填不進去，貼上就好 */
+  async function handOver() {
+    if (!found) return;
+    const clips = picked.map((h) => ({ h, srt: srtOf(h, false) }));
+    const prompt = clipsPrompt(clips, { name: file.name, seconds });
+    const { href, filled } = claudeLink(prompt, /Windows/.test(navigator.userAgent));
+    const copied = await Promise.resolve(navigator.clipboard?.writeText(prompt)).then(() => !!navigator.clipboard, () => false);
+    openApp(href);
+    setSent(filled ? "Claude 打開後，指令已經填好，看過按送出。沒有打開就自己開 Claude 桌面版貼上，指令已經複製好了。" : "指令已經複製好了：Claude 打開後貼上，看過按送出。");
+    if (!copied) setSent(filled ? "Claude 打開後，指令已經填好，看過按送出。" : "這個瀏覽器不讓網頁複製，請少勾幾支再試一次。");
   }
 
   return (
@@ -140,57 +160,72 @@ export default function HighlightsPanel({
             {job.busy ? <span className="spinner" aria-hidden /> : <IconScissors size={22} />}
             {job.busy ? "正在看整集，約 15 秒…" : "找出適合剪短片的片段"}
           </button>
-          <small>{finder ? `AI 看整集字幕，列出時間和標題，照著回 Premiere 剪。${aboutUsd(finder.estimate(cues))}。` : "要先填 OpenAI 或 Gemini 的 key。"}</small>
+          <small>{finder ? `AI 看整集字幕，挑出來、拼好給你看。${aboutUsd(finder.estimate(cues))}。` : "要先填 OpenAI 或 Gemini 的 key。"}</small>
         </>
       ) : (
         <>
-          <p className="hint">AI 挑了 {found.length} 段，越前面越有把握。按 ▶ 看，決定要剪哪幾段。</p>
-          {playing && url && (
-            <video
-              ref={video}
-              src={url}
-              controls
-              playsInline
-              onLoadedMetadata={(e) => (e.currentTarget.currentTime = playing.start)}
-              onTimeUpdate={(e) => {
-                const t = e.currentTarget.currentTime;
-                if (t < stopAt.current || e.currentTarget.paused) return;
-                if (t < stopAt.current + 1.5) e.currentTarget.pause();
-                stopAt.current = Infinity;
-              }}
-            />
-          )}
+          <p className="hint">AI 挑了 {found.length} 支，越前面越有把握。按 ▶ 看它怎麼拼，不要的句子點掉。</p>
           <ol>
-            {found.map((h) => (
-              <li key={`${h.start}-${h.end}`} className={playing?.start === h.start ? "on" : undefined}>
-                <button className="play" onClick={() => setPlaying({ ...h })} aria-label={`播放「${h.title}」`}>
-                  <IconPlay size={18} />
-                </button>
-                <div>
-                  <strong>{h.title}</strong>
-                  <small>
-                    {formatClock(h.start)}–{formatClock(h.end)}（{Math.round(h.end - h.start)} 秒）{h.why && ` · ${h.why}`}
-                  </small>
-                </div>
-                <CopyButton small text={timecode(h.start)} label="複製時間" title={`${timecode(h.start)}，貼進 Premiere 就會跳到這裡`} />
-              </li>
-            ))}
+            {found.map((h, k) => {
+              const cuts = cutsOf(h, true);
+              return (
+                <li key={k} className={open?.k === k ? "on" : undefined}>
+                  <button className="play" onClick={() => setOpen({ k, n: (open?.n ?? 0) + 1 })} aria-label={`播放「${h.title}」`}>
+                    <IconPlay size={18} />
+                  </button>
+                  <div>
+                    <strong>{h.title}</strong>
+                    <small>
+                      {formatClock(h.start)}–{formatClock(h.end)}（{cuts.length > 1 && `留 ${cuts.length} 段，`}
+                      {Math.round(lengthOf(h))} 秒）{h.why && ` · ${h.why}`}
+                    </small>
+                  </div>
+                  {ccy ? (
+                    <label className="pick">
+                      <input
+                        type="checkbox"
+                        checked={!!h.picked}
+                        onChange={() => change(k, { ...h, picked: h.picked ? undefined : true })}
+                        aria-label={`要剪「${h.title}」`}
+                      />
+                      要剪
+                    </label>
+                  ) : (
+                    <CopyButton small text={timecode(h.start)} label="複製時間" title={`${timecode(h.start)}，貼進 Premiere 就會跳到這裡`} />
+                  )}
+                  {open?.k === k && <ClipCut key={open.n} file={file} cues={cues} h={h} onChange={(x) => change(k, x)} />}
+                </li>
+              );
+            })}
           </ol>
-          <div className="actions">
-            <CopyButton text={highlightsText(found)} label="複製整張清單" />
-          </div>
-          <p className="hint how">
-            <strong>怎麼剪：</strong>
-            打開 Premiere 的長片時間軸，按「複製時間」，點時間軸左上角的時間貼上，就會跳到那一段，剪成短片。字幕會跟著時間軸一起過去。
-          </p>
-          <Advanced title="短片字幕" summary="不是從時間軸剪、用輸出好的影片另外剪，才需要">
+          {ccy && (
+            <>
+              <div className="actions">
+                <button className="btn primary" onClick={() => void handOver()} disabled={!picked.length || !!wait}>
+                  <IconSparkle size={18} />
+                  {picked.length ? `交給 Claude 剪 ${picked.length} 支` : "先勾要剪的"}
+                </button>
+              </div>
+              {note && !wait && <Alert kind="info">{note}</Alert>}
+              <p className="hint how" role="status">
+                {wait ?? sent ?? "先打開 Premiere 的長片專案、Sweetice 面板、Claude 桌面版。Claude 會照你看到的拼法做成新的直式時間軸、放好字幕；長片時間軸不會動。"}
+              </p>
+            </>
+          )}
+          <Advanced title="自己剪" summary="複製時間，回 Premiere 的長片時間軸剪" open={!ccy}>
+            <div className="actions">
+              <CopyButton text={highlightsText(found)} label="複製整張清單" />
+            </div>
+            <p className="hint">把清單上的時間貼到長片時間軸左上角，就會跳到那一段。從時間軸剪，字幕會跟著一起過去。</p>
+          </Advanced>
+          <Advanced title="短片字幕" summary="用輸出好的影片另外剪才需要">
             <div className="actions">
               <button className="btn" onClick={downloadAll} disabled={!!wait}>
                 <IconDownload size={18} />
-                下載每一段的字幕（.zip）
+                下載每一支的字幕（.zip）
               </button>
             </div>
-            <p className="hint">{wait ?? "每一段一個 SRT，時間從 0 開始，和清單上的開始時間對齊。"}</p>
+            <p className="hint">{wait ?? "每一支一個 SRT，時間從 0 開始，照清單上的時間剪就對得上。"}</p>
           </Advanced>
         </>
       )}
