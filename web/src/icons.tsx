@@ -244,3 +244,34 @@ export const IconTextSize = (p: { size?: number }) => (
     <path d="M14 13v-1.500h7V13M17.500 11.500V19M16 19h3" />
   </Svg>
 );
+
+/** 要留 */
+export const IconStar = (p: { size?: number }) => (
+  <Svg {...p}>
+    <path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9Z" />
+  </Svg>
+);
+
+export const IconCross = (p: { size?: number }) => (
+  <Svg {...p}>
+    <path d="m6 6 12 12" />
+    <path d="M18 6 6 18" />
+  </Svg>
+);
+
+/** 停止錄音 */
+export const IconStop = (p: { size?: number }) => (
+  <Svg {...p}>
+    <rect x="6" y="6" width="12" height="12" rx="2" />
+  </Svg>
+);
+
+/** 拍攝現場 */
+export const IconClapper = (p: { size?: number }) => (
+  <Svg {...p}>
+    <path d="M4 10h16v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" />
+    <path d="m4 10 .4-3.1a1.5 1.5 0 0 1 1.7-1.3L20 7.5V10" />
+    <path d="m8.5 6 1.5 4" />
+    <path d="m14 6.7 1.5 3.3" />
+  </Svg>
+);

@@ -2,11 +2,12 @@ import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import { KeyDrawer, openKeys, useKeyCount } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
 import Home, { SLOGAN } from "./pages/Home";
-import { IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
+import { IconClapper, IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
 import { setRunState, useRunState } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
+import { useRecording } from "./lib/live/recorder";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
 // 網站更新後舊版的程式檔會不見，載入失敗就重新整理一次拿新版。
@@ -23,6 +24,7 @@ const Correct = page(() => import("./pages/Correct"));
 const Transcribe = page(() => import("./pages/Transcribe"));
 const History = page(() => import("./pages/History"));
 const Clips = page(() => import("./pages/Clips"));
+const Live = page(() => import("./pages/Live"));
 
 // Vite 預先載入相依檔案失敗時也一樣
 if (typeof window !== "undefined") {
@@ -31,7 +33,7 @@ if (typeof window !== "undefined") {
   });
 }
 
-export type Route = { path: string; icon: ReactNode; label: string; group: "make" | "edit" | "mine" };
+export type Route = { path: string; icon: ReactNode; label: string; group: "make" | "edit" | "shoot" | "mine" };
 
 export const ROUTES: Route[] = [
   { path: "transcribe", icon: <IconMic size={18} />, label: "影音轉字幕", group: "make" },
@@ -40,12 +42,14 @@ export const ROUTES: Route[] = [
   { path: "correct", icon: <IconSpell size={18} />, label: "錯字修正", group: "edit" },
   { path: "sync", icon: <IconClock size={18} />, label: "時間軸同步", group: "edit" },
   { path: "resize", icon: <IconTextSize size={18} />, label: "雙語字幕大小", group: "edit" },
+  { path: "live", icon: <IconClapper size={18} />, label: "現場筆記", group: "shoot" },
   { path: "history", icon: <IconFolder size={18} />, label: "紀錄", group: "mine" },
 ];
 
 export const GROUPS: { id: Route["group"]; label: string }[] = [
   { id: "make", label: "製作字幕" },
   { id: "edit", label: "處理字幕" },
+  { id: "shoot", label: "拍攝現場" },
   { id: "mine", label: "我的資料" },
 ];
 
@@ -64,6 +68,7 @@ export default function App() {
   const keyCount = useKeyCount();
   const history = useHistoryStatus();
   const runState = useRunState();
+  const recording = useRecording();
   // 做完、沒做完的標示，回去看過就拿掉
   useEffect(() => {
     if (path === "transcribe" && (runState === "done" || runState === "failed")) setRunState("off");
@@ -82,8 +87,10 @@ export default function App() {
   useEffect(() => {
     // 做字幕的時候標題顯示進度；人在別的分頁時顯示「好了」，回來再換
     if (runState === "running" || (runState !== "off" && document.hidden)) return;
+    // 錄音的時候標題由那一頁決定
+    if (recording) return void (document.title = "● 錄音中 · 現場筆記");
     document.title = route ? `${route.label} · Audit 網頁版` : `${SLOGAN.replace("。", "")} · Audit 網頁版`;
-  }, [route, runState]);
+  }, [route, runState, recording]);
 
   let content;
   switch (path) {
@@ -104,6 +111,9 @@ export default function App() {
       break;
     case "clips":
       content = <Clips />;
+      break;
+    case "live":
+      content = <Live />;
       break;
     case "history":
       content = <History />;
@@ -147,6 +157,7 @@ export default function App() {
                   </span>
                   {r.label}
                   {r.path === "transcribe" && path !== "transcribe" && runState !== "off" && <span className={`pill ${runState === "failed" ? "warn" : "accent"}`}>{{ running: "製作中", failed: "沒做完", done: "好了" }[runState]}</span>}
+                  {r.path === "live" && recording && <span className="pill rec">錄音中</span>}
                   {r.path === "history" && history && history.count > 0 && (
                     <span className={`pill ${history.over || history.diskNear ? "warn" : ""}`} title={history.over ? "超過保留上限，請清理" : undefined}>
                       {history.over ? `${history.count} 筆・請清理` : history.count}
