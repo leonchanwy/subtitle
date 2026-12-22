@@ -443,10 +443,12 @@ const cn2 = (n: number): string => (n < 10 ? CN[n] : `${n < 20 ? "" : CN[Math.fl
 export function zhTimes(text: string): string {
   const say = (n: string, alone = true) => (alone && +n === 2 ? "兩" : cn2(+n));
   return text
+    // 範圍兩邊一起改：5 到 6 點、2 到 3 個小時
+    .replace(/(?<![\dA-Za-z.:-])(\d{1,2})\s*([到至])\s*(?=\d{1,2}\s*(?:點(?!\d)|分鐘|個小時|小時))/g, (_, n: string, x: string) => `${say(n)}${x} `)
     .replace(/第\s*(\d{1,2})\s*點/g, (_, n: string) => `第${cn2(+n)}點`)
-    .replace(/(?<=\p{Script=Han})\s?(?<![\d.:])(\d{1,2})\s*點(?!\d)|(?<![\d.:])(\d{1,2})\s*點(?!\d)/gu, (_, a?: string, b?: string) => `${say(a ?? b!)}點`)
+    .replace(/(?<=\p{Script=Han})\s?(?<![\dA-Za-z.:-])(\d{1,2})\s*點(?!\d)|(?<![\dA-Za-z.:-])(\d{1,2})\s*點(?!\d)/gu, (_, a?: string, b?: string) => `${say(a ?? b!)}點`)
     .replace(/點\s*(\d{1,2})\s*分(?!鐘)/g, (_, n: string) => `點${say(n, false)}分`)
-    .replace(/(?<=\p{Script=Han})\s?(?<![\d.:])(\d{1,2})\s*(分鐘|個小時|小時)|(?<![\d.:])(\d{1,2})\s*(分鐘|個小時|小時)/gu, (_, a?: string, u?: string, b?: string, v?: string) => `${say(a ?? b!)}${u ?? v}`);
+    .replace(/(?<=\p{Script=Han})\s?(?<![\dA-Za-z.:-])(\d{1,2})\s*(分鐘|個小時|小時)|(?<![\dA-Za-z.:-])(\d{1,2})\s*(分鐘|個小時|小時)/gu, (_, a?: string, u?: string, b?: string, v?: string) => `${say(a ?? b!)}${u ?? v}`);
 }
 
 /** 中文意思行：套中文字幕的標點規則和用字表，英文照原話的大小寫 */

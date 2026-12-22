@@ -21,8 +21,8 @@ const schemaFor = (zh: boolean) => {
   };
 };
 
-/** 外語句還沒有中文意思（中文在上的那行會空著） */
-export const lacksZh = (l: LineRecord) => (l.lang ?? "zh") !== "zh" && !l.zh?.text?.trim();
+/** 外語句還沒有中文意思（中文在上的那行會空著），或原話改過、中文意思是舊的 */
+export const lacksZh = (l: LineRecord) => (l.lang ?? "zh") !== "zh" && (!l.zh?.text?.trim() || !!l.zh.stale);
 
 export function otherSystemPrompt(to: OutLang, names: string[] = []): string {
   const { label } = outLang(to);
@@ -66,7 +66,7 @@ export type OtherOptions = {
 export type OtherResult = { lines: LineRecord[]; asked: number; failures: { ids: string[]; message: string }[]; fatalError: string | null; costUsd: number | null };
 
 /** 哪幾句要送：還沒翻的，和文字改過的 */
-export const otherTodo = (lines: LineRecord[], onlyStale = false, needZh = false) => lines.filter((l) => l.source.trim() && (onlyStale ? !!l.ms?.stale : !msWritten(l) || !!l.ms?.stale || (needZh && lacksZh(l))));
+export const otherTodo = (lines: LineRecord[], onlyStale = false, needZh = false) => lines.filter((l) => l.source.trim() && (onlyStale ? !!l.ms?.stale || (needZh && lacksZh(l) && !!l.zh?.stale) : !msWritten(l) || !!l.ms?.stale || (needZh && lacksZh(l))));
 
 export async function translateOther(input: LineRecord[], o: OtherOptions): Promise<OtherResult> {
   const { label, cps, max } = outLang(o.to);
@@ -132,7 +132,9 @@ export async function translateOther(input: LineRecord[], o: OtherOptions): Prom
     if (raw === undefined) return l;
     const text = raw;
     const unsure = !text ? "AI 沒有寫出這句" : !hanOk && /\p{Script=Han}/u.test(text) ? `${label}裡還有中文字` : undefined;
-    let out = setTranslation(l, "ms", { text, model: o.model, ...(unsure ? { unsure } : {}) }, { spoken: true });
+    // 只是來補中文的句子，寫好的翻譯（可能人改過）不動
+    const needMs = !msWritten(l) || !!l.ms?.stale;
+    let out = needMs ? setTranslation(l, "ms", { text, model: o.model, ...(unsure ? { unsure } : {}) }, { spoken: true }) : l;
     // 中文行：從定稿翻的時候沒寫成的句子照看一遍顯示的字；不是的話用 AI 寫的中文意思
     if (o.fromZh && !l.zh?.text?.trim()) out = setTranslation(out, "zh", { text: l.source }, { spoken: true });
     else if (wantZh(l)) out = setTranslation(out, "zh", { text: zhGot.get(l.id) ?? "", model: o.model, ...(zhGot.has(l.id) ? {} : { unsure: "AI 沒有寫出中文意思" }) });

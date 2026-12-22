@@ -421,11 +421,17 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   // 沿用上次第三家和重聽的候選（每句主稿的字要一樣才行；時間存檔時取過整數，邊界差一點沒關係）
   const heard = opts.reuse?.heard ?? null;
   const mainText = (l: LineRecord) => l.candidates.find((c) => c.source === "main")?.text ?? "";
-  const sameCut = !!heard && heard.length === lines.length && heard.every((h, i) => h.id === lines[i].id && (Math.abs(h.start - lines[i].start) < 0.01 || mainText(h) === mainText(lines[i])));
+  // 逐句用編號對：人在看一遍刪過、切過幾句是正常的，只有那幾句少一家參考，不要整集重新付錢聽。大半對不上才是真的改了斷句
+  const heardAt = new Map((heard ?? []).map((h) => [h.id, h]));
+  const match = lines.map((l) => {
+    const h = heardAt.get(l.id);
+    return h && (Math.abs(h.start - l.start) < 0.01 || mainText(h) === mainText(l)) ? h : null;
+  });
+  const sameCut = !!heard && lines.length > 0 && match.filter(Boolean).length >= lines.length * 0.7;
   if (heard && !sameCut) warnings.push("斷句和上次不一樣，沒辦法沿用第三家和重聽的結果，重新聽一次。");
   let listened = false;
   if (heard && sameCut) {
-    lines = lines.map((l, i) => ({ ...l, candidates: [...l.candidates, ...heard[i].candidates.filter((c) => c.source === "third" || c.source === "fourth").map(({ hintOnly: _h, norm: _n, ...c }) => c)] }));
+    lines = lines.map((l, i) => ({ ...l, candidates: [...l.candidates, ...(match[i]?.candidates ?? []).filter((c) => c.source === "third" || c.source === "fourth").map(({ hintOnly: _h, norm: _n, ...c }) => c)] }));
     listened = lines.some((l) => l.candidates.some((c) => c.source === "fourth"));
     lines = markHintOnly(lines, hints, norm);
     lines = computeFlags(lines, flagCtx());

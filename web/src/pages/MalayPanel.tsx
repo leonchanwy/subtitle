@@ -42,12 +42,13 @@ const blank = (t: LineRecord["ms"]) => !!t?.unsure && !t.text?.trim() && !t.stal
 /** 馬來文行寫好了沒有：還沒寫幾句、改過中文要更新幾句 */
 /** needZh：上面那行要中文，外語句的中文意思也要寫好才算 */
 export function malayStatus(lines: LineRecord[], fromZh = false, needZh = false): { missing: number; stale: number } {
-  const stale = staleLineIds(lines, "bilingual").length;
+  // 不印中文的時候，中文意思舊了不用管
+  const stale = (fromZh && !needZh ? lines.filter((l) => l.ms?.stale) : staleLineIds(lines, "bilingual")).length;
   if (!fromZh) return { missing: exportIssues(lines, "bilingual").missing, stale };
   return { missing: lines.filter((l) => l.source.trim() && !l.ms?.stale && !(msWritten(l) && l.ms?.text?.trim() && !(needZh && lacksZh(l)))).length, stale };
 }
 
-type Stored = Pick<Episode, "lines" | "to" | "other">;
+type Stored = Pick<Episode, "lines" | "to" | "other" | "zhMain">;
 const seenText = (l: LineRecord) => l.zh?.text?.trim() || l.source;
 /** 第二行換成這種語言：以前翻過的拿回來（之後文字改過的標成要更新），沒翻過就是空的 */
 export function linesFor(ep: Stored, to: OutLang): LineRecord[] {
@@ -57,7 +58,9 @@ export function linesFor(ep: Stored, to: OutLang): LineRecord[] {
     const k = kept?.[l.id];
     if (!k) return l.ms ? { ...l, ms: undefined } : l;
     const { from, ...t } = k;
-    return { ...l, ms: from === seenText(l) ? t : { ...t, stale: true } };
+    // 中文行不是定稿的字幕：後來只是補了中文意思，原話沒變就不用重翻
+    const same = from === seenText(l) || (!ep.zhMain && from !== "" && from === l.source);
+    return { ...l, ms: same ? t : { ...t, stale: true } };
   });
 }
 /** 這種語言寫好的放回去；原本那種語言的收起來。一句都沒寫成（key 不對、按了停止）就什麼都不動 */

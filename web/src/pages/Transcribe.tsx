@@ -321,6 +321,8 @@ export default function Transcribe() {
   const [pendingNames, setPendingNames] = useState<PendingNames>({ n: 0, apply: () => {} });
   /** 自動貼齊鏡頭：null 是還沒做，數字是貼齊了幾句 */
   const [cutAligned, setCutAligned] = useState<number | null>(null);
+  /** 看一遍拿掉的句子（刪掉、合併），復原時用 */
+  const removed = useRef(new Map<string, LineRecord>());
   /** 下載之後鏡頭才貼齊：手上那份還沒對到，要再下載一次 */
   const [redo, setRedo] = useState(false);
   /** 換了一份新字幕就加一，看一遍從頭開始 */
@@ -596,6 +598,7 @@ export default function Transcribe() {
     setEdits(w.cues);
     setSeen(w.seen ?? 0);
     setOkCues(new Set(w.okCues ?? []));
+    removed.current.clear();
     // 已經下載過的（這一版之前存的也算）時間就是定稿，不再自動移
     setCutAligned(w.cutAligned || w.downloaded ? 0 : null);
     setRedo(false);
@@ -901,8 +904,14 @@ export default function Transcribe() {
     if (lost?.size) {
       const why = metaWarnings(meta).find((w) => LOST_WARNING.test(w))?.split("：").slice(1).join("：") ?? "";
       if (lost.size >= made.lines.filter((l) => l.source.trim()).length) throw new Error(`沒有重寫成功，原本的字幕沒有變${why ? `：${why}` : "。"}`);
-      const old = new Map(episode!.lines.map((l) => [`${l.id} ${l.start}`, l]));
-      ep = { ...made, lines: made.lines.map((l) => (lost.has(l.id) ? (old.get(`${l.id} ${l.start}`) ?? l) : l)) };
+      // 用編號找：貼齊鏡頭會移一點時間。結尾也要差不多，切過的句子才不會只剩前半句；時間用新的，之後會再貼齊一次
+      const old = new Map(episode!.lines.map((l) => [l.id, l]));
+      const near = (a: number, b: number) => Math.abs(a - b) <= AUTO_CUT_MOVE + 0.01;
+      const back = (l: LineRecord) => {
+        const o = old.get(l.id);
+        return o && near(o.start, l.start) && near(o.end, l.end) ? { ...o, start: l.start, end: l.end } : l;
+      };
+      ep = { ...made, lines: made.lines.map((l) => (lost.has(l.id) ? back(l) : l)) };
       meta.settings = { ...meta.settings, warnings: [...metaWarnings(meta).filter((w) => !LOST_WARNING.test(w)), `有 ${lost.size} 句這次沒寫成，先留著重寫前的字${why ? `：${why}` : "。"}`] };
     }
     // 因為費用上限停下來的，這個分頁裡再按開始可以接著做；字幕存好之後才清掉做到一半的紀錄
@@ -1110,6 +1119,7 @@ export default function Transcribe() {
     setCutAligned(null);
     // 上一份點過的「跳到第幾句」不要帶到這一份
     setJump(undefined);
+    removed.current.clear();
     setTake((n) => n + 1);
     // 之前那份已經清掉，瀏覽器的上一頁不能再回到看一遍（會是空白的）
     reachableRef.current = 1;
@@ -1144,7 +1154,8 @@ export default function Transcribe() {
     if (!file || !ready) return;
     // 瀏覽器只在點擊當下才會問能不能跳通知
     void askNotify();
-    if ((edits || (resume && !result && sameFile(file, resume))) && !window.confirm("重新做一次會蓋掉你校對過的字幕，要繼續嗎？")) return;
+    const done = loadWork();
+    if ((edits || (!result && done && sameFile(file, done))) && !window.confirm("重新做一次會蓋掉你校對過的字幕，要繼續嗎？")) return;
     const s = effectiveMode === "opus" ? makeSetup() : null;
     if (!s) return start(file, null, null);
     // 這支影片之前付過錢的：按停止、關掉分頁前、換去做別支之前留下來的
@@ -1199,6 +1210,7 @@ export default function Transcribe() {
         setSeen(0);
         setOkCues(new Set());
         setCutAligned(null);
+        removed.current.clear();
         setJump(undefined);
         setTake((n) => n + 1);
         go(PROOF);
@@ -1230,7 +1242,15 @@ export default function Transcribe() {
       return;
     }
     setEdits(next);
-    if (newFlow) setEpisode((ep) => (ep ? { ...ep, lines: syncLinesFromCues(ep.lines, next, { row }) } : ep));
+    if (newFlow)
+      setEpisode((ep) => {
+        if (!ep) return ep;
+        const lines = syncLinesFromCues(ep.lines, next, { row, gone: removed.current });
+        // 拿掉的句子先收著，按復原時才回得來
+        const left = new Set(lines.map((l) => l.id));
+        for (const l of ep.lines) if (!left.has(l.id) && l.source.trim()) removed.current.set(l.id, l);
+        return { ...ep, lines };
+      });
   }
   // 名字檢查等停下來再算，打字打到一半不要跳
   const [nameGroups, setNameGroups] = useState<NameGroup[]>([]);
@@ -1432,7 +1452,8 @@ export default function Transcribe() {
   function handToTranslate() {
     const lines = lockAll();
     handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, // 逐句翻譯那一頁只做中文和馬來文：CCY 或華馬混講才帶過去，其他到一般翻譯頁自己選語言
-      newFlow && episode && (mixed || ccyLong) ? { episode: { ...episode, to: undefined, other: undefined, lines: linesFor({ ...episode, lines }, "ms"), ...(zhMain ? { zhMain: true } : {}) } } : undefined);
+      // 選了中文但這份還是原文（Claude 分步）：接到能只補外語句的那一頁
+      newFlow && episode && (mixed || ccyLong || (out.kind === "zh" && !zhMain)) ? { episode: { ...episode, to: undefined, other: undefined, lines: linesFor({ ...episode, lines }, "ms"), ...(zhMain ? { zhMain: true } : {}) } } : undefined);
   }
   /** 結果檔（測試模式下載的、整集也可以下載）：各家候選、對齊、分歧、第三家、Opus 的選擇和理由、最後原文、用量。不含任何 key */
   function downloadRunResult() {
@@ -1650,7 +1671,8 @@ export default function Transcribe() {
                   className="btn"
                   onClick={() => {
                     if (!window.confirm("確定不要上次的字幕了嗎？刪掉就找不回來。")) return;
-                    clearWork();
+                    // 存檔只有一格：後來又做了別支的話，現在放的是那支，不能清
+                    if (loadWork()?.id === resume.id) clearWork();
                     setResume(null);
                   }}
                 >
@@ -1669,6 +1691,10 @@ export default function Transcribe() {
                 onFile={(f) => {
                   if (running) return;
                   autoKind.current = !!f;
+                  // 這支影片剛才（或上次）做過：還沒存的先存，問要不要接著，不要悄悄重做一次
+                  saveNow.current?.();
+                  const w = loadWork();
+                  setResume(f && w && sameFile(f, w) ? w : resume);
                   setFile(f);
                   // 換了影片：後面的步驟要重新做
                   reachableRef.current = 1;

@@ -84,5 +84,8 @@ describe("CCY 的中文寫法：照定稿", () => {
   it("不是時間的數字不動", () => {
     for (const t of ["RM8 到 RM10", "100%", "2026 國慶", "3.5 點", "12:30 點名", "56 歲", "150 分鐘", "LRT 2 號線"]) expect(zhTimes(t)).toBe(t);
     expect(zhTimes("我要講的第 2 點")).toBe("我要講的第二點");
+    // 價錢、店名後面的「點」是點菜、點心
+    for (const t of ["花 RM20 點了一大桌", "RM38 點心吃到飽", "用 RM15 點一份", "去 7-11 點咖啡"]) expect(zhTimes(t)).toBe(t);
+    expect(["5 到 6 點", "2 到 3 個小時", "早上 6 點 30 分"].map(zhTimes)).toEqual(["五到六點", "兩到三個小時", "早上六點三十分"]);
   });
 });

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultGlossary } from "../lib/glossary";
 import { clearKeys, setKey } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
-import { editZh, lineText, linesToSrt, lockNew } from "../lib/pipeline/lock";
+import { editSource, editZh, lineText, linesToSrt, lockNew } from "../lib/pipeline/lock";
 import { translateLines } from "../lib/pipeline/translate";
 import { translateOther } from "../lib/pipeline/translateOther";
 import { type Episode, type LineRecord, emptyLine } from "../lib/pipeline/types";
@@ -265,5 +265,24 @@ describe("馬來文面板", () => {
     const setup = { rules: [], register: "formal" as const, contLower: false, pairs: [], misheard: [], variants: [], people: [] };
     const r = await translateLines([l], { apiKey: "k", provider: "OpenAI", model: "m", target: "bilingual", fromZh: true, setup: setup as never, ask: async () => ({ text: '{"items":[{"id":"l0003","ms":"Saya nak pergi Kuala Lumpur"}]}' }) });
     expect(r.lines[0].ms!.text).toBe("Saya nak pergi Kuala Lumpur");
+  });
+
+  it("只是來補中文的句子：寫好、人改過的翻譯不動；原話改過的兩行一起更新", async () => {
+    const mine = [line(3, "", { source: "angin kuat", lang: "ms", locked: true, zh: undefined, ms: { text: "HUMAN FIXED", model: "m" } })];
+    const run = (ls: LineRecord[], onlyStale = false) => translateOther(ls, { to: "en", apiKey: "k", provider: "OpenAI", model: "m", needZh: true, onlyStale, ask: async () => ({ text: '{"items":[{"id":"l0003","t":"AI TEXT","zh":"新的中文"}]}' }) });
+    const r = await run(mine);
+    expect(r.lines[0]).toMatchObject({ zh: { text: "新的中文" }, ms: { text: "HUMAN FIXED" } });
+    const old = editSource({ ...r.lines[0], zh: { text: "舊的中文", model: "m" } }, "angin tak kuat");
+    const r2 = await run([old], true);
+    expect(r2.lines[0]).toMatchObject({ zh: { text: "新的中文", stale: false }, ms: { text: "AI TEXT", stale: false } });
+    expect(malayStatus(r2.lines, true, true)).toEqual({ missing: 0, stale: 0 });
+  });
+
+  it("換回翻過的語言：中間只是補了中文意思，原話沒變，不用重翻", () => {
+    const en = [line(3, "", { source: "angin kuat", lang: "ms", locked: true, zh: undefined, ms: { text: "HUMAN FIXED", model: "m" } })];
+    const ep: Episode = { v: 1, ranges: null, terms: [], lines: en, to: "en" };
+    const ja = withLines(ep, "ja", linesFor(ep, "ja").map((l) => ({ ...l, zh: { text: "風很大", model: "m" }, ms: { text: "風が強い", model: "m" } })));
+    expect(linesFor(ja, "en")[0].ms).toEqual({ text: "HUMAN FIXED", model: "m" });
+    expect(linesFor({ ...ja, lines: ja.lines.map((l) => editSource(l, "angin tak kuat")) }, "en")[0].ms!.stale).toBe(true);
   });
 });

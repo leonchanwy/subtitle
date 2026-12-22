@@ -77,14 +77,16 @@ const idNumber = (id: string) => {
  * - M 標記對到 status marked，拿掉標記變成 reviewed（人看過了）；「要確認」按了沒問題或改回原文也是 reviewed；
  * newBy：新的一句記成誰決定的（校對頁新增的是 human；依停頓斷句、沒有 LineRecord 時用 main）。
  */
-export function syncLinesFromCues(lines: LineRecord[], cues: ProofCue[], o: { newBy?: "human" | "main"; row?: CueRow } = {}): LineRecord[] {
+export function syncLinesFromCues(lines: LineRecord[], cues: ProofCue[], o: { newBy?: "human" | "main"; row?: CueRow; /** 之前拿掉的句子：按復原回來時，原話、各家候選、翻譯都要跟著回來 */ gone?: ReadonlyMap<string, LineRecord> } = {}): LineRecord[] {
   const byId = new Map(lines.map((l) => [l.id, l]));
   const used = new Set<string>();
-  let maxN = lines.reduce((m, l) => Math.max(m, idNumber(l.id)), 0);
+  let maxN = [...lines, ...cues, ...(o.gone?.values() ?? [])].reduce((m, l) => Math.max(m, idNumber(l.id ?? "")), 0);
   const newBy = o.newBy ?? "human";
   return cues.map((c, i) => {
     let l = c.id && !used.has(c.id) ? byId.get(c.id) : undefined;
-    if (!l && !c.id) {
+    // 刪掉、合併之後按復原：句子帶著舊的編號，但那筆已經拿掉了
+    if (!l && c.id && !byId.has(c.id) && !used.has(c.id)) l = o.gone?.get(c.id);
+    if (!l && !(c.id && byId.has(c.id))) {
       l = lines.find((x) => !used.has(x.id) && Math.abs(x.start - c.start) < 0.0015);
       // 切出來的後半句沒有 id：整份貼齊鏡頭只移了時間，照位置和字認，翻譯才不會掉
       const same = lines[i];
@@ -93,8 +95,11 @@ export function syncLinesFromCues(lines: LineRecord[], cues: ProofCue[], o: { ne
     if (l) used.add(l.id);
     else {
       const lang = c.lang ?? detectLang(c.text).lang;
+      // 原本的編號沒人用就沿用，不要每次同步都換一個新的
+      const newId = c.id && !byId.has(c.id) && !used.has(c.id) ? c.id : lineId(++maxN);
+      used.add(newId);
       return {
-        ...emptyLine(lineId(++maxN), c.start, c.end),
+        ...emptyLine(newId, c.start, c.end),
         source: c.text,
         lang,
         ...(o.row === "zh" ? { locked: true, zh: { text: c.text } } : {}),
