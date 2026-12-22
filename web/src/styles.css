@@ -1403,6 +1403,12 @@ table.cues th:nth-child(3) {
   padding: 4px 6px;
   margin-bottom: 18%;
 }
+/* 手機上的小畫面：說明字會蓋到字幕，只留斜線範圍（.stage 是 container） */
+@container (max-width: 240px) {
+  .safe-area span {
+    display: none;
+  }
+}
 
 /* 逐句清單 */
 .cue-panel {
