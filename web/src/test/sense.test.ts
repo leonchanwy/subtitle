@@ -1,0 +1,136 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import cmvn from "../lib/sense/cmvn.json";
+import { cuesToText, pieces, toCues } from "../lib/sense/cut";
+import { greedy, joinTokens, senseFeatures } from "../lib/sense/feats";
+import { howMany, listen } from "../lib/sense/listen";
+import type { Manifest } from "../lib/sense/store";
+import { readSheet } from "../lib/live/notes";
+import type { SenseIn, SenseOut } from "../workers/sense.worker";
+
+const RATE = 16000;
+
+describe("聲音特徵", () => {
+  it("和 kaldi 原版工具算的一樣（差一點點就會聽錯很多字）", () => {
+    const x = Float32Array.from({ length: RATE }, (_, i) => 0.3 * Math.sin((2 * Math.PI * (200 + i * 0.05) * i) / RATE) + 0.1 * Math.sin((2 * Math.PI * 1800 * i) / RATE) * (Math.floor(i / 3000) % 2 ? 1 : 0.2));
+    const f = senseFeatures(x, cmvn)!;
+    expect(f.frames).toBe(17);
+    for (const [t, d, want] of REF) expect(f.data[t * 560 + d]).toBeCloseTo(want, 2);
+  });
+  it("太短的不聽", () => expect(senseFeatures(new Float32Array(300), cmvn)).toBeNull());
+});
+
+const REF: [number, number, number][] = [
+  [0, 0, 1.045], [0, 37, -0.2139], [0, 79, -0.2401], [0, 200, 1.1818], [0, 333, -0.1487], [0, 559, -0.4415],
+  [7, 0, 0.8101], [7, 37, 0.034], [7, 79, -0.4204], [7, 200, 1.1806], [7, 333, 0.069], [7, 559, 0.151],
+  [16, 0, 0.5573], [16, 37, 1.5667], [16, 79, 0.5434], [16, 200, 1.7757], [16, 333, -0.1346], [16, 559, 0.2808],
+];
+
+describe("字和時間", () => {
+  const vocab = ["<blk>", "▁hello", "▁world", "你", "好", "。", "<|zh|>"];
+  const logits = (ids: number[]) => {
+    const out = new Float32Array(ids.length * vocab.length);
+    ids.forEach((k, t) => (out[t * vocab.length + k] = 1));
+    return out;
+  };
+  it("重複的只算一次、空白分開的算兩次，前四格標記不要，時間從第五格算", () => {
+    const t = greedy(logits([6, 6, 6, 6, 3, 3, 0, 3, 4, 5, 1, 2]), 12, vocab);
+    expect(t.map((x) => x.text).join("")).toBe("你你好。▁hello▁world");
+    expect(t[0].at).toBe(0);
+    expect(t[1].at).toBeCloseTo(0.18);
+    expect(joinTokens(t)).toBe("你你好。 hello world");
+  });
+});
+
+describe("切段", () => {
+  it("在 7 到 15 秒之間最安靜的地方切，接起來剛好一整條；整段沒聲音的不聽", () => {
+    const x = new Float32Array(60 * RATE).map((_, i) => (i < 40 * RATE ? 0.1 * Math.sin(i / 5) : 0));
+    x.fill(0, 9.5 * RATE, 9.9 * RATE);
+    const p = pieces(x);
+    expect(p[0].from).toBe(0);
+    expect(p[0].to / RATE).toBeGreaterThan(9.4);
+    expect(p[0].to / RATE).toBeLessThan(10);
+    p.slice(1).forEach((q, i) => expect(q.from).toBe(p[i].to));
+    p.forEach((q) => expect((q.to - q.from) / RATE).toBeLessThanOrEqual(15));
+    expect(p[p.length - 1].to / RATE).toBeLessThan(56);
+    expect(pieces(new Float32Array(30 * RATE))).toEqual([]);
+    expect(pieces(new Float32Array(0))).toEqual([]);
+  });
+});
+
+describe("排成一句一行", () => {
+  const T = (s: string, at: number, gap = 0.2) => [...s].map((text, i) => ({ text, at: at + i * gap }));
+  it("標點、停一秒以上就換行；時間加上這一段的開頭", () => {
+    const c = toCues([...T("你好。再見", 0), ...T("等很久", 5)], 100, 110);
+    expect(c.map((x) => x.text)).toEqual(["你好。", "再見", "等很久"]);
+    expect(c[0].start).toBe(100);
+    expect(c[1].end).toBeLessThan(102);
+    expect(c[2]).toMatchObject({ start: 105, end: 110 });
+  });
+  it("小數點不換行；只有標點的不要；出來的字幕，文字稿那邊讀得懂", () => {
+    expect(toCues(T("要2.5元。", 0), 0, 5).map((x) => x.text)).toEqual(["要2.5元。"]);
+    expect(toCues(T("。", 0), 0, 5)).toEqual([]);
+    expect(readSheet(cuesToText([{ start: 61.5, end: 62, text: "你好" }])).lines).toEqual([{ at: 61.5, text: "你好" }]);
+  });
+});
+
+describe("幾個一起聽", () => {
+  it("看核心和記憶體決定開幾個", () => {
+    expect([howMany(8, 8), howMany(4, 8), howMany(16, 4), howMany(2, 2), howMany(1, 8)]).toEqual([3, 2, 2, 1, 1]);
+  });
+
+  const manifest = { version: "x", size: 1, sha256: "", parts: [] } as Manifest;
+  /** 假的背景程式：記下開了幾個；fail 決定哪一次要掛 */
+  let made = 0;
+  function fake(openFails: (n: number) => boolean, hearFails: (n: number, id: number) => boolean) {
+    made = 0;
+    vi.stubGlobal("caches", { open: async () => ({ match: async () => new Response("[]"), put: async () => {}, keys: async () => [] }), delete: async () => true });
+    vi.stubGlobal(
+      "Worker",
+      class {
+        n = made++;
+        dead = false;
+        onmessage: ((e: { data: SenseOut }) => void) | null = null;
+        onerror = null;
+        postMessage(m: SenseIn) {
+          setTimeout(() => {
+            if (this.dead) return;
+            if (m.type === "open") this.onmessage!({ data: openFails(this.n) ? { type: "error", message: "記憶體不夠" } : { type: "ready" } });
+            else if (hearFails(this.n, m.id)) this.onmessage!({ data: { type: "error", id: m.id, message: "掛了" } });
+            else this.onmessage!({ data: { type: "heard", id: m.id, cues: [{ start: m.offset, end: m.offset + 1, text: `第${m.id}段` }] } });
+          }, 1);
+        }
+        terminate() {
+          this.dead = true;
+        }
+      },
+    );
+  }
+  afterEach(() => vi.unstubAllGlobals());
+  const pcm = new Float32Array(100 * RATE).map((_, i) => 0.1 * Math.sin(i / 7));
+  const want = pieces(pcm).map((_, i) => `第${i}段`);
+  const run = (hands: number, signal?: AbortSignal) => listen(pcm, manifest, { hands, signal, onProgress: () => {} });
+
+  it("分給三個聽，照時間接回來", async () => {
+    fake(() => false, () => false);
+    const c = await run(3);
+    expect(c.map((x) => x.text)).toEqual(want);
+    expect(made).toBe(3);
+  });
+  it("只開得起一個、聽到一半掛一個：剩下的補完，不會少一段", async () => {
+    fake((n) => n >= 1 && n < 3, () => false);
+    expect((await run(3)).map((x) => x.text)).toEqual(want);
+    fake(() => false, (n, id) => n === 0 && id >= 2);
+    expect((await run(1)).map((x) => x.text)).toEqual(want);
+  });
+  it("一個都開不起來：說原因，不會一直等", async () => {
+    fake(() => true, () => false);
+    await expect(run(2)).rejects.toThrow("記憶體不夠");
+  });
+  it("按停就停", async () => {
+    fake(() => false, () => false);
+    const a = new AbortController();
+    const p = run(1, a.signal);
+    a.abort();
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+  });
+});

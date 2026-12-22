@@ -20,7 +20,7 @@ export type SyncResult = {
 
 // ---------- 傅立葉轉換 ----------
 
-class Fft {
+export class Fft {
   readonly n: number;
   private readonly cos: Float64Array;
   private readonly sin: Float64Array;
