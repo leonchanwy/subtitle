@@ -3,7 +3,7 @@
 // 按文字對不起來，按時間才放得對。
 import type { CandidateSource, Candidate, ClipTranscript, LineRecord, SourceTranscript, TimedWord } from "./types";
 import { lineId } from "./types";
-import { type SegmentOptions, cleanText, displayLength, finishTimes, joinWords, lockedBoundaries, segmentWords, wordsFromSegments } from "../presets";
+import { type SegmentOptions, cleanText, displayLength, finishTimes, joinWords, lockedBoundaries, segmentSpans, wordsFromSegments } from "../presets";
 import { detectLang } from "../lang";
 import { type NormalizeOptions, normalizeTokens } from "./normalize";
 import { assignWords } from "./textAlign";
@@ -76,7 +76,7 @@ function speakerCuts(toks: Tok[], protect: string[]): number[] {
 
 /**
  * 用主稿斷句，產生 LineRecord。
- * 斷句沿用 presets.ts 的 segmentWords（停頓、標點、字數、不切開名詞）；有說話者時，句中換人的地方另外切開（規則見 speakerCuts），
+ * 斷句沿用 presets.ts 的 segmentSpans（停頓、標點、字數、不切開名詞）；有說話者時，句中換人的地方另外切開（規則見 speakerCuts），
  * 切開後再跑一次 finishTimes（最短時間、補空檔、不重疊）。
  * 每句的 candidates 先放主稿（source main，timing word 或 segment），source 等於主稿的文字，lang 照字面猜。
  * 時間只看主稿；之後的步驟（判斷、改字）都不會改時間碼。
@@ -85,18 +85,11 @@ export function buildLines(main: SourceTranscript, o: AlignOptions): LineRecord[
   const toks = wordsOf(main);
   if (!toks.length) return [];
   const protect = o.protect ?? [];
-  const cues = segmentWords(toks, o.segment, protect);
-  // 每句的字：segmentWords 的句子依時間排好、每句的開始等於第一個字的開始
-  const groups: Tok[][] = cues.map(() => []);
-  let j = 0;
-  for (let i = 0; i < cues.length; i++) {
-    const until = i + 1 < cues.length ? cues[i + 1].start - 0.0005 : Infinity;
-    while (j < toks.length && toks[j].start < until) groups[i].push(toks[j++]);
-  }
-  if (j < toks.length) groups[groups.length - 1].push(...toks.slice(j));
+  const cues = segmentSpans(toks, o.segment, protect);
+  const groups: Tok[][] = cues.map((c) => toks.slice(c.from, c.to));
   const pieces: { toks: Tok[]; text: string; mixedSpeaker: boolean }[] = [];
   cues.forEach((c, i) => {
-    const g = groups[i].length ? groups[i] : [];
+    const g = groups[i];
     const cuts = o.splitOnSpeaker === false ? [] : speakerCuts(g, protect);
     if (!cuts.length) {
       const speakers = new Set(g.map((t) => t.speaker).filter(Boolean));

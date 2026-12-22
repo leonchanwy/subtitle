@@ -11,9 +11,9 @@ export type Segment = { text: string; start: number; end: number; speaker?: stri
 export type SoundEvent = { type: string; text: string; start: number; end: number };
 /**
  * breaks：AI 建議的斷點（照每行最多幾個字問的），存起來重寫時不用再問、句子也不會變。
- * off 是那次沒問成、照停頓斷的：接回來也要照停頓斷，不然句子變了，已經送出去的工作會對不上、要重新付錢。
+ * skip 是其中幾段沒問成（那幾段照停頓斷）；off 是整次沒問成、照停頓斷的：接回來也要照停頓斷，不然句子變了，已經送出去的工作會對不上、要重新付錢。
  */
-export type ChunkResult = { words: Word[]; segments: Segment[]; text: string; events?: SoundEvent[]; breaks?: { max: number; at: number[]; off?: true } };
+export type ChunkResult = { words: Word[]; segments: Segment[]; text: string; events?: SoundEvent[]; breaks?: { max: number; at: number[]; skip?: [number, number][]; off?: true } };
 export type Cue = { start: number; end: number; text: string; lang?: "zh" | "ms" | "en"; langUnsure?: boolean };
 
 export type TranscribeOptions = {

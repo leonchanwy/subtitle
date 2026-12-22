@@ -2,9 +2,10 @@
 // 對不回逐字稿的行就不算。最後怎麼切還是 presets.ts 的 segmentWords 決定（停頓、字數上限、不切開詞）。
 import { llmCost } from "../cost";
 import type { ApiProvider } from "../llm";
-import { displayLength, hangs, joinWords } from "../presets";
+import { type SegmentOptions, displayLength, hangs, joinWords } from "../presets";
+import { type ChunkResult, isMostlyChinese } from "../transcribe";
 import { type AskFn, askWithRetry, defaultAsk } from "./translate";
-import type { TimedWord } from "./types";
+import type { LineRecord, TimedWord } from "./types";
 
 export const BREAKS_MODEL: Record<"openai" | "google", string> = { openai: "gpt-6-luna", google: "gemini-3.5-flash-lite" };
 /** 一次最多送幾個字；長片切成幾段同時問 */
@@ -140,7 +141,8 @@ function chunksOf(words: TimedWord[]): TimedWord[][] {
   return out;
 }
 
-export type BreaksResult = { at: number[]; inputTokens: number; outputTokens: number };
+/** skip：沒問成的那幾段（開始、結束秒數），那裡照停頓和字數斷 */
+export type BreaksResult = { at: number[]; skip?: [number, number][]; inputTokens: number; outputTokens: number };
 export type PipelineBreaker = {
   provider: string;
   model: string;
@@ -164,17 +166,22 @@ export async function suggestBreaks(words: TimedWord[], o: { maxChars: number; i
   };
   const chunks = chunksOf(live);
   const parts: number[][] = [];
+  const skip: [number, number][] = [];
+  let failed: unknown = null;
   let next = 0;
   const one = async (chunk: TimedWord[]): Promise<number[]> => {
-    const cuts = alignBreaks(chunk, await ask(breaksPrompt(o.maxChars, o.idealChars), markedText(chunk))).filter((i) => !hangs(chunk, i));
-    // 一個都對不上（回空的、亂寫）：不能當成「都不用斷」，那樣會比沒問還差
-    if (!cuts.length && chunk.reduce((n, w) => n + displayLength(w.text), 0) > o.maxChars * 1.5) throw new Error("模型沒有回傳看得懂的斷句");
+    const first = async () => alignBreaks(chunk, await ask(breaksPrompt(o.maxChars, o.idealChars), markedText(chunk))).filter((i) => !hangs(chunk, i));
+    // 一個都對不上（回空的、亂寫）：不能當成「都不用斷」，那樣會比沒問還差。再問一次，還是不行就算這段沒問成
+    const need = chunk.reduce((n, w) => n + displayLength(w.text), 0) > o.maxChars * 1.5;
+    let cuts = await first();
+    if (!cuts.length && need) cuts = await first();
+    if (!cuts.length && need) throw new Error("模型沒有回傳看得懂的斷句");
     // 還是太長的行：該切成幾行由程式算，模型只決定切在哪裡
     const bounds = [0, ...cuts, chunk.length];
     const long = bounds.slice(0, -1).flatMap((a, i) => {
       const part = chunk.slice(a, bounds[i + 1]);
       const text = part.reduce((s, w) => joinWords(s, w.text.trim()), "");
-      const n = displayLength(text.replace(/[\p{P}\s]/gu, ""));
+      const n = displayLength(text);
       return n > o.maxChars ? [{ a, part, text, pieces: Math.max(2, Math.ceil(n / o.maxChars)) }] : [];
     });
     if (long.length) {
@@ -193,13 +200,22 @@ export async function suggestBreaks(words: TimedWord[], o: { maxChars: number; i
     Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, async () => {
       while (next < chunks.length) {
         const i = next++;
-        parts[i] = await one(chunks[i]);
+        try {
+          parts[i] = await one(chunks[i]);
+        } catch (e) {
+          if (o.signal?.aborted || (e as Error)?.name === "AbortError") throw e;
+          // 只有這一段照停頓斷，別段問好的照用
+          failed = e;
+          parts[i] = [];
+          skip.push([chunks[i][0].start, chunks[i][chunks[i].length - 1].start]);
+        }
       }
     }),
   );
+  if (skip.length === chunks.length && failed) throw failed;
   // 段和段之間本來就停得比較久，也是斷點
   const heads = chunks.slice(1).map((c) => c[0].start);
-  return { at: [...parts.flat(), ...heads].sort((a, b) => a - b), inputTokens, outputTokens };
+  return { at: [...parts.flat(), ...heads].sort((a, b) => a - b), ...(skip.length ? { skip: skip.sort((a, b) => a[0] - b[0]) } : {}), inputTokens, outputTokens };
 }
 
 export function createBreaker(by: "openai" | "google", apiKey: string, o: { sleep?: (ms: number) => Promise<void> } = {}): PipelineBreaker {
@@ -213,6 +229,25 @@ export function createBreaker(by: "openai" | "google", apiKey: string, o: { slee
     estimate: (minutes) => llmCost(model, 700 + minutes * 420, minutes * 520) ?? 0,
     run: (words, r) => suggestBreaks(words, { ...r, sleep: o.sleep, ask: defaultAsk({ apiKey, provider, model, reasoningEffort: by === "openai" ? "none" : undefined, signal: r.signal }) }),
   };
+}
+
+/** 這份逐字稿要不要請 AI 斷句：有逐字時間、大多是中文才問 */
+export const asksBreaks = (t: Pick<ChunkResult, "words" | "text">): boolean => t.words.length > 0 && isMostlyChinese(t.text || t.words.map((w) => w.text).join(""));
+
+/** 斷句會不會切得不一樣：只比會影響切在哪裡的那幾項（標點、補空檔不影響） */
+export const cutsDiffer = (a: SegmentOptions, b: SegmentOptions): boolean =>
+  (["maxChars", "idealChars", "maxDuration", "minDuration", "hardGap"] as const).some((k) => a[k] !== b[k]) || !!a.houseBreaks !== !!b.houseBreaks;
+
+/**
+ * 重寫字幕時，第三家（GPT Transcribe）要不要再聽一次：上次沒聽過、或句子會切得不一樣（聽過的是照句子對的）。
+ * 「只重寫字幕」的卡片要先說清楚會不會多付這一筆。
+ */
+export function thirdAgain(o: { lines: Pick<LineRecord, "candidates">[]; ran?: SegmentOptions; next: SegmentOptions; main: ChunkResult | null; aiBreaks: boolean }): boolean {
+  if (!o.lines.some((l) => l.candidates.some((c) => c.source === "third"))) return true;
+  if (!o.ran || cutsDiffer(o.ran, o.next)) return true;
+  const b = o.main?.breaks;
+  const had = !!b && !b.off && b.max === o.next.maxChars;
+  return had !== (o.aiBreaks && !!o.main && asksBreaks(o.main));
 }
 
 /** 有哪把 key 就用哪家；都沒有就不問 */

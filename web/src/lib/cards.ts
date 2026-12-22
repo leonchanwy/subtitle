@@ -294,6 +294,8 @@ export type CheckOptions = {
   style?: CheckStyle;
   /** 小字固定的位置；沒給就用標準文件的 y 1400 */
   dialogPosition?: Position;
+  /** 小字一行最多幾個字、怎麼算（風格自己的上限，和看一遍同一套算法）；沒給就照《短影片字幕標準》的 12 個字元 */
+  dialogMax?: { chars: number; count: (text: string) => number };
 };
 
 /**
@@ -320,9 +322,10 @@ export function checkCards(input: Card[], opts: CheckOptions = {}): Violation[] 
 
   // 小字對白
   for (const c of dialogs) {
-    const n = charCount(c.text);
+    const n = opts.dialogMax ? Math.ceil(opts.dialogMax.count(c.text)) : charCount(c.text);
+    const max = opts.dialogMax?.chars ?? SPEC.dialog.chars.max;
     if (/\n/.test(c.text)) add("dialog-one-line", "error", `小字只能一行：${c.text}`, [c]);
-    if (n > SPEC.dialog.chars.max) add("dialog-too-long", "error", `小字 ${n} 字，上限 12 字，請拆成兩句：${c.text}`, [c]);
+    if (n > max) add("dialog-too-long", "error", `小字 ${n} 字，上限 ${max} 字，請拆成兩句：${c.text}`, [c]);
     else if (!show && n > 0 && n < SPEC.dialog.chars.min) add("dialog-too-short", "warn", `小字只有 ${n} 字：${c.text}`, [c]);
     if (show) {
       if (ANY_PUNCT.test(c.text.replace(/[？?]/g, ""))) add("dialog-punct", "error", `節目短片的字幕只用全形問號，停頓靠換行：${c.text}`, [c]);

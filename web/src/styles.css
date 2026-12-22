@@ -3548,6 +3548,12 @@ button.watch-line:hover {
 .setup-notes .alert {
   margin: 0;
 }
+/* 矮的手機：影片、這一句、按鈕要同時放得下 */
+@media (max-width: 999px) and (max-height: 700px) {
+  .preview-wrap.watching.vertical .stage.stage {
+    width: min(100%, calc(28vh * 9 / 16));
+  }
+}
 /* 手機、窄螢幕：影片縮小，按鈕釘在畫面下面，自動停的時候一眼看得到為什麼 */
 @media (max-width: 999px) {
   .preview-wrap.watching,
@@ -3562,6 +3568,8 @@ button.watch-line:hover {
     width: min(100%, calc(38vh * 9 / 16));
     max-height: none;
     margin: 0 auto;
+    /* 捲到這裡的時候讓開上面那條 */
+    scroll-margin-top: 64px;
   }
   .preview-wrap.watching .watch-ask {
     order: -1;

@@ -29,7 +29,7 @@ import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
 import { useKeys } from "../lib/keys";
 import { moveOk } from "../lib/watch";
-import { readyFor, snapWithTable, isVideoFile } from "../lib/cutscan";
+import { readyFor, snapWithTable } from "../lib/cutscan";
 import { useCutScan } from "../lib/useCutScan";
 import { friendlyError, getClientOverrides } from "../lib/llm";
 import {
@@ -83,7 +83,7 @@ import {
   promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
-import { breakerFor } from "../lib/pipeline/breaks";
+import { breakerFor, thirdAgain } from "../lib/pipeline/breaks";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
@@ -116,7 +116,7 @@ const WAITS: { value: WaitChoice; label: string; sub: string; hint: string }[] =
   { value: "2h", label: "等一下", sub: "AI 打 7 折", hint: "一樣準。通常 15–25 分鐘，最久 2 小時；等的時候可以關掉分頁，回來選同一支影片接著拿。" },
   { value: "8h", label: "放過夜", sub: "AI 打 6 折", hint: "一樣準。最久 8 小時，下班前送出去，隔天回來選同一支影片接著拿。" },
 ];
-/** 第一次做短片時問的：兩種的寫法差很多。最後一張只有聲音檔才出現（聲音看不出是不是直式） */
+/** 第一次做短片時問的：兩種的寫法差很多。最後一張只有看不出直橫式的檔案才出現（聲音檔、解不開畫面的影片） */
 const SHORT_CARDS: { id: PresetId; icon: React.ReactNode; label: string; tip: string }[] = [
   { id: "short-show", icon: <IconFilm size={24} />, label: "節目短片", tip: "從 CCY 長片剪出來的，寫法和長片一樣" },
   { id: "short-creative", icon: <IconSparkle size={24} />, label: "創作短片", tip: "原創 Reels、Shorts，照講的話寫，保留英文" },
@@ -375,6 +375,8 @@ export default function Transcribe() {
   const [runMeta, setRunMeta] = useState<RunMeta | null>(null);
   const [edits, setEdits] = useState<ProofCue[] | null>(null);
   const [minutes, setMinutes] = useState<number | null>(null);
+  /** 畫面是直的還是橫的；聲音檔、瀏覽器解不開畫面的影片（ProRes）看不出來 */
+  const [shape, setShape] = useState<"tall" | "wide" | null>(null);
   const [look, setLookState] = useState<PreviewLook>(() => loadLook(getPreset(initialPreset).kind));
   // 短影片另外加的字卡（黃色大字、人物標籤、花字）；同一支影片會從瀏覽器拿回上次的
   const [extras, setExtrasState] = useState<Card[]>([]);
@@ -424,6 +426,7 @@ export default function Transcribe() {
   // 選好檔案就讀出長度，開始前可以估算費用
   useEffect(() => {
     setMinutes(null);
+    setShape(null);
     samples.current = null;
     if (!file) return;
     let url = "";
@@ -437,6 +440,7 @@ export default function Transcribe() {
     el.onloadedmetadata = () => {
       if (Number.isFinite(el.duration) && el.duration > 0) setMinutes(el.duration / 60);
       const v = el as HTMLVideoElement;
+      if (v.videoWidth > 0 && v.videoHeight > 0) setShape(v.videoHeight > v.videoWidth ? "tall" : "wide");
       if (autoKind.current && v.videoWidth > 0 && v.videoHeight > 0) {
         const want: VideoKind = v.videoHeight > v.videoWidth ? "short" : "long";
         if (want !== kind) pickPreset(lastPresetOf(want));
@@ -671,7 +675,8 @@ export default function Transcribe() {
     const next = patch === null ? null : { ...loadPresetEdits(presetId), ...patch };
     savePresetEdits(presetId, next);
     setPresetVersion((v) => v + 1);
-    if (!edits) setSegOpt(optionsFromPreset(getPreset(presetId), result?.text ?? ""));
+    // 新流程改了規則不會動到已經寫好的句子，人改過字也一樣要更新，才會提醒「要重寫才會照新的斷」
+    if (!edits || (mode === "opus" && episode)) setSegOpt(optionsFromPreset(getPreset(presetId), result?.text ?? ""));
   }
   /** 改短影片的畫面數字（字級、位置、底框） */
   function editLook(patch: Partial<Omit<ShortLook, "style">>) {
@@ -705,6 +710,16 @@ export default function Transcribe() {
   function setThird(on: boolean) {
     setThirdState(on);
     store(THIRD_KEY, on ? "on" : "off");
+  }
+  /** 帶去準備頁的「字幕規則」：把一路收著的都打開，捲到那裡 */
+  function openRules() {
+    setSetupOpen(true);
+    go(1);
+    setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(".rules-panel");
+      for (let d = el?.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
+      el?.scrollIntoView?.({ block: "center" });
+    }, 60);
   }
   function changeSeg(p: Partial<SegmentOptions>) {
     if (!okToResegment()) return;
@@ -870,6 +885,7 @@ export default function Transcribe() {
         replacements: s.replacements,
         variants: variantPairs(s.preset.variants),
         style: wordingRules(s.preset),
+        aiBreaks: !!s.preset.aiBreaks,
         writing: writingOf(s.preset),
         collapseRepeats: !!s.preset.collapseRepeats,
         scriptSummary: summary.text,
@@ -1177,7 +1193,7 @@ export default function Transcribe() {
     // 瀏覽器只在點擊當下才會問能不能跳通知
     void askNotify();
     const done = loadWork();
-    if ((edits || (!result && done && sameFile(file, done))) && !window.confirm("重新做一次會蓋掉你校對過的字幕，要繼續嗎？")) return;
+    if ((touched || (!result && done && sameFile(file, done))) && !window.confirm("重新做一次會蓋掉你校對過的字幕和寫好的翻譯，要繼續嗎？")) return;
     const s = effectiveMode === "opus" ? makeSetup() : null;
     if (!s) return start(file, null, null);
     // 這支影片之前付過錢的：按停止、關掉分頁前、換去做別支之前留下來的
@@ -1194,10 +1210,13 @@ export default function Transcribe() {
   }
   const refreshHalfway = () => void loadPendings().then((p) => !gone.current && setHalfway(p));
 
+  /** 重做會蓋掉人花過時間的東西：改過的字、AI 寫好的翻譯（補寫之後 edits 會清掉，所以也看每一句；講馬來文的句子程式先放原話，那種沒有 model） */
+  const touched = !!edits || !!episode?.lines.some((l) => l.decision?.by === "human" || (l.ms?.model && l.ms.text.trim()));
+
   /** 校對步驟按「重新交給 AI」：用已經轉錄好的結果，照現在的斷句設定重新對齊、重聽、判斷（不再轉錄） */
   async function rerunClaude(): Promise<void> {
     if (!result || effectiveMode !== "opus") return;
-    if (edits && !window.confirm("重新交給 AI 會蓋掉你在校對步驟改過的字幕，要繼續嗎？")) return;
+    if (touched && !window.confirm("重新交給 AI 會蓋掉你改過的字和寫好的翻譯，要繼續嗎？")) return;
     const ctrl = new AbortController();
     abort.current = ctrl;
     setError(null);
@@ -1213,11 +1232,23 @@ export default function Transcribe() {
       const prev = (runMeta?.settings.services as { second?: { provider: string; model: string } | null } | undefined)?.second;
       if (second && prev) s.second = { id: prev.provider as ProviderId, model: prev.model };
       const key = file ? `${transcriptKey(file, s)}#rewrite` : "";
+      // 上次按過、已經送去給 AI 寫的（關掉分頁再回來）：設定一樣就直接接著拿，不一樣先問，不要悄悄再付一次
+      const sent = file ? (await loadPendings()).find((p) => sameFile(file, p) && p.key.endsWith("#rewrite") && Object.keys(p.jobs).length) : undefined;
+      if (sent && !(sent.key === key && sameSetup(sent.setup, s))) {
+        if (!window.confirm("這支影片上次已經送去給 AI 重寫了，但現在的設定和上次不一樣。照現在的設定重寫要重新付錢，上次那份會取消。要繼續嗎？\n\n想拿上次那份：按「取消」，再按上面的「接著做」。")) return;
+        await withRunLock(file!, () => discard(sent)).catch(() => {});
+      }
+      const taken = sent && sent.key === key && sameSetup(sent.setup, s) ? sent : null;
+      // 上次 AI 斷句沒問成的（off）：重寫時再問一次
+      const { breaks, ...plain } = result;
+      const main: ChunkResult = breaks && !breaks.off ? result : plain;
       const prior: Prior | null =
         paid.current?.key === key && sameSetup(paid.current.setup, s)
           ? paid.current
-          : hasRaw
-            ? { key, got: { main: result, ...(second ? { second } : {}), ...(episode ? { heard: episode.lines } : {}) } }
+          : taken
+            ? taken
+            : hasRaw
+              ? { key, got: { main, ...(second ? { second } : {}), ...(episode ? { heard: episode.lines } : {}) } }
             : null;
       if (file) ok = await withRunLock(file, () => runNew(file, pcm, ctrl, s, prior));
     } catch (e) {
@@ -1502,7 +1533,7 @@ export default function Transcribe() {
   const usesRoles = useMemo(() => new Set((cues as ShortCue[]).map((c) => c.role ?? "host")).size > 1, [cues]);
   function downloadPremiere() {
     if (!preset.look || !shortCards.length) return;
-    downloadZip(buildPremiereZip(shortCards, { frameRate: { fps }, baseName: name, look: preset.look }), `${name}_premiere.zip`);
+    downloadZip(buildPremiereZip(shortCards, { frameRate: { fps }, baseName: name, look: preset.look, dialogMax: { chars: preset.maxChars, count: displayLength } }), `${name}_premiere.zip`);
   }
   const overCount = cues.filter((c) => displayLength(c.text) > segOpt.maxChars).length;
   const pending = cues.filter(needsCheck).length;
@@ -1517,12 +1548,20 @@ export default function Transcribe() {
   const oldNames = Array.isArray(runMeta?.settings.names) ? (runMeta!.settings.names as string[]) : null;
   const newNames = newFlow && oldNames ? episodeNames(names).filter((n) => !oldNames.includes(n)) : [];
   const canRewrite = newFlow && effectiveMode === "opus" && !!result && (result.words.length > 0 || result.segments.length > 0);
-  /** 重寫時句子會切得不一樣（換了風格、改了每行字數、上次還沒有 AI 斷句）：第三家聽過的對不上，要再聽一次。最多多付多少 */
-  const recut =
-    useThird && newFlow && runMeta && (runMeta.settings.preset !== presetId || runSeg?.maxChars !== segOpt.maxChars || (!!preset.aiBreaks && result?.breaks?.max !== segOpt.maxChars))
-      ? (sttCost("openai", GPT_TRANSCRIBE_MODEL, runMinutes ?? 0) ?? 0)
-      : 0;
-  const rewriteUsd = composing && composeWith && newFlow ? composeCostFor(episode!.lines.length, runMinutes ?? 0, composeWith.model, { flex: useFlex, window: useWait ?? undefined }) : null;
+  /** 三分鐘以內、又看不出直橫式：可能是短片，每次都問（選過也問，不然會悄悄照上次的長片做） */
+  const unknownShort = !!file && minutes !== null && minutes <= 3 && shape === null;
+  // 照現在的風格和規則重寫會怎麼斷（和 runNew 用同一組算法）
+  const nextSeg = optionsFromPreset(preset, result?.text || result?.words.map((w) => w.text).join("") || "");
+  /** 重寫時第三家要不要再聽一次（見 thirdAgain）；影片長度還不知道就算不出多少錢，但還是要說 */
+  const recut = newFlow && useThird && thirdAgain({ lines: episode!.lines, ran: runSeg, next: nextSeg, main: result, aiBreaks: !!preset.aiBreaks });
+  const againUsd = recut ? sttCost("openai", GPT_TRANSCRIBE_MODEL, runMinutes ?? 0) : 0;
+  const rewriteUsd = !newFlow
+    ? null
+    : composing && composeWith
+      ? composeCostFor(episode!.lines.length, runMinutes ?? 0, composeWith.model, { flex: useFlex, window: useWait ?? undefined })
+      : runMinutes
+        ? judgeCost(runMinutes, judgeWith) + (listenBy ? (listenCost(runMinutes, LISTEN_MODELS[listenBy]) ?? 0) : 0)
+        : null;
   const judged = newFlow ? episode!.lines.filter((l) => l.decision?.by === "opus").length : 0;
   const runWarnings = newFlow ? [...metaWarnings(runMeta), ...(metaStopped(runMeta) ? [metaStopped(runMeta)!] : [])] : [];
   const testRanges = newFlow && episode!.ranges?.length ? episode!.ranges : null;
@@ -1729,14 +1768,14 @@ export default function Transcribe() {
                   setRangesText("");
                 }}
               />
-            {askStyle && file && (kind === "short" || (minutes !== null && minutes <= 3 && !isVideoFile(file))) && (
+            {file && ((askStyle && kind === "short") || unknownShort) && (
               <div className="names-field">
                 <span className="names-label">
                   <IconPortrait size={20} />
                   <span>這支短片是？</span>
                 </span>
-                <div className={`output-cards ${isVideoFile(file) ? "two" : ""}`} role="radiogroup" aria-label="這支短片是哪一種">
-                  {SHORT_CARDS.filter((c) => c.id !== "long" || !isVideoFile(file)).map((c) => (
+                <div className={`output-cards ${unknownShort ? "" : "two"}`} role="radiogroup" aria-label="這支短片是哪一種">
+                  {SHORT_CARDS.filter((c) => c.id !== "long" || unknownShort).map((c) => (
                     <button
                       key={c.id}
                       type="button"
@@ -2262,8 +2301,8 @@ export default function Transcribe() {
               <span>
                 <strong>{outStale ? `輸出語言改成「${outputName(out)}」了？` : newNames.length ? `補了人名「${newNames.join("、")}」？` : "只想改人名或字幕寫法？"}</strong>
                 <small>
-                  {recut ? "用已經轉錄好的結果重寫；斷句的方式和上次不同，第三家可能要再聽一次" : "用已經轉錄好的結果重寫就好，不再付轉錄費"}
-                  {rewriteUsd != null ? `，${recut ? "最多" : ""}${aboutUsd(rewriteUsd + recut).trim()}` : ""}。
+                  {recut ? "用已經轉錄好的結果重寫；做法或斷句和上次不同，第三家（GPT Transcribe）可能要再聽一次" : "用已經轉錄好的結果重寫就好，不再付轉錄費"}
+                  {rewriteUsd != null && runMinutes ? `，${recut ? "最多" : ""}${aboutUsd(rewriteUsd + (againUsd ?? 0)).trim()}` : ""}。
                 </small>
               </span>
               <button className={newNames.length || outStale ? "btn primary" : "btn"} onClick={rerunClaude}>
@@ -2402,6 +2441,14 @@ export default function Transcribe() {
             }}
           />
           {view === "list" && <Advanced title="斷句設定" summary={`每句最多 ${segOpt.maxChars} 字、${segOpt.maxDuration} 秒${overCount ? ` · ${overCount} 句超過字數` : ""}`}>
+            {newFlow ? (
+              <p className="hint">
+                這份字幕已經寫好了。想讓每句短一點、長一點：先改字幕規則，再按「只重寫字幕」。
+                <button type="button" className="btn small" style={{ marginLeft: 8 }} onClick={openRules} disabled={running}>
+                  去改字幕規則
+                </button>
+              </p>
+            ) : (
             <div className="seg-controls">
               <label className="mini">
                 <span>每句最多 {segOpt.maxChars} 字</span>
@@ -2425,6 +2472,7 @@ export default function Transcribe() {
                 </button>
               )}
             </div>
+            )}
           </Advanced>}
           <div className="wizard-nav">
             <button className="btn" onClick={() => go(1)} disabled={running}>

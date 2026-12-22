@@ -9,7 +9,7 @@ import { getClientOverrides, setClientOverridesForTests } from "../lib/llm";
 import { loadPendings, sameSetup, savePending } from "../lib/pending";
 import { type Preset, basePreset } from "../lib/presets";
 import { handOff } from "../lib/srt";
-import { loadWork, saveWork, workSaved } from "../lib/work";
+import { hydrateWork, keepFile, loadWork, saveWork, workSaved } from "../lib/work";
 import { LONG, S, type Said, api, box, btn, click, install, key, lastText, names, nap, now, open, output, pickFile, player, playTo, reopen, setVal, step, text, useKeys, vid, wait, wmain } from "./helpers/journeyKit";
 
 vi.mock("../lib/audio", async (io) => ({ ...(await io<typeof import("../lib/audio")>()), decodeToMono16k: async () => new Float32Array(16000 * 20) }));
@@ -223,6 +223,23 @@ describe("短片", () => {
     await pickFile(".drop input[type=file]", vid("reel.mp4"));
     await wait(() => !!card("創作短片"), "真的短片還是問");
     expect(card("不是短片")).toBeUndefined();
+    await act(async () => card("創作短片")!.click());
+    expect(localStorage.getItem("atsub.shortPicked")).toBe("on");
+    // 選過了：看得出是直式的不再問；聲音檔、解不開畫面的影片（ProRes）看不出來，還是要問
+    await reopen();
+    await pickFile(".drop input[type=file]", vid("reel2.mp4"));
+    await nap(150);
+    expect(card("創作短片")).toBeUndefined();
+    Object.assign(size, { w: 0, h: 0 });
+    for (const f of [new File(["x"], "訪問2.mp3", { type: "audio/mpeg", lastModified: 6 }), new File(["x"], "剪好的.mov", { type: "video/quicktime", lastModified: 6 })]) {
+      await pickFile(".drop input[type=file]", f);
+      await wait(() => !!card("不是短片"), f.name);
+    }
+    // 超過三分鐘的不是短片
+    size.d = 200;
+    await pickFile(".drop input[type=file]", new File(["x"], "長訪問.mp3", { type: "audio/mpeg", lastModified: 7 }));
+    await nap(150);
+    expect(card("不是短片")).toBeUndefined();
   }, 40000);
 
   it("第一次做短片會問是節目剪出來的還是原創的，選過就記住、不再問", async () => {
@@ -336,7 +353,137 @@ describe("不會多付錢", () => {
     expect(S.container.querySelector(".rewrite-card")!.textContent).toContain("不再付轉錄費");
     await act(async () => (S.container.querySelector<HTMLButtonElement>("button.setup-line") ?? btn(/改設定$/)!).click());
     await click("節目短片");
-    expect(S.container.querySelector(".rewrite-card")!.textContent).toMatch(/第三家可能要再聽一次，最多/);
+    expect(S.container.querySelector(".rewrite-card")!.textContent).toMatch(/第三家（GPT Transcribe）可能要再聽一次，最多約 US\$/);
+  }, 40000);
+
+  /** 卡片說會不會再聽，和按下去真的有沒有再聽，要一樣 */
+  const promise = async (c: ReturnType<typeof begin>, again: boolean) => {
+    const card = S.container.querySelector(".rewrite-card")!.textContent!;
+    expect(card).toContain(again ? "可能要再聽一次" : "不再付轉錄費");
+    const n = c.openai;
+    await click("只重寫字幕");
+    await wait(() => !!S.container.querySelector(".watch, .cue-list"), "重寫", 15000);
+    await nap(700);
+    expect(c.openai - n, card).toBe(again ? 1 : 0);
+    expect(c.eleven).toBe(1);
+  };
+  const slider = async (label: string, v: string) => {
+    if (S.container.querySelector("button.setup-line")!.getAttribute("aria-expanded") !== "true") await act(async () => S.container.querySelector<HTMLButtonElement>("button.setup-line")!.click());
+    await setVal(S.container.querySelector<HTMLInputElement>(`input[aria-label="規則：${label}"]`)!, v);
+  };
+
+  for (const [name, said] of [["中文", LONG], ["英文", [["we are going to the night market today", 0, 4, "speaker_0"], ["do you want to come with us", 5, 8, "speaker_0"]]]] as [string, Said][])
+    it(`${name}的片，什麼都沒改就重寫：不會亂說要再聽`, async () => {
+      const c = begin({ preset: "long", said });
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      await open();
+      await make();
+      await step("準備");
+      await promise(c, false);
+    }, 40000);
+
+  for (const [label, v] of [["每句最多字數", "8"], ["每句最長秒數", "2"]] as const)
+    it(`改過字、再改「${label}」：卡片先說第三家要再聽，人改過的字先問，重寫真的照新的斷`, async () => {
+      const c = begin({ preset: "long", said: [["今天我們要去夜市買很多好吃的東西然後再去海邊走一走看看風景", 0, 9, "speaker_0"], ["這個真的很好吃", 11, 13, "speaker_0"]] });
+      const ask = vi.spyOn(window, "confirm").mockReturnValue(true);
+      await open();
+      await make();
+      await editAt(12, "這個真的超好吃");
+      await step("準備");
+      ask.mockClear();
+      await slider(label, v);
+      await promise(c, true);
+      expect(ask.mock.calls[0][0]).toContain("蓋掉你改過的字");
+      for (const l of loadWork()!.episode!.lines) {
+        if (label === "每句最多字數") expect([...l.candidates[0].text].length).toBeLessThanOrEqual(8);
+        else expect(l.end - l.start).toBeLessThanOrEqual(2.5);
+      }
+    }, 40000);
+
+  it("上次沒請第三家（平衡）、這次要（最準確）：先說要再聽一次", async () => {
+    const c = begin({ preset: "long", keys: ["elevenlabs", "openai", "google"] });
+    localStorage.setItem("atsub.plan", "saver");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await open();
+    await make();
+    expect(c.openai).toBe(0);
+    await step("準備");
+    if (!S.container.querySelector(".mode-card")) await act(async () => S.container.querySelector<HTMLButtonElement>("button.setup-line")!.click());
+    await act(async () => Array.from(S.container.querySelectorAll<HTMLButtonElement>("button.mode-card")).find((b) => b.textContent!.includes("最準確"))!.click());
+    await promise(c, true);
+  }, 40000);
+
+  it("寫好之後，整份清單的「斷句設定」不再是沒作用的拉桿：帶去改字幕規則，改完重寫真的會照新的斷", async () => {
+    const c = begin({ preset: "ccy-long", said: [["今天我們要去夜市買很多好吃的東西然後再去海邊走一走看看風景", 0, 9, "speaker_0"]] });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await open();
+    await make();
+    // 看主稿切成幾個字（假的 AI 寫的字和主稿長度不一樣）
+    const most = () => Math.max(...loadWork()!.episode!.lines.map((l) => [...l.candidates[0].text].length));
+    await nap(700);
+    expect(most()).toBeGreaterThan(6);
+    await click("整份清單");
+    expect(S.container.querySelector('input[aria-label="每句最多字數"]')).toBeNull();
+    await click("去改字幕規則");
+    await nap(150);
+    const rules = S.container.querySelector(".rules-panel")!;
+    expect(rules.closest("details")!.open).toBe(true);
+    await slider("每句最多字數", "6");
+    await promise(c, true);
+    expect(most()).toBeLessThanOrEqual(6);
+  }, 40000);
+
+  it("「只重寫字幕」送去背景後關掉分頁，回來再按一次：接著拿，不會再送一次", async () => {
+    const c = begin({ preset: "short-creative" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await open();
+    await make();
+    await nap(700);
+    await step("準備");
+    localStorage.setItem("atsub.wait.short", "2h");
+    await reopen();
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await click("接著上次的字幕");
+    await step("準備");
+    S.ready = false;
+    await names("Amira");
+    await click("只重寫字幕");
+    await wait(() => text().includes("已經全部送出去了"), "送出", 15000);
+    const saved = (await loadPendings()).find((p) => p.key.endsWith("#rewrite"))!;
+    act(() => S.root.unmount());
+    await nap(200);
+    await savePending(saved);
+    S.ready = true;
+    const n = c.compose.length;
+    keepFile(null);
+    await hydrateWork();
+    S.root = createRoot(S.container);
+    await open();
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await click("接著上次的字幕");
+    await step("準備");
+    await names("Amira");
+    await click("只重寫字幕");
+    await wait(() => !!S.container.querySelector(".watch"), "接回來", 15000);
+    expect(c.compose.length).toBe(n);
+  }, 60000);
+
+  it("AI 斷句那次沒問成：之後按「只重寫字幕」會再問一次", async () => {
+    const c = begin({ preset: "short-creative" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let broken = true;
+    intercept(async (body, next) => (broken && isBreaks(body) ? Response.json({ error: { message: "bad", type: "invalid_request_error" } }, { status: 400 }) : next()));
+    const st = globalThis.setTimeout;
+    vi.stubGlobal("setTimeout", ((f: () => void, ms?: number) => st(f, ms && ms >= 1000 ? 10 : ms)) as typeof setTimeout);
+    await open();
+    await make();
+    expect(c.breaks).toBe(0);
+    await step("準備");
+    broken = false;
+    expect(S.container.querySelector(".rewrite-card")!.textContent).toContain("可能要再聽一次");
+    await click("只重寫字幕");
+    await wait(() => !!S.container.querySelector(".watch"), "重寫", 15000);
+    expect(c.breaks).toBe(1);
   }, 40000);
 });
 

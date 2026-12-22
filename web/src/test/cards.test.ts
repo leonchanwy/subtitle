@@ -1,4 +1,5 @@
 // 字卡資料格式與《短影片字幕標準》自動檢查
+import { basePreset, displayLength } from "../lib/presets";
 import { describe, expect, it } from "vitest";
 import {
   COLORS,
@@ -202,5 +203,16 @@ describe("checkCards：花字與角色", () => {
 describe("maxConcurrentLayers", () => {
   it("算出同時最多幾層", () => {
     expect(maxConcurrentLayers([dlg("1", 0, 2, "小字"), { id: "b", kind: "big", start: 1, end: 3, text: "大字" }, dlg("2", 2, 3, "下一句")])).toBe(2);
+  });
+
+  it("節目短片的小字照風格自己的上限和算法（14 字、英文幾個字母算一個字），不要叫人把定稿那樣的句子拆開", () => {
+    const card = (text: string): Card => ({ id: text, kind: "dialog", start: 0, end: 2, text });
+    const long = (text: string, dialogMax?: { chars: number; count: (t: string) => number }) => checkCards([card(text)], { style: "show", dialogMax }).filter((v) => v.rule === "dialog-too-long").map((v) => v.message);
+    const show = { chars: basePreset("short-show").maxChars, count: displayLength };
+    expect(long("我們明天早上要一起去海邊走走", show)).toEqual([]);
+    expect(long("這個 weekend 去 Cameron 嗎？", show)).toEqual([]);
+    expect(long("我們明天早上要一起去海邊走走看風景", show)[0]).toContain("上限 14 字");
+    // 沒給就照《短影片字幕標準》的 12 字
+    expect(long("我們明天早上要一起去海邊走走")[0]).toContain("上限 12 字");
   });
 });

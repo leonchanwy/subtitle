@@ -400,6 +400,8 @@ export type SegmentOptions = {
   houseBreaks?: boolean;
   /** AI 看過整段後建議的斷點：斷點後面那個字的開始時間（見 pipeline/breaks.ts）。只是加分，停頓、字數上限、不切開詞照舊 */
   aiBreaks?: ReadonlySet<number>;
+  /** 沒問成的那幾段（秒）：裡面沒有建議不代表不用斷，照停頓和字數 */
+  aiSkip?: [number, number][];
 };
 
 export function optionsFromPreset(p: Preset, sampleText = ""): SegmentOptions {
@@ -679,6 +681,7 @@ function habitScore(prev: string, next: string): number {
 }
 
 /** 照定稿的習慣斷句：整段一起算，找總分最高的切法（不像 splitSpan 從左到右一刀一刀切） */
+const skipped = (o: SegmentOptions, t: number) => !!o.aiSkip?.some(([a, b]) => t >= a && t <= b);
 function splitByHabit(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number[]) {
   const n = toks.length;
   const pre = [0];
@@ -687,7 +690,7 @@ function splitByHabit(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number
   const from: number[] = new Array(n + 1).fill(0);
   best[0] = 0;
   for (let j = 1; j <= n; j++) {
-    const ai = !o.aiBreaks || j === n ? 0 : (o.aiBreaks.has(toks[j].start) ? AI_BREAK.hit : -AI_BREAK.miss) - hangs(toks, j);
+    const ai = !o.aiBreaks || j === n || skipped(o, toks[j].start) ? 0 : (o.aiBreaks.has(toks[j].start) ? AI_BREAK.hit : -AI_BREAK.miss) - hangs(toks, j);
     const habit = o.houseBreaks && j < n ? habitScore(toks[j - 1].text, toks[j].text) : 0;
     const cut = j < n ? boundaryScore(toks, j) + habit + ai - lock[j] : 0;
     for (let i = j - 1; i >= 0; i--) {
@@ -778,6 +781,11 @@ function splitSpan(toks: Tok[], o: SegmentOptions, out: Tok[][], lock: number[] 
  * protect：不要從中間切開的詞（專有名詞表、這集人名）。
  */
 export function segmentWords(words: Word[], o: SegmentOptions, protect: string[] = []): Cue[] {
+  return segmentSpans(words, o, protect).map(({ from: _, to: __, ...c }) => c);
+}
+
+/** 和 segmentWords 一樣，另外寫明每句是第幾個字到第幾個字（空白的字不算）。不能用時間回推：幾個人搶話時，好幾個字的時間會一樣 */
+export function segmentSpans(words: Word[], o: SegmentOptions, protect: string[] = []): (Cue & { from: number; to: number })[] {
   const toks: Tok[] = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start) })).filter((w) => w.text);
   // 說話者只拿來決定哪裡不鎖（換人的地方一定可以斷），斷句本身照舊看停頓和文字
   const spk = words.map((w) => ({ text: w.text.trim(), start: w.start, end: Math.max(w.end, w.start), speaker: (w as { speaker?: string }).speaker })).filter((w) => w.text);
@@ -790,7 +798,7 @@ export function segmentWords(words: Word[], o: SegmentOptions, protect: string[]
       const prev = cur[cur.length - 1];
       const gap = t.start - prev.end;
       // 英文片語、專有名詞中間的小停頓不算段落；停很久（一秒以上）還是要斷
-      const thinking = !!o.aiBreaks && !o.aiBreaks.has(t.start) && gap < AI_BREAK.pause;
+      const thinking = !!o.aiBreaks && !o.aiBreaks.has(t.start) && gap < AI_BREAK.pause && !skipped(o, t.start);
       const hard = gap >= o.hardGap && !thinking && (lock[k] === 0 || gap >= LATIN_PHRASE_GAP);
       if (hard || SENTENCE_END.test(prev.text)) {
         phrases.push({ toks: cur, lock: [...curLock, 0] });
@@ -805,8 +813,9 @@ export function segmentWords(words: Word[], o: SegmentOptions, protect: string[]
 
   const spans: Tok[][] = [];
   for (const p of phrases) (o.houseBreaks || o.aiBreaks ? splitByHabit : splitSpan)(p.toks, o, spans, p.lock);
-  const cues: Cue[] = spans
-    .map((s) => ({ start: s[0].start, end: s[s.length - 1].end, text: cleanText(o.punct === "ccy" ? spokenText(s) : tokText(s), o.punct) }))
+  let at = 0;
+  const cues = spans
+    .map((s) => ({ start: s[0].start, end: s[s.length - 1].end, text: cleanText(o.punct === "ccy" ? spokenText(s) : tokText(s), o.punct), from: at, to: (at += s.length) }))
     .filter((c) => c.text);
   return finishTimes(cues, o);
 }
@@ -820,8 +829,13 @@ export function segmentSegments(segs: { text: string; start: number; end: number
 }
 
 /** 最短時間、補空檔、不重疊 */
-export function finishTimes(cues: Cue[], o: Pick<SegmentOptions, "minDuration" | "fillGap"> & { maxDuration?: number }): Cue[] {
+export function finishTimes<T extends Cue>(cues: T[], o: Pick<SegmentOptions, "minDuration" | "fillGap"> & { maxDuration?: number }): T[] {
   const out = [...cues].sort((a, b) => a.start - b.start).map((c) => ({ ...c }));
+  // 搶話的時候，轉錄服務會給前後兩句同一個開始時間：這句只會閃一下，還和下一句疊在一起。從前一句的尾巴讓半秒給它
+  for (let i = 1; i + 1 < out.length; i++) {
+    const [prev, c, next] = [out[i - 1], out[i], out[i + 1]];
+    if (next.start - c.start < 0.1) c.start = Math.min(c.start, Math.max(prev.start + 0.5, next.start - 0.5));
+  }
   for (let i = 0; i < out.length; i++) {
     const c = out[i];
     const next = out[i + 1];
@@ -831,6 +845,8 @@ export function finishTimes(cues: Cue[], o: Pick<SegmentOptions, "minDuration" |
       end = Math.min(end, next.start);
     }
     if (end <= c.start) end = c.start + 0.05;
+    // 前一句太短、讓不出時間：下一句晚一點點開始，不要疊著
+    if (next && next.start < end) next.start = end;
     c.end = Math.round(end * 1000) / 1000;
     c.start = Math.round(c.start * 1000) / 1000;
   }

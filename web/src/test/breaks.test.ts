@@ -1,10 +1,11 @@
 // AI 建議在哪裡換行（pipeline/breaks.ts）：只拿斷點，字一個都不用模型的。句子都是編的。
 import { describe, expect, it } from "vitest";
-import { alignBreaks, breaksPrompt, markedText, suggestBreaks } from "../lib/pipeline/breaks";
+import { buildLines } from "../lib/pipeline/align";
+import { alignBreaks, breaksPrompt, markedText, suggestBreaks, thirdAgain } from "../lib/pipeline/breaks";
 import { type PipelineTranscriber, expandTranscript, runPipeline } from "../lib/pipeline/run";
 import type { AskFn } from "../lib/pipeline/translate";
 import type { TimedWord } from "../lib/pipeline/types";
-import { basePreset, optionsFromPreset, segmentWords } from "../lib/presets";
+import { basePreset, finishTimes, optionsFromPreset, segmentWords } from "../lib/presets";
 import type { ChunkResult } from "../lib/transcribe";
 
 /** 一個字 0.2 秒；「|」停 0.3 秒、「‖」停 0.6 秒、「～」停 1.2 秒 */
@@ -92,6 +93,79 @@ describe("問模型", () => {
     expect(r.at).toHaveLength(90 * 2 - 1);
     expect(breaksPrompt(12)).toContain("大多 4 到 10 個字，最多 12 個字");
     expect(breaksPrompt(16, 11)).toContain("大多 8 到 14 個字，最多 16 個字");
+  });
+});
+
+describe("一段壞掉不拖累整集", () => {
+  // 第一句不一樣，兩段才分得出來
+  const ws = Array.from({ length: 180 }, (_, i) => say(i ? "今天我們去夜市買了很多東西吃～" : "昨天我們去夜市買了很多東西吃～", i * 8)).flat();
+  const good = (user: string) => lines(...user.split("‖").flatMap((l) => [l.slice(0, 7), l.slice(7)]));
+
+  it("回空的先再問一次；還是空的只有那一段照停頓斷，記下是哪一段", async () => {
+    let empty = 0;
+    const again = await suggestBreaks(ws, { maxChars: 12, ask: async ({ user }) => (empty++ === 0 ? lines() : good(user)) });
+    expect(again.skip).toBeUndefined();
+    let first = "";
+    const r = await suggestBreaks(ws, { maxChars: 12, ask: async ({ user }) => ((first ||= user) === user ? lines() : good(user)) });
+    expect(r.skip).toHaveLength(1);
+    const [[a, b]] = r.skip!;
+    expect(r.at.filter((t) => t > a && t <= b)).toEqual([]);
+    expect(r.at.filter((t) => t > b).length).toBeGreaterThan(50);
+    // 沒問成的那段：不能因為沒有建議就不斷
+    const cues = segmentWords(ws, { ...opt, aiBreaks: new Set(r.at), aiSkip: r.skip });
+    expect(cues.map((c) => c.text).join("")).toBe(ws.map((w) => w.text).join(""));
+    for (const c of cues) expect([...c.text].length).toBeLessThanOrEqual(12);
+  });
+
+  it("沒問成的那段存進結果檔，讀回來還在", () => {
+    const t = expandTranscript({ text: "好", words: [["好", 0, 1]], breaks: { max: 12, at: [1], skip: [[0, 5], ["壞", 1]] } });
+    expect(t!.breaks).toEqual({ max: 12, at: [1], skip: [[0, 5]] });
+  });
+});
+
+describe("重寫時第三家要不要再聽", () => {
+  const zh: ChunkResult = { words: say("今天我們去夜市買東西吃"), segments: [], text: "今天我們去夜市買東西吃" };
+  const en: ChunkResult = { words: say("we are going to the night market"), segments: [], text: "we are going to the night market" };
+  const heard = [{ candidates: [{ source: "third" as const, provider: "openai", model: "gpt-transcribe", text: "x", timing: "word" as const }] }];
+  const next = optionsFromPreset(basePreset("long"), "中文中文");
+  const at = (main: ChunkResult, breaks?: ChunkResult["breaks"]) => thirdAgain({ lines: heard, ran: next, next, main: { ...main, ...(breaks ? { breaks } : {}) }, aiBreaks: true });
+
+  it("什麼都沒變就不用；上次沒聽過、斷句的規則變了、AI 斷句要重問才要", () => {
+    expect(at(zh, { max: next.maxChars, at: [1] })).toBe(false);
+    expect(at(en)).toBe(false);
+    expect(at(zh)).toBe(true);
+    expect(at(zh, { max: next.maxChars, at: [], off: true })).toBe(true);
+    const base = { lines: heard, ran: next, next, main: { ...zh, breaks: { max: next.maxChars, at: [1] } }, aiBreaks: true };
+    expect(thirdAgain({ ...base, lines: [{ candidates: [] }] })).toBe(true);
+    for (const k of ["maxChars", "maxDuration", "minDuration", "hardGap"] as const) expect(thirdAgain({ ...base, ran: { ...next, [k]: next[k] + 1 } }), k).toBe(true);
+    // 標點、補空檔不影響切在哪裡
+    expect(thirdAgain({ ...base, ran: { ...next, fillGap: 9, punct: "none" } })).toBe(false);
+  });
+});
+
+describe("幾個人搶話：轉錄服務給好幾個字同一個時間", () => {
+  const w = (text: string, start: number, end = start): TimedWord => ({ text, start, end });
+  // 「半年一次」四個字和下一句「新年的時候」的第一個字同時開始、長度是 0
+  const ws = [...say("可能是一兩個月或者是"), w("半", 2), w("年", 2), w("一", 2), w("次。", 2), w("新", 2, 2.2), ...say("年的時候回家", 2.2)];
+  const main = { source: "main" as const, provider: "elevenlabs", model: "scribe_v3", words: ws, segments: [], text: "" };
+
+  it("字不會重複也不會漏，每句看得到、不會疊在一起", () => {
+    for (const id of ["ccy-long", "long", "short-creative"] as const) {
+      const ls = buildLines(main, { segment: optionsFromPreset(basePreset(id), "中文中文") });
+      const plain = (t: string) => t.replace(/[\p{P}\s]/gu, "");
+      expect(ls.map((l) => plain(l.source)).join(""), id).toBe(ws.map((x) => plain(x.text)).join(""));
+      ls.forEach((l, i) => {
+        expect(l.end - l.start, `${id} ${l.source}`).toBeGreaterThanOrEqual(0.3);
+        if (i) expect(l.start).toBeGreaterThanOrEqual(ls[i - 1].end);
+      });
+    }
+  });
+
+  it("前一句太短、讓不出時間：至少不疊在一起；正常的句子時間一點都不動", () => {
+    const t = finishTimes([{ start: 0, end: 0.2, text: "好" }, { start: 0.2, end: 0.2, text: "對" }, { start: 0.2, end: 1, text: "走吧" }], { minDuration: 0.6, fillGap: 0 });
+    for (let i = 1; i < t.length; i++) expect(t[i].start).toBeGreaterThanOrEqual(t[i - 1].end);
+    const ok = [{ start: 0, end: 1, text: "好" }, { start: 1.2, end: 1.5, text: "對" }, { start: 1.6, end: 3, text: "走吧" }];
+    expect(finishTimes(ok, { minDuration: 0.3, fillGap: 0 })).toEqual(ok);
   });
 });
 

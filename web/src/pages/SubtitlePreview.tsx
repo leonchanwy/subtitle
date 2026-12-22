@@ -1063,6 +1063,10 @@ export default function SubtitlePreview({
     const el = document.activeElement as HTMLElement | null;
     if (el && !media.current?.closest(".preview-wrap")?.contains(el)) el.blur?.();
   }
+  // 從別頁點選單回來：焦點還在那個連結上，空白鍵會變成捲頁面
+  useEffect(() => {
+    if (watching) leaveOutside();
+  }, [watching]); // eslint-disable-line react-hooks/exhaustive-deps
   watchTick.current = (el) => {
     if (!watch) return;
     const now = el.currentTime;
@@ -1109,6 +1113,9 @@ export default function SubtitlePreview({
       return watchFinish();
     }
     if (from !== undefined && Math.abs(el.currentTime - from) > 0.3) seekTo(from);
+    // 手機要先往下捲才按得到「開始看」：影片被捲到上面去了就捲回來
+    const stage = el.closest<HTMLElement>(".stage");
+    if (stage && stage.getBoundingClientRect().top < 0) stage.scrollIntoView?.({ block: "start" });
     lastT.current = el.currentTime;
     el.playbackRate = speedRef.current;
     playMedia(el);

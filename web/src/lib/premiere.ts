@@ -12,7 +12,7 @@ import {
   ROLE_LABELS,
   RULES,
   SPEC,
-  checkCards,
+  type CheckOptions, checkCards,
   defaultAngle,
   defaultColor,
   defaultFontSize,
@@ -428,7 +428,7 @@ export type PanelDoc = {
   checks: Violation[];
 };
 
-export type PanelExportOptions = { frameRate: FrameRate; splitRoles?: boolean; look?: ShortLook };
+export type PanelExportOptions = { frameRate: FrameRate; splitRoles?: boolean; look?: ShortLook; dialogMax?: CheckOptions["dialogMax"] };
 
 export function exportPanelJson(input: Card[], opt: PanelExportOptions): PanelDoc {
   const r = rateInfo(opt.frameRate);
@@ -489,7 +489,7 @@ export function exportPanelJson(input: Card[], opt: PanelExportOptions): PanelDo
     tracks,
     styles,
     cards: out,
-    checks: checkCards(cards, look ? { style: look.style, dialogPosition: { x: CANVAS.width / 2, y: look.dialogY } } : {}),
+    checks: checkCards(cards, look ? { style: look.style, dialogPosition: { x: CANVAS.width / 2, y: look.dialogY }, dialogMax: opt.dialogMax } : {}),
   };
 }
 
@@ -526,7 +526,7 @@ export function validatePanelDoc(doc: unknown): string[] {
 
 // ---- 打包 ----
 
-export type BundleOptions = { frameRate: FrameRate; baseName?: string; splitRoles?: boolean; look?: ShortLook };
+export type BundleOptions = PanelExportOptions & { baseName?: string };
 
 /** 給 zip 裡附的說明 */
 function readme(fr: FrameRate): string {

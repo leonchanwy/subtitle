@@ -19,7 +19,7 @@ import { type TimeRange, rangesSeconds } from "../ranges";
 import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyChinese, transcribeChunks } from "../transcribe";
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
 import { judgeCostFor, llmCost, readCostFor, sttCost } from "../cost";
-import type { PipelineBreaker } from "./breaks";
+import { type PipelineBreaker, asksBreaks } from "./breaks";
 import { readThrough } from "./readthrough";
 import type { PipelineComposer, Writing } from "./compose";
 import { TARGET_SAMPLE_RATE } from "../audio";
@@ -106,6 +106,8 @@ export type PipelineInput = {
   variants?: [string, string][];
   /** 給 Opus 的字幕寫法規則（Preset.judgeRules） */
   style?: string[];
+  /** 這個風格要不要 AI 斷句（Preset.aiBreaks）；沒給就看有沒有 breaker */
+  aiBreaks?: boolean;
   /** 照哪一套寫法（Preset.writing）；沒給就是 CCY */
   writing?: Writing;
   /** 收尾時把連講兩三次的詞留一次（Preset.collapseRepeats） */
@@ -193,7 +195,7 @@ function compactTranscript(t: ChunkResult | null, p?: { provider: string; model:
     words: t.words.map((w) => (w.speaker ? [w.text, r(w.start), r(w.end), w.speaker] : [w.text, r(w.start), r(w.end)])),
     ...(t.segments.length ? { segments: t.segments.map((s) => [s.text, r(s.start), r(s.end)]) } : {}),
     ...(t.events?.length ? { events: t.events.map((e) => [e.type, r(e.start), r(e.end)]) } : {}),
-    ...(t.breaks ? { breaks: { max: t.breaks.max, at: t.breaks.at.map(r), ...(t.breaks.off ? { off: true } : {}) } } : {}),
+    ...(t.breaks ? { breaks: { max: t.breaks.max, at: t.breaks.at.map(r), ...(t.breaks.skip ? { skip: t.breaks.skip } : {}), ...(t.breaks.off ? { off: true } : {}) } } : {}),
   };
 }
 
@@ -205,8 +207,9 @@ export function expandTranscript(x: unknown): (ChunkResult & { provider?: string
   const words = rows(t.words).map((r) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number, ...(typeof r[3] === "string" ? { speaker: r[3] } : {}) }));
   const segments = rows(t.segments).map((r) => ({ text: r[0] as string, start: r[1] as number, end: r[2] as number }));
   if (!words.length && !segments.length) return null;
-  const b = (x as { breaks?: { max?: unknown; at?: unknown } }).breaks as { max?: unknown; at?: unknown; off?: unknown } | undefined;
-  const breaks = b && typeof b.max === "number" && Array.isArray(b.at) ? { max: b.max, at: b.at.filter((n): n is number => Number.isFinite(n)), ...(b.off === true ? { off: true as const } : {}) } : null;
+  const b = (x as { breaks?: { max?: unknown; at?: unknown } }).breaks as { max?: unknown; at?: unknown; skip?: unknown; off?: unknown } | undefined;
+  const skip = (Array.isArray(b?.skip) ? b.skip : []).filter((r): r is [number, number] => Array.isArray(r) && Number.isFinite(r[0]) && Number.isFinite(r[1]));
+  const breaks = b && typeof b.max === "number" && Array.isArray(b.at) ? { max: b.max, at: b.at.filter((n): n is number => Number.isFinite(n)), ...(skip.length ? { skip } : {}), ...(b.off === true ? { off: true as const } : {}) } : null;
   const events = rows(t.events).map((r) => ({ type: r[0] as string, text: "", start: r[1] as number, end: r[2] as number }) as SoundEvent);
   return {
     words,
@@ -416,11 +419,13 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   progress("align", "按時間對齊各家、找分歧…", 0);
   const mainCut = input.collapseRepeats ? once(mainRaw) : mainRaw;
   const secondCut = secondRaw && input.collapseRepeats ? once(secondRaw) : secondRaw;
-  let breaks = mainRaw0.breaks?.max === segment.maxChars ? mainRaw0.breaks : null;
-  if (!breaks && deps.breaker && mainCut.words.length && isMostlyChinese(sample) && fits(deps.breaker.estimate(minutes))) {
+  // 風格不用 AI 斷句（CCY）的話，之前別的風格問到的也不用
+  const wantBreaks = (input.aiBreaks ?? !!deps.breaker) && asksBreaks(mainRaw0);
+  let breaks = wantBreaks && mainRaw0.breaks?.max === segment.maxChars ? mainRaw0.breaks : null;
+  if (!breaks && wantBreaks && deps.breaker && fits(deps.breaker.estimate(minutes))) {
     try {
       const b = await deps.breaker.run(mainCut.words, { maxChars: segment.maxChars, idealChars: segment.idealChars, signal });
-      breaks = { max: segment.maxChars, at: b.at };
+      breaks = { max: segment.maxChars, at: b.at, ...(b.skip ? { skip: b.skip } : {}) };
       usage.push({ provider: deps.breaker.provider, model: deps.breaker.model, stage: "breaks", inputTokens: b.inputTokens, outputTokens: b.outputTokens, costUsd: llmCost(deps.breaker.model, b.inputTokens, b.outputTokens) ?? 0 });
     } catch (e) {
       if ((e as Error)?.name === "AbortError" || signal?.aborted) throw e;
@@ -435,7 +440,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   // 存檔時時間取到千分之一秒，比對也照這樣取
   const cutAt = breaks && !breaks.off ? new Set(breaks.at.map((t) => Math.round(t * 1000))) : null;
   const aiBreaks = cutAt ? new Set(mainCut.words.map((w) => w.start).filter((t) => cutAt.has(Math.round(t * 1000)))) : undefined;
-  let lines = buildLines(toSource(mainCut, "main", deps.main), { segment: aiBreaks ? { ...segment, aiBreaks } : segment, protect: input.terms });
+  let lines = buildLines(toSource(mainCut, "main", deps.main), { segment: aiBreaks ? { ...segment, aiBreaks, ...(breaks!.skip ? { aiSkip: breaks!.skip } : {}) } : segment, protect: input.terms });
   if (secondCut && secondUsed) lines = attachTranscript(lines, toSource(secondCut, "second", secondUsed), norm, toSource(mainCut, "main", deps.main));
   done("align");
   lines = applyGlossary(lines, replacements, { toTraditional: deps.toTraditional });
