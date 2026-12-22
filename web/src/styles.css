@@ -3532,6 +3532,62 @@ button.watch-line:hover {
 .highlights > .btn {
   justify-self: start;
 }
+.highlights .ask-claude {
+  display: grid;
+  gap: 12px;
+}
+.highlights .ask-claude ol {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.highlights .ask-claude li {
+  display: grid;
+  grid-template-columns: 26px 240px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 12px;
+  padding: 0;
+  border: 0;
+  counter-increment: step;
+}
+.highlights .ask-claude li::before {
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+.highlights .ask-claude li.now::before {
+  background: var(--accent);
+  color: #fff;
+}
+.highlights .ask-claude li .btn {
+  justify-content: center;
+}
+.highlights .ask-claude textarea {
+  grid-column: 2 / -1;
+  width: 100%;
+}
+.highlights .ask-claude > .link-btn {
+  justify-self: start;
+}
+@media (max-width: 640px) {
+  .highlights .ask-claude li {
+    grid-template-columns: 26px minmax(0, 1fr);
+  }
+  .highlights .ask-claude li small {
+    grid-column: 2;
+  }
+}
 .highlights small {
   color: var(--muted);
 }
@@ -3600,6 +3656,9 @@ button.watch-line:hover {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+.clip-info button {
+  white-space: nowrap;
 }
 /* 打開的那一支：左邊照拼好的順序播，右邊點句子 */
 .clip-cut {
