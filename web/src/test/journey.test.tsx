@@ -361,15 +361,23 @@ describe("以前存的", () => {
     const w = loadWork()!;
     const { zhMain: _, ...episode } = w.episode!;
     const { writing: __, ...settings } = w.runMeta!.settings;
-    saveWork({ ...w, episode, runMeta: { ...w.runMeta!, settings } });
-    localStorage.setItem("atsub.output.short-show", JSON.stringify({ kind: "zh" }));
+    // 那時還沒有「字幕要什麼語言」
+    const { output: ___, ...rest } = w;
+    saveWork({ ...rest, episode, runMeta: { ...w.runMeta!, settings } });
+    localStorage.removeItem("atsub.output.short-show");
     await reopen();
     await pickFile(".drop input[type=file]", vid("a.mp4"));
     await click("接著上次的字幕");
     await wait(() => !!S.container.querySelector(".watch"), "接回來");
     await step("下載");
+    // 中文還沒寫好，不能給一份夾著馬來文的「中文 SRT」
     expect(btn("下載中文 SRT")).toBeUndefined();
-    expect(text()).toContain("這份還是原文，沒有寫成中文");
+    await click(/^寫馬來文/);
+    await wait(() => !!btn("下載雙語 SRT") && !btn("下載雙語 SRT")!.disabled, "翻好");
+    await click("下載雙語 SRT");
+    const second = (await lastText()).split("\n\n")[1].split("\n").slice(2);
+    expect(second[0]).toMatch(/\p{Script=Han}/u);
+    expect(second[1]).toMatch(/kau nak makan apa/i);
   }, 40000);
 
   it("節目短片帶到翻譯頁：字是白的，不會預設包長片那個深藍色；CCY 長片照舊", async () => {
