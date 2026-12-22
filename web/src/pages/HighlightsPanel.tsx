@@ -1,13 +1,12 @@
-// 下載頁「挑短片」：AI 看整集字幕，列出適合剪成短片的片段；可以馬上播那一段、下載那一段的字幕。
+// 下載頁「挑短片」：AI 看整集字幕，列出適合剪成短片的片段；人看過決定要哪幾段，拿時間回 Premiere 的長片時間軸剪。
 // 只給建議，不會動到字幕。挑選的邏輯在 lib/pipeline/highlights.ts。
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Alert, CopyButton } from "../components";
+import { Advanced, Alert, CopyButton } from "../components";
 import { IconDownload, IconPlay, IconScissors } from "../icons";
 import { aboutUsd } from "../lib/cost";
 import { friendlyError } from "../lib/llm";
-import { type Highlight, findHighlights, highlighterFor, highlightsText } from "../lib/pipeline/highlights";
+import { type Highlight, findHighlights, highlighterFor, highlightsText, timecode } from "../lib/pipeline/highlights";
 import { formatClock } from "../lib/ranges";
-import { downloadText } from "../lib/srt";
 import { saveHighlights } from "../lib/work";
 import { type ZipEntry, makeZip } from "../lib/zip";
 
@@ -141,13 +140,11 @@ export default function HighlightsPanel({
             {job.busy ? <span className="spinner" aria-hidden /> : <IconScissors size={22} />}
             {job.busy ? "正在看整集，約 15 秒…" : "找出適合剪短片的片段"}
           </button>
-          <small>{finder ? `AI 看整集字幕，列出時間、標題和字幕。${aboutUsd(finder.estimate(cues))}。` : "要先填 OpenAI 或 Gemini 的 key。"}</small>
+          <small>{finder ? `AI 看整集字幕，列出時間和標題，照著回 Premiere 剪。${aboutUsd(finder.estimate(cues))}。` : "要先填 OpenAI 或 Gemini 的 key。"}</small>
         </>
       ) : (
         <>
-          <p className="hint">
-            AI 挑了 {found.length} 段，越前面越有把握。{wait}
-          </p>
+          <p className="hint">AI 挑了 {found.length} 段，越前面越有把握。按 ▶ 看，決定要剪哪幾段。</p>
           {playing && url && (
             <video
               ref={video}
@@ -175,20 +172,26 @@ export default function HighlightsPanel({
                     {formatClock(h.start)}–{formatClock(h.end)}（{Math.round(h.end - h.start)} 秒）{h.why && ` · ${h.why}`}
                   </small>
                 </div>
-                <button className="btn small" disabled={!!wait} onClick={() => downloadText(srtOf(h), `${name}_${safeName(h.title)}.srt`)} aria-label={`下載「${h.title}」的字幕`}>
-                  <IconDownload size={16} />
-                  字幕
-                </button>
+                <CopyButton small text={timecode(h.start)} label="複製時間" title={`${timecode(h.start)}，貼進 Premiere 就會跳到這裡`} />
               </li>
             ))}
           </ol>
           <div className="actions">
-            <button className="btn" onClick={downloadAll} disabled={!!wait}>
-              <IconDownload size={18} />
-              全部字幕和清單
-            </button>
-            <CopyButton text={highlightsText(found)} label="複製清單" />
+            <CopyButton text={highlightsText(found)} label="複製整張清單" />
           </div>
+          <p className="hint how">
+            <strong>怎麼剪：</strong>
+            打開 Premiere 的長片時間軸，按「複製時間」，點時間軸左上角的時間貼上，就會跳到那一段，剪成短片。字幕會跟著時間軸一起過去。
+          </p>
+          <Advanced title="短片字幕" summary="不是從時間軸剪、用輸出好的影片另外剪，才需要">
+            <div className="actions">
+              <button className="btn" onClick={downloadAll} disabled={!!wait}>
+                <IconDownload size={18} />
+                下載每一段的字幕（.zip）
+              </button>
+            </div>
+            <p className="hint">{wait ?? "每一段一個 SRT，時間從 0 開始，和清單上的開始時間對齊。"}</p>
+          </Advanced>
         </>
       )}
     </section>

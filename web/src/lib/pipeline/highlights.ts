@@ -112,15 +112,26 @@ export function highlighterFor(keys: { openai?: string; google?: string }): { mo
   };
 }
 
+/** 0.001：79.9999 這種算出來的整秒不要變成 79 */
+const wholeSec = (sec: number) => Math.max(0, Math.floor(sec + 0.001));
 /**
- * 只拿這一段的句子，時間從 0 開始。一句有一半以上在裡面就算，超出去的剪齊：
+ * 只拿這一段的句子，時間從 0 開始（從 timecode 給的整秒算起，照清單的時間剪就對得上）。一句有一半以上在裡面就算，超出去的剪齊：
  * 挑完之後字幕還會動（自動貼齊鏡頭、合併、重寫），差零點幾秒不能就少了頭一句。
  */
 export const linesIn = <T extends { start: number; end: number }>(lines: T[], h: Pick<Highlight, "start" | "end">): T[] =>
   lines
     .filter((l) => (Math.min(l.end, h.end) - Math.max(l.start, h.start)) * 2 >= l.end - l.start && l.end > l.start)
-    .map((l) => ({ ...l, start: Math.max(0, l.start - h.start), end: Math.min(l.end, h.end) - h.start }));
+    .map((l) => ({ ...l, start: Math.max(0, l.start - wholeSec(h.start)), end: Math.min(l.end, h.end) - wholeSec(h.start) }));
 
-/** 貼給剪輯看的清單：照時間排 */
+/**
+ * Premiere 的時間碼（時:分:秒:格）：點時間軸左上角的時間、貼上，就會跳到那裡。往前取整秒，不會切掉第一個字。
+ * CCY 長片是 50 fps，和實際秒數一樣；23.976、29.97 fps 每 20 分鐘差一秒多，找得到那一段就好。
+ */
+export const timecode = (sec: number): string => {
+  const t = wholeSec(sec);
+  return `${[t / 3600, (t / 60) % 60, t % 60].map((n) => String(Math.floor(n)).padStart(2, "0")).join(":")}:00`;
+};
+
+/** 貼給剪輯的清單：照時間排，時間可以直接貼進 Premiere */
 export const highlightsText = (hs: Highlight[]): string =>
-  [...hs].sort((a, b) => a.start - b.start).map((h) => `${formatClock(h.start)}–${formatClock(h.end)}（${Math.round(h.end - h.start)} 秒）${h.title}${h.why ? `｜${h.why}` : ""}`).join("\n");
+  [...hs].sort((a, b) => a.start - b.start).map((h) => `${timecode(h.start)} – ${timecode(Math.ceil(h.end))}（${Math.round(h.end - h.start)} 秒）${h.title}${h.why ? `｜${h.why}` : ""}`).join("\n");

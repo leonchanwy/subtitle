@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findHighlights, highlightCount, highlighterFor, highlightsInput, highlightsPrompt, highlightsText, linesIn, parseHighlights } from "../lib/pipeline/highlights";
+import { findHighlights, highlightCount, highlighterFor, highlightsInput, highlightsPrompt, highlightsText, linesIn, parseHighlights, timecode } from "../lib/pipeline/highlights";
 
 /** 每句 3 秒的假字幕 */
 const cues = Array.from({ length: 200 }, (_, i) => ({ start: i * 3, end: i * 3 + 3, text: `第${i}句` }));
@@ -67,6 +67,14 @@ describe("從長片挑短片", () => {
     expect(await findHighlights([], { ask: async () => ({ text: "" }) })).toEqual([]);
   });
 
+  it("時間碼貼得進 Premiere：開頭往前取整秒、結尾往後取，不切到字；字幕從同一個整秒算起", () => {
+    expect([0, 79.34, 3725.99, 59.9999].map(timecode)).toEqual(["00:00:00:00", "00:01:19:00", "01:02:05:00", "00:01:00:00"]);
+    expect(highlightsText([{ start: 79.34, end: 114.2, title: "甲", why: "" }])).toBe("00:01:19:00 – 00:01:55:00（35 秒）甲");
+    const [first] = linesIn([{ start: 79.34, end: 81 }], { start: 79.34, end: 114.2 });
+    expect(first.start).toBeCloseTo(0.34, 3);
+    expect(first.end).toBeCloseTo(2, 3);
+  });
+
   it("拿這一段的字幕：時間從 0 開始；大半在外面的不要", () => {
     const lines = [{ start: 28, end: 31.5, t: "大半在前面" }, { start: 31, end: 33, t: "甲" }, { start: 33, end: 40, t: "乙" }, { start: 39, end: 44, t: "大半在後面" }];
     expect(linesIn(lines, { start: 31, end: 40 })).toEqual([{ start: 0, end: 2, t: "甲" }, { start: 2, end: 9, t: "乙" }]);
@@ -78,7 +86,7 @@ describe("從長片挑短片", () => {
   });
 
   it("清單照時間排；沒有 key 就不能挑", () => {
-    expect(highlightsText([{ start: 90, end: 135, title: "後面的", why: "好笑" }, { start: 5, end: 30, title: "前面的", why: "" }])).toBe("0:05–0:30（25 秒）前面的\n1:30–2:15（45 秒）後面的｜好笑");
+    expect(highlightsText([{ start: 90, end: 135, title: "後面的", why: "好笑" }, { start: 5, end: 30, title: "前面的", why: "" }])).toBe("00:00:05:00 – 00:00:30:00（25 秒）前面的\n00:01:30:00 – 00:02:15:00（45 秒）後面的｜好笑");
     expect(highlighterFor({})).toBeNull();
     expect(highlighterFor({ google: "g", openai: "o" })!.model).toMatch(/^gpt/);
     // 25 分鐘一集約兩分美金
