@@ -1664,6 +1664,14 @@ export default function Transcribe() {
                   setRangesText("");
                 }}
               />
+            <div className="names-field">
+              <span className="names-label">
+                <IconGlobe size={20} />
+                <span>字幕要什麼語言？</span>
+              </span>
+              <OutputPick value={out} onChange={setOut} disabled={running} />
+              {mode === "rule" && out.kind !== "source" && <p className="fallback-note">「依停頓斷句」不經過 AI，只能出原文。要中文或翻譯，請到「改設定」選別的做法。</p>}
+            </div>
               <div className="names-field">
                 <label className="names-label">
                   <IconPerson size={20} />
@@ -1679,14 +1687,6 @@ export default function Transcribe() {
                 )}
                 <ScriptPanel script={script} onScript={setScript} glossary={glossary} keys={keys} names={names} onNames={setNames} disabled={running} />
               </div>
-            <div className="names-field">
-              <span className="names-label">
-                <IconGlobe size={20} />
-                <span>字幕要什麼語言？</span>
-              </span>
-              <OutputPick value={out} onChange={setOut} disabled={running} />
-              {mode === "rule" && out.kind !== "source" && <p className="fallback-note">「依停頓斷句」不經過 AI，只能出原文。要中文或翻譯，請到「改設定」選別的做法。</p>}
-            </div>
             <button type="button" className="setup-line" aria-expanded={setupOpen} onClick={() => setSetupOpen(!setupOpen)} disabled={running}>
               <span>
                 <IconStyle size={18} />

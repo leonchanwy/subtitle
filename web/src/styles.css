@@ -3687,6 +3687,7 @@ button.watch-line:hover {
   gap: 8px 20px;
 }
 .output-more > label:first-child {
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 8px;

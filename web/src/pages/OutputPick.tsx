@@ -4,7 +4,7 @@ import { IconChinese, IconGlobe, IconMic } from "../icons";
 import { OUT_LANGS, type OutLang, type Output } from "../lib/output";
 
 const KINDS: { kind: Output["kind"]; icon: JSX.Element; label: string; tip: string }[] = [
-  { kind: "source", icon: <IconMic size={24} />, label: "原文", tip: "講什麼寫什麼，幾種語言混著也照寫" },
+  { kind: "source", icon: <IconMic size={24} />, label: "原文", tip: "講什麼寫什麼，混著講也照寫" },
   { kind: "zh", icon: <IconChinese size={24} />, label: "中文", tip: "外語也寫成中文意思" },
   { kind: "to", icon: <IconGlobe size={24} />, label: "翻譯", tip: "翻成其他語言，可以加中文" },
 ];
