@@ -35,6 +35,8 @@ export type SavedWork = {
   seen?: number;
   /** 「看一遍」說過沒問題的句子（時間加字），下次不再停 */
   okCues?: string[];
+  /** 已經自動貼齊過鏡頭：接著做的時候不再做一次 */
+  cutAligned?: boolean;
   /** 這份字幕下載過了沒有 */
   downloaded: boolean;
   /** 這集的腳本（可不填；舊存檔沒有）。全文超過 script.ts 的 SCRIPT_SAVE_MAX_CHARS 只存摘要和名詞 */

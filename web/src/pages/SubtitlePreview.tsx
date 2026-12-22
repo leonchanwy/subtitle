@@ -162,7 +162,8 @@ export default function SubtitlePreview({
   overlay,
   cutScan,
   autoAlign = false,
-  fresh = false,
+  aligned = false,
+  onAligned,
   changed,
   glossary,
   onAddGlossary,
@@ -185,10 +186,12 @@ export default function SubtitlePreview({
   overlay?: { look: ShortLook; cards: Card[]; roles?: boolean; name?: string };
   /** 背景分析鏡頭的狀態（切點表） */
   cutScan?: CutScanView;
-  /** 進到校對時自動把字幕貼齊鏡頭切換（短片預設開） */
+  /** 鏡頭分析好就自動把字幕貼齊鏡頭切換 */
   autoAlign?: boolean;
-  /** 字幕還是程式產生的、使用者還沒改過（只有這時候才自動對齊，避免蓋掉使用者改的地方） */
-  fresh?: boolean;
+  /** 這份字幕已經自動對齊過了（不再做一次，人之後改的時間才不會又被移走） */
+  aligned?: boolean;
+  /** 自動對齊做完了，貼齊幾句 */
+  onAligned?: (n: number) => void;
   /** 別的地方改了整份字幕時，改之前的樣子（放進復原清單） */
   changed?: { cues: ProofCue[] };
   /** 這個風格的專有名詞表：人手改了名詞時，提示加進名詞表 */
@@ -303,7 +306,9 @@ export default function SubtitlePreview({
   const [cutMsg, setCutMsg] = useState<string | null>(null);
   /** 自動對齊鏡頭的結果（一行說明；applied 時可以復原） */
   const [auto, setAuto] = useState<{ phase: "waiting" | "applied" | "note"; text: string; before?: ProofCue[]; after?: ProofCue[] } | null>(null);
-  const autoDoneFor = useRef<ProofCue[] | null>(null);
+  const autoDone = useRef(false);
+  /** 人自己調過時間 */
+  const timesTouched = useRef(false);
   const [stored, setStored] = useState<StoredShortcuts | null>(() => loadShortcuts());
   const [kysError, setKysError] = useState<string | null>(null);
   const bindings: Bindings = stored?.bindings ?? DEFAULT_BINDINGS;
@@ -474,6 +479,7 @@ export default function SubtitlePreview({
   function alignWithTable() {
     if (!table) return;
     const r = snapWithTable(cuesRef.current, table, { maxMove: cutOpt.maxMove, minDuration });
+    timesTouched.current = true;
     if (r.changed) commit(r.cues);
     const undo = r.changed ? `按 ${keyOf("undo")} 可以復原。` : "";
     if (scanStatus === "done") {
@@ -518,17 +524,17 @@ export default function SubtitlePreview({
     }
   }
 
-  // 自動對齊鏡頭（短片預設）：等切點表涵蓋字幕的範圍，再把斷點貼到附近的切鏡頭。
-  // 只在字幕還是程式產生、使用者還沒改過時套用；使用者先改了就不自動套用，免得蓋掉。
+  // 自動對齊鏡頭：等切點表涵蓋字幕的範圍，再把斷點貼到附近的切鏡頭。只動時間，不動字，所以改到一半也可以套用；
+  // 一份字幕只做一次。人已經自己調過時間（設起點、終點、對齊鏡頭）就不套用，免得又移走。
   useEffect(() => {
-    if (!autoAlign || !cutScan) return;
-    if (!fresh) {
-      setAuto((a) => (a?.phase === "waiting" ? { phase: "note", text: "你已經改過字幕，所以沒有自動貼齊鏡頭；要的話打開「對齊鏡頭」按一下。" } : a));
+    if (!autoAlign || !cutScan || aligned || !cues.length || autoDone.current) return;
+    if (timesTouched.current) {
+      autoDone.current = true;
+      setAuto({ phase: "note", text: "你已經自己調過時間，所以沒有自動貼齊鏡頭；要的話打開「對齊鏡頭」按一下。" });
       return;
     }
-    if (!cues.length || cues === autoDoneFor.current) return;
     if (scanStatus === "skipped" || (scanStatus === "failed" && !readyFor(table, cues, cutOpt.maxMove))) {
-      autoDoneFor.current = cues;
+      autoDone.current = true;
       setAuto({ phase: "note", text: `${cutScan.note ?? "沒辦法分析這個檔案的畫面。"}所以沒有自動對齊鏡頭。` });
       return;
     }
@@ -536,15 +542,20 @@ export default function SubtitlePreview({
       setAuto((a) => (a?.phase === "waiting" ? a : { phase: "waiting", text: "鏡頭分析好就會自動把字幕貼齊鏡頭切換。" }));
       return;
     }
-    autoDoneFor.current = cues;
+    // 正在打字先不動，打完那句（cues 變了）再套用
+    if (typing !== null) return;
+    autoDone.current = true;
     const r = snapWithTable(cues, table!, { maxMove: cutOpt.maxMove, minDuration });
+    onAligned?.(r.changed);
     if (!r.changed) {
       setAuto({ phase: "note", text: "鏡頭分析好了，字幕附近沒有需要貼齊的鏡頭切換。" });
       return;
     }
+    // 自動停住的那句時間可能動了，照新的時間認
+    if (stopAt !== null && r.cues[stopAt]) stopStart.current = r.cues[stopAt].start;
     commit(r.cues);
     setAuto({ phase: "applied", text: `已把 ${r.changed} 句貼齊鏡頭切換`, before: cues, after: r.cues });
-  }, [autoAlign, fresh, cues, scanStatus, table]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [autoAlign, aligned, cues, scanStatus, table, typing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** 復原自動對齊：回到對齊前（只在之後還沒改過時可以按） */
   function undoAuto() {
@@ -838,6 +849,7 @@ export default function SubtitlePreview({
     setSelected(Math.min(i, next.length - 1));
   }
   function setEdge(which: "start" | "end") {
+    timesTouched.current = true;
     const i = target();
     const c = cues[i];
     if (!c) return;
@@ -1471,6 +1483,7 @@ export default function SubtitlePreview({
         {auto && (
           <p className={`auto-cut-msg ${auto.phase}`} role="status">
             {auto.text}
+            {auto.phase === "waiting" && scanning && `（${scanPct}%）`}
             {auto.phase === "applied" && cues === auto.after && (
               <>
                 {" · "}

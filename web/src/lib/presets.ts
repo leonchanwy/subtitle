@@ -124,12 +124,12 @@ export type Preset = {
   look?: ShortLook;
   /** 說明數字從哪裡來（顯示在斷句規則面板） */
   source?: string;
-  /** 進到校對時自動把字幕貼齊鏡頭切換；沒設定時短片開、長片關（見 autoCutAlignOf） */
+  /** 自動把字幕貼齊鏡頭切換；沒設定就是開（見 autoCutAlignOf） */
   autoCutAlign?: boolean;
 };
 
-/** 這個風格要不要自動對齊鏡頭：短片預設開，長片預設關 */
-export const autoCutAlignOf = (p: Pick<Preset, "kind" | "autoCutAlign">): boolean => p.autoCutAlign ?? p.kind === "short";
+/** 這個風格要不要自動對齊鏡頭：長片、短片都預設開（Leon 2026-12-22：自動分析、自動套用），可以在規則裡關掉 */
+export const autoCutAlignOf = (p: Pick<Preset, "autoCutAlign">): boolean => p.autoCutAlign ?? true;
 
 export type MalayRules = {
   /** 最多幾個字元（含空格） */

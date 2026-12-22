@@ -28,6 +28,7 @@ import { SCRIPT_CLAUDE_MODEL, type ScriptState, confirmedPeople, mergeCandidates
 import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
 import { useKeys } from "../lib/keys";
+import { readyFor, snapWithTable } from "../lib/cutscan";
 import { useCutScan } from "../lib/useCutScan";
 import { friendlyError, getClientOverrides } from "../lib/llm";
 import {
@@ -159,6 +160,8 @@ const KINDS: { value: VideoKind; label: string }[] = [
 /** 風格的排法：一般的排前面 */
 const PICK_ORDER: PresetId[] = ["long", "ccy-long", "short-show", "short-creative"];
 const FPS_KEY = "atsub.premiereFps";
+/** 自動貼齊鏡頭最多移動幾秒（和看一遍的預設一樣） */
+const AUTO_CUT_MOVE = 0.5;
 
 function Stepper({ steps, step, reachable, doneUpTo, onGo }: { steps: StepDef[]; step: number; reachable: number; doneUpTo: number; onGo: (n: number) => void }) {
   return (
@@ -311,6 +314,8 @@ export default function Transcribe() {
   /** 看一遍說過沒問題的句子 */
   const [okCues, setOkCues] = useState<ReadonlySet<string>>(() => new Set());
   const [pendingNames, setPendingNames] = useState<PendingNames>({ n: 0, apply: () => {} });
+  /** 自動貼齊鏡頭：null 是還沒做，數字是貼齊了幾句 */
+  const [cutAligned, setCutAligned] = useState<number | null>(null);
   /** 換了一份新字幕就加一，看一遍從頭開始 */
   const [take, setTake] = useState(0);
   /** 按了「寫馬來文」才自動開始寫；只是點步驟回來不會自己花錢 */
@@ -580,6 +585,7 @@ export default function Transcribe() {
     setEdits(w.cues);
     setSeen(w.seen ?? 0);
     setOkCues(new Set(w.okCues ?? []));
+    setCutAligned(w.cutAligned ? 0 : null);
     setJump(undefined);
     setTake((n) => n + 1);
     setDownloaded(w.downloaded);
@@ -1080,6 +1086,7 @@ export default function Transcribe() {
     setEdits(null);
     setSeen(0);
     setOkCues(new Set());
+    setCutAligned(null);
     // 上一份點過的「跳到第幾句」不要帶到這一份
     setJump(undefined);
     setTake((n) => n + 1);
@@ -1170,6 +1177,7 @@ export default function Transcribe() {
       if (ok) {
         setSeen(0);
         setOkCues(new Set());
+        setCutAligned(null);
         setJump(undefined);
         setTake((n) => n + 1);
         go(PROOF);
@@ -1212,6 +1220,14 @@ export default function Transcribe() {
     }, 400);
     return () => clearTimeout(t);
   }, [step, running, cues, names, glossary]);
+  // 還沒分析好就跳到下載：分析好了照樣自動貼齊（只動時間）。寫馬來文的時候先等，免得兩邊蓋來蓋去
+  useEffect(() => {
+    if (step === PROOF || !result || !cues.length || running || translating || cutAligned !== null || !autoCutAlignOf(preset)) return;
+    if (!readyFor(cutScan.table, cues, AUTO_CUT_MOVE)) return;
+    const r = snapWithTable(cues, cutScan.table!, { maxMove: AUTO_CUT_MOVE, minDuration: segOpt.minDuration });
+    setCutAligned(r.changed);
+    if (r.changed) onCues(r.cues);
+  }, [step, result, cues, running, translating, cutAligned, preset, cutScan.table]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 名字整集改寫前後的樣子（復原用）。之後又改了別的就不能整份復原，免得把後來改的一起弄丟 */
   type Snap = { cues: ProofCue[]; edits: ProofCue[] | null; episode: Episode | null; glossary: Glossary };
   const renames = useRef<{ before: Snap; after: Snap }[]>([]);
@@ -1301,6 +1317,7 @@ export default function Transcribe() {
         ...(rangesText.trim() ? { rangesText } : {}),
         ...(seen > 0 ? { seen } : {}),
         ...(okCues.size ? { okCues: [...okCues] } : {}),
+        ...(cutAligned !== null ? { cutAligned: true } : {}),
       });
       keepFile(file);
       // 做好的字幕存進去了，才清掉這支影片做到一半的紀錄
@@ -1317,7 +1334,7 @@ export default function Transcribe() {
     saveNow.current = save;
     const t = setTimeout(save, 500);
     return () => clearTimeout(t);
-  }, [file, result, second, cues, step, presetId, language, mode, downloaded, script, episode, runMeta, rangesText, seen, okCues]);
+  }, [file, result, second, cues, step, presetId, language, mode, downloaded, script, episode, runMeta, rangesText, seen, okCues, cutAligned]);
   // 改完馬上點別頁：還沒到半秒的那次也要存
   useEffect(() => () => saveNow.current?.(), []);
 
@@ -1804,7 +1821,7 @@ export default function Transcribe() {
               </div>
               <label className="check inline">
                 <input type="checkbox" checked={autoCutAlignOf(preset)} onChange={(e) => editPreset({ autoCutAlign: e.target.checked })} aria-label="規則：自動對齊鏡頭" />
-                <span>自動對齊鏡頭：進到校對時，把字幕的開始和結束貼到附近的鏡頭切換（{kind === "short" ? "短片預設開" : "長片預設關"}）</span>
+                <span>自動對齊鏡頭：進到校對時，把字幕的開始和結束貼到附近的鏡頭切換（預設開，影片不會上傳）</span>
               </label>
               {preset.look && (
                 <>
@@ -2237,7 +2254,8 @@ export default function Transcribe() {
             overlay={preset.look ? { look: preset.look, cards: shortCards, roles: usesRoles, name: preset.label } : undefined}
             cutScan={cutScan}
             autoAlign={autoCutAlignOf(preset)}
-            fresh={edits === null}
+            aligned={cutAligned !== null}
+            onAligned={setCutAligned}
             changed={renamed}
             glossary={glossary}
             onAddGlossary={(g) => {
@@ -2323,6 +2341,7 @@ export default function Transcribe() {
           <h2 className="wizard-title">下載</h2>
           <p className="result-note">
             {cues.length} 句 · {preset.label}
+            {cutAligned ? ` · 已把 ${cutAligned} 句貼齊鏡頭切換` : cutAligned === null && autoCutAlignOf(preset) && (cutScan.status === "scanning" || cutScan.status === "probing") ? ` · 分析鏡頭 ${Math.floor(cutScan.progress * 100)}%，好了會自動貼齊` : ""}
           </p>
           {bilingualFlow ? (
             <>
