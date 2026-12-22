@@ -1,5 +1,7 @@
-import { ROUTES } from "../App";
-import { IconArrowRight, IconDownload, IconEye, IconPlay, IconUpload } from "../icons";
+import { IconDownload, IconEye, IconPlay, IconUpload } from "../icons";
+
+/** 首頁的大標題，也是首頁分頁的標題（Leon 2026-12-22 定的） */
+export const SLOGAN = "影片進得來，字幕出得去，剪輯發大財。";
 
 const STEPS = [
   { icon: <IconUpload size={30} />, title: "放影片", desc: "填來賓的名字，按開始" },
@@ -11,7 +13,11 @@ export default function Home() {
   return (
     <div>
       <section className="hero">
-        <h1>影片放進來，字幕帶走</h1>
+        <h1>
+          {SLOGAN.split(/(?<=，)/).map((s) => (
+            <span key={s}>{s}</span>
+          ))}
+        </h1>
         <ol className="hero-steps">
           {STEPS.map((s, i) => (
             <li key={s.title}>
@@ -29,25 +35,6 @@ export default function Home() {
         </a>
         <p className="hint">免安裝，用你自己的 API key。檔案和 key 只會送到你選的 AI 服務，不經過我們的伺服器。</p>
       </section>
-      <h2 className="group-title">已經有字幕檔？</h2>
-      <div className="tool-grid">
-        {ROUTES.filter((r) => r.path !== "transcribe").map((r) => (
-          <a key={r.path} href={`#/${r.path}`} className="tool">
-            <span className="tool-icon" aria-hidden>
-              {r.icon}
-            </span>
-            <strong>{r.label}</strong>
-            <span>{r.desc}</span>
-            <span className="arrow" aria-hidden>
-              <IconArrowRight size={16} />
-            </span>
-          </a>
-        ))}
-      </div>
-      <p className="footnote">
-        原始碼在 <a href="https://github.com/leonchanwy/subtitle">GitHub</a>。舊版 Streamlit 工具暫時保留在{" "}
-        <a href="https://subtitlex.streamlit.app">subtitlex.streamlit.app</a>，之後會關閉。
-      </p>
     </div>
   );
 }

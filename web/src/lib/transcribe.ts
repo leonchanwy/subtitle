@@ -453,7 +453,7 @@ export async function errorFromResponse(res: Response, label: string): Promise<T
 }
 
 export function networkErrorMessage(label: string): string {
-  return `瀏覽器連不到 ${label}。可能是網路問題，也可能是這家服務不允許網頁直接呼叫（CORS）。可以換一家服務，或改用 Streamlit 備用版。`;
+  return `瀏覽器連不到 ${label}。可能是網路問題，也可能是這家服務不允許網頁直接呼叫（CORS）。可以換一家服務再試。`;
 }
 
 // ---------- 執行 ----------
