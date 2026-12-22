@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { namesIn, renameLines, renameText, similarName } from "../lib/nameCheck";
 import { fixTerms, trimTail } from "../lib/pipeline/run";
-import { trimParticles } from "../lib/zhms";
+import { trimParticles, zhTimes } from "../lib/zhms";
 import type { LineRecord } from "../lib/pipeline/types";
 
 const many = (t: string, n: number) => Array.from({ length: n }, () => t);
@@ -70,5 +70,19 @@ describe("結尾的靜音", () => {
     expect(trimTail(pcm, 100).length).toBe(100 * 22);
     expect(trimTail(pcm.subarray(0, 100 * 28), 100).length).toBe(100 * 28);
     expect(trimTail(new Float32Array(100 * 60), 100).length).toBe(100 * 60);
+  });
+});
+
+describe("CCY 的中文寫法：照定稿", () => {
+  it("句尾的啊、哦拿掉；問句、很短的句子、詞裡面的不動", () => {
+    expect(["我們馬來人就不介意啊", "每一個禮拜安排一天哦 去廟", "馬來人約會哦"].map(trimParticles)).toEqual(["我們馬來人就不介意", "每一個禮拜安排一天 去廟", "馬來人約會"]);
+    for (const t of ["好啊", "是哦", "你要去哪裡啊？", "啊 又有冷氣", "哦 這樣"]) expect(trimParticles(t)).toBe(t);
+  });
+  it("時間寫中文數字：幾點、幾分、幾分鐘、幾個小時", () => {
+    expect(["我會是 3 點半", "提早 我可能 2 點 55 分到", "遲到 15 分鐘", "等 2 個小時", "早上 6 點", "12 點的時候", "20 分鐘", "4 點才出門"].map(zhTimes)).toEqual(["我會是三點半", "提早 我可能兩點五十五分到", "遲到十五分鐘", "等兩個小時", "早上六點", "十二點的時候", "二十分鐘", "四點才出門"]);
+  });
+  it("不是時間的數字不動", () => {
+    for (const t of ["RM8 到 RM10", "100%", "2026 國慶", "3.5 點", "12:30 點名", "56 歲", "150 分鐘", "LRT 2 號線"]) expect(zhTimes(t)).toBe(t);
+    expect(zhTimes("我要講的第 2 點")).toBe("我要講的第二點");
   });
 });

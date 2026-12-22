@@ -427,14 +427,31 @@ export function trimParticles(text: string): string {
     .replace(/(?<!哎)哎(?![呀喲哟呦唷哎叫])/g, "欸")
     .replace(/(覺得|就是|然後|因為|所以|但是|可是|其實|如果|或者)吼(?=\s|$)/g, "$1")
     .replace(/(\S{4,}[的了啦啊])呢(?=\s|$)/g, (m, before: string) => (/^[那你我他]|[誰哪怎嗎]|什麼|幾|多少|如果|要是|假如|萬一|若是/.test(before) ? m : before))
-    .replace(/([的了啦])嘛(?=\s|$)/g, "$1");
+    .replace(/([的了啦])嘛(?=\s|$)/g, "$1")
+    // 句尾的「啊」「哦」：兩集定稿只留兩三成，拿掉後逐字比少差 0.2–0.4 個百分點（2026-12-22）。問句（啊？）、很短的句子不動
+    .replace(/(\S{3,})[啊哦](?=\s|$)/g, "$1");
+}
+
+const CN = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+const cn2 = (n: number): string => (n < 10 ? CN[n] : `${n < 20 ? "" : CN[Math.floor(n / 10)]}十${n % 10 ? CN[n % 10] : ""}`);
+/**
+ * 時間照 CCY 定稿寫中文數字：三點半、兩點五十五分、十五分鐘、一個小時。
+ * 兩集定稿 62 次「幾點」全部這樣寫；以前寫「3 點」，剪輯要一句一句改（逐字比，第一集光這一項差 0.5 個百分點，2026-12-22）。
+ */
+export function zhTimes(text: string): string {
+  const say = (n: string, alone = true) => (alone && +n === 2 ? "兩" : cn2(+n));
+  return text
+    .replace(/第\s*(\d{1,2})\s*點/g, (_, n: string) => `第${cn2(+n)}點`)
+    .replace(/(?<=\p{Script=Han})\s?(?<![\d.:])(\d{1,2})\s*點(?!\d)|(?<![\d.:])(\d{1,2})\s*點(?!\d)/gu, (_, a?: string, b?: string) => `${say(a ?? b!)}點`)
+    .replace(/點\s*(\d{1,2})\s*分(?!鐘)/g, (_, n: string) => `點${say(n, false)}分`)
+    .replace(/(?<=\p{Script=Han})\s?(?<![\d.:])(\d{1,2})\s*(分鐘|個小時|小時)|(?<![\d.:])(\d{1,2})\s*(分鐘|個小時|小時)/gu, (_, a?: string, u?: string, b?: string, v?: string) => `${say(a ?? b!)}${u ?? v}`);
 }
 
 /** 中文意思行：套中文字幕的標點規則和用字表，英文照原話的大小寫 */
 export function finishZhMeaning(zh: string, original: string, variants: [string, string][] = []): string {
   let t = cleanText(zh, "ccy");
   t = applyVariants(t, variants);
-  t = trimParticles(t);
+  t = zhTimes(trimParticles(t));
   // 原話裡的英文字照原本的大小寫，例如原話寫 bubble tea，不改成 Bubble Tea
   const words = new Map<string, string>();
   for (const w of original.match(/[A-Za-z][A-Za-z'-]*/g) ?? []) if (!words.has(w.toLowerCase())) words.set(w.toLowerCase(), w);
