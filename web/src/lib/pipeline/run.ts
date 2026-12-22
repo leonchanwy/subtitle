@@ -251,7 +251,7 @@ export function fixTerms(lines: LineRecord[], replacements: [string, string][], 
 
 /** 節目背景：預設背景加上節目名、這集在講什麼、使用者的額外說明 */
 export function judgeBackground(i: Pick<PipelineInput, "show" | "topic" | "extraPrompt" | "writing">): string {
-  return [i.writing === "general" ? GENERAL_BACKGROUND : DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
+  return [i.writing && i.writing !== "ccy" ? GENERAL_BACKGROUND : DEFAULT_BACKGROUND, i.show?.trim() ? `節目：${i.show.trim()}。` : "", i.topic?.trim() ? `這集在講：${i.topic.trim()}。` : "", i.extraPrompt?.trim() ? `使用者補充：${i.extraPrompt.trim()}` : ""]
     .filter(Boolean)
     .join("");
 }
@@ -326,7 +326,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const conv = input.toTraditional ? (deps.transcriptTraditional ?? deps.toTraditional ?? null) : null;
   const limits = () => ({ maxChars: input.limits?.maxChars ?? segment.maxChars, minDuration: input.limits?.minDuration ?? segment.minDuration, msMaxChars: input.limits?.msMaxChars });
   const flagCtx = () => ({ names: input.names ?? [], brands: input.brands ?? [], limits: limits(), normalize: norm });
-  const clipCtx: ClipContext = { general: input.writing === "general", show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
+  const clipCtx: ClipContext = { general: !!input.writing && input.writing !== "ccy", show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
   const hints = clipKeywords(clipCtx);
   const background = judgeBackground(input);
 
@@ -538,8 +538,8 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         scriptSummary: input.scriptSummary,
         background,
         // CCY 的中文行一律轉繁體，和全中文版翻譯一樣；一般寫法照「轉成繁體」的設定
-        toTraditional: input.writing !== "general" || toTrad ? deps.toTraditional : undefined,
-        ...(input.writing === "general" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
+        toTraditional: !input.writing || input.writing === "ccy" || toTrad ? deps.toTraditional : undefined,
+        ...(input.writing && input.writing !== "ccy" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
         variants: input.variants,
         fullPriceOk: fits(c.estimate(lines.length, minutes, true)),
         signal,

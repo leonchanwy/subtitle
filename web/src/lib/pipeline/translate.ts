@@ -329,7 +329,7 @@ export function defaultAsk(o: Pick<TranslateLinesOptions, "apiKey" | "provider" 
 }
 
 /** 送一次請求；暫時的錯誤重試，key 無效、額度用完、被拒絕、取消直接丟出 */
-async function askWithRetry(ask: AskFn, req: Parameters<AskFn>[0], o: Pick<TranslateLinesOptions, "signal" | "sleep">) {
+export async function askWithRetry(ask: AskFn, req: Parameters<AskFn>[0], o: Pick<TranslateLinesOptions, "signal" | "sleep">) {
   const sleep = o.sleep ?? defaultSleep;
   let last: unknown;
   for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {

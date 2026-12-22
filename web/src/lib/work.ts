@@ -5,6 +5,7 @@
 // 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
 import { recordTranscribe } from "./history";
+import type { Output } from "./output";
 import type { Episode, RunResult } from "./pipeline/types";
 import type { ProofCue } from "./proofread";
 import type { ScriptState } from "./script";
@@ -35,6 +36,8 @@ export type SavedWork = {
   seen?: number;
   /** 「看一遍」說過沒問題的句子（時間加字），下次不再停 */
   okCues?: string[];
+  /** 字幕要什麼語言 */
+  output?: Output;
   /** 已經自動貼齊過鏡頭：接著做的時候不再做一次 */
   cutAligned?: boolean;
   /** 這份字幕下載過了沒有 */

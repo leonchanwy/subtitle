@@ -1,5 +1,6 @@
 // 做到一半的影片：已經付過錢的轉錄、送出去等 AI 寫的工作、當時的設定，存在瀏覽器的資料庫。
 // 關掉分頁、當機、按停止之後，選同一支影片就能接著做，不用再付一次。每支影片各一份；不含任何 key。
+import type { Output } from "./output";
 import { hashId } from "./history";
 import type { SavedJob } from "./pipeline/compose";
 import type { FlowPlan } from "./pipeline/deps";
@@ -19,6 +20,8 @@ export type WaitChoice = "now" | "2h" | "8h";
 export type RunSetup = {
   presetId: PresetId;
   preset: Preset;
+  /** 選的輸出語言（怎麼寫已經在 preset.writing 裡，這裡只給畫面用） */
+  output?: Output;
   plan: FlowPlan;
   wait: WaitChoice;
   flex: boolean;
@@ -79,7 +82,7 @@ export function transcriptKey(file: { name: string; size: number; lastModified: 
 
 /** 除了等多久和費用上限，其他都一樣：送出去、寫好的才能接著用 */
 export function sameSetup(a: RunSetup, b: RunSetup): boolean {
-  const core = (s: RunSetup) => JSON.stringify(Object.entries({ ...s, wait: null, flex: null, budget: null }).sort(([x], [y]) => (x < y ? -1 : 1)));
+  const core = (s: RunSetup) => JSON.stringify(Object.entries({ ...s, output: null, wait: null, flex: null, budget: null }).sort(([x], [y]) => (x < y ? -1 : 1)));
   return core(a) === core(b);
 }
 

@@ -94,6 +94,13 @@ export const IconPlay = (p: { size?: number }) => (
   </Svg>
 );
 
+/** 「中」字：全部寫成中文 */
+export const IconChinese = (p: { size?: number }) => (
+  <Svg {...p}>
+    <path d="M12 3v18M5 7h14v8H5V7Z" />
+  </Svg>
+);
+
 /** 暫停播放（IconPause 是「依停頓」的聲波） */
 export const IconHold = (p: { size?: number }) => (
   <Svg {...p}>

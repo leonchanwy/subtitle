@@ -7,8 +7,9 @@ import { clearKeys, setKey } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
 import { editZh, linesToSrt, lockNew } from "../lib/pipeline/lock";
 import { translateLines } from "../lib/pipeline/translate";
+import { translateOther } from "../lib/pipeline/translateOther";
 import { type LineRecord, emptyLine } from "../lib/pipeline/types";
-import MalayPanel, { MALAY_MODEL, malayStatus } from "../pages/MalayPanel";
+import MalayPanel, { MALAY_MODEL, linesFor, malayStatus } from "../pages/MalayPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -100,7 +101,7 @@ describe("馬來文面板", () => {
     await act(async () => root.render(<Host auto={() => false} />));
     await tick();
     expect(sent).toEqual([]);
-    expect(text()).toContain("每句中文下面寫一行馬來文");
+    expect(text()).toContain("從校對好的中文寫成馬來文");
     const done: LineRecord[] = start().map((l) => ({ ...l, ms: { text: "Sudah", model: "m" } }));
     done[0] = editZh(done[0], "我們去河邊");
     act(() => root.unmount());
@@ -185,5 +186,38 @@ describe("馬來文面板", () => {
     const setup = { rules: [], register: "formal" as const, contLower: false, pairs: [], misheard: [], variants: [], people: [] };
     const r = await translateLines(lockNew([line(1, "哈哈哈")]), { apiKey: "k", provider: "OpenAI", model: "m", target: "bilingual", setup: setup as never, ask: async () => ({ text: '{"items":[{"id":"l0001","ms":""}]}' }) });
     expect(r.lines[0].ms).toBeUndefined();
+  });
+
+  it("翻成別的語言：用自己的提示；第二行存的是馬來文時當成還沒翻，不會混在一起", async () => {
+    const lines = start().map((l) => ({ ...l, ms: { text: `Ayat ${l.id}`, model: "m" } }) as LineRecord);
+    expect(linesFor(lines, undefined, "ms")).toBe(lines);
+    expect(malayStatus(linesFor(lines, undefined, "en"), true).missing).toBe(3);
+    const asks: string[] = [];
+    const r = await translateOther(linesFor(lines, undefined, "en"), {
+      to: "en",
+      apiKey: "k",
+      provider: "OpenAI",
+      model: "gpt-6-luna",
+      fromZh: true,
+      names: ["Aina"],
+      ask: async ({ system, user }) => {
+        asks.push(system);
+        const items = JSON.parse(user.slice(user.indexOf("(JSON):\n") + 8).split("\n\n")[0]) as { id: string; text: string }[];
+        // 第一次只回一句，第三句回空白
+        const back = asks.length === 1 ? items.slice(0, 1) : items;
+        return { text: JSON.stringify({ items: back.map((x) => ({ id: x.id, t: x.id === "l0003" ? "" : `EN ${x.text}` })) }) };
+      },
+    });
+    expect(asks).toHaveLength(2);
+    expect(asks[0]).toContain("把每一句翻成英文");
+    expect(asks[0]).toContain("Aina");
+    expect(r.failures).toEqual([]);
+    expect(r.lines.map((l) => [l.zh!.text, l.ms!.unsure])).toEqual([["我們去海邊", "英文裡還有中文字"], ["嘰哩咕嚕", "英文裡還有中文字"], ["風很大", "AI 沒有寫出這句"]]);
+  });
+
+  it("本來就講那種語言的句子照原話寫", async () => {
+    const lines = lockNew([line(1, "我們走吧", { source: "ok lets just go already", lang: "en" })]);
+    const r = await translateOther(lines, { to: "en", apiKey: "k", provider: "OpenAI", model: "m", fromZh: true, ask: async () => ({ text: '{"items":[{"id":"l0001","t":"Shall we depart now"}]}' }) });
+    expect(r.lines[0].ms!.text).toBe("ok lets just go already");
   });
 });

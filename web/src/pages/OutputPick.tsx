@@ -1,0 +1,52 @@
+// 「字幕要什麼語言？」：準備頁第一個要選的，下載頁也可以再換
+import type { JSX } from "react";
+import { IconChinese, IconGlobe, IconMic } from "../icons";
+import { OUT_LANGS, type OutLang, type Output } from "../lib/output";
+
+const KINDS: { kind: Output["kind"]; icon: JSX.Element; label: string; tip: string }[] = [
+  { kind: "source", icon: <IconMic size={24} />, label: "原文", tip: "講什麼寫什麼，幾種語言混著也照寫" },
+  { kind: "zh", icon: <IconChinese size={24} />, label: "中文", tip: "外語也寫成中文意思" },
+  { kind: "to", icon: <IconGlobe size={24} />, label: "翻譯", tip: "翻成其他語言，可以加中文" },
+];
+
+export default function OutputPick({ value, onChange, disabled }: { value: Output; onChange: (o: Output) => void; disabled?: boolean }) {
+  return (
+    <div className="output-pick">
+      <div className="output-cards" role="radiogroup" aria-label="字幕要什麼語言">
+        {KINDS.map((k) => (
+          <button
+            key={k.kind}
+            type="button"
+            role="radio"
+            aria-checked={value.kind === k.kind}
+            className={`output-card ${value.kind === k.kind ? "selected" : ""}`}
+            disabled={disabled}
+            onClick={() => value.kind !== k.kind && onChange(k.kind === "to" ? { kind: "to", lang: "ms", withZh: true } : { kind: k.kind })}
+          >
+            {k.icon}
+            <strong>{k.label}</strong>
+            <small>{k.tip}</small>
+          </button>
+        ))}
+      </div>
+      {value.kind === "to" && (
+        <div className="output-more">
+          <label>
+            翻成
+            <select value={value.lang} disabled={disabled} aria-label="翻譯成什麼語言" onChange={(e) => onChange({ ...value, lang: e.target.value as OutLang })}>
+              {OUT_LANGS.map((l) => (
+                <option key={l.value} value={l.value}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="check inline">
+            <input type="checkbox" checked={value.withZh} disabled={disabled} onChange={(e) => onChange({ ...value, withZh: e.target.checked })} />
+            <span>上面加一行中文</span>
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}

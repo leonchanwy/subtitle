@@ -3638,3 +3638,56 @@ button.watch-line:hover {
     box-shadow: var(--shadow-lg);
   }
 }
+
+/* 字幕要什麼語言 */
+.output-pick {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+}
+.output-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.output-card {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 4px;
+  padding: 14px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  text-align: center;
+}
+.output-card svg {
+  color: var(--muted);
+}
+.output-card small {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.output-card:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.output-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.output-card.selected svg {
+  color: var(--accent-text);
+}
+.output-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+.output-more > label:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

@@ -47,6 +47,8 @@ beforeEach(() => {
   localStorage.removeItem("atsub.thirdListen");
   localStorage.removeItem("atsub.plan");
   localStorage.removeItem("atsub.flex");
+  localStorage.removeItem("atsub.output.ccy-long");
+  localStorage.removeItem("atsub.output.long");
 });
 afterEach(async () => {
   act(() => root.unmount());
@@ -811,6 +813,33 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await wait(() => !!button("下載雙語 SRT") && !button("下載雙語 SRT")!.disabled, 6000);
     expect(calls.translate).toHaveLength(1);
   }, 30000);
+
+  it("先選字幕要什麼語言：選原文就照講的寫、下載原文；改成中文會說要重寫，重寫完下載中文", async () => {
+    const calls = mockApis();
+    await toStep3();
+    const pick = (label: string) => act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".output-card")).find((b) => b.querySelector("strong")!.textContent === label)!.click());
+    expect(container.querySelector('.output-card[aria-checked="true"]')!.textContent).toContain("翻譯");
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="翻譯成什麼語言"]')!.value).toBe("ms");
+    await pick("原文");
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect(loadWork()?.episode?.zhMain ?? false).toBe(false);
+    await clickText("去下載");
+    await clickText("下載原文 SRT");
+    expect(await lastBlobText()).not.toContain("<font");
+    expect(calls.translate).toEqual([]);
+    await clickText("回去看字幕");
+    await clickText("回到準備");
+    await pick("中文");
+    expect(container.textContent).toContain("輸出語言改成「中文」了？");
+    await clickText("只重寫字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect(calls.eleven).toHaveLength(1);
+    await wait(() => loadWork()?.episode?.zhMain === true && loadWork()?.output?.kind === "zh", 3000);
+    await clickText("去下載");
+    await clickText("下載中文 SRT");
+    expect(await lastBlobText()).toContain("你要吃什麼？");
+  }, 40000);
 
   it("設定收起來時：只跑幾段、時間填錯、費用上限看不懂都要看得到；換影片就清掉時間", async () => {
     mockApis();

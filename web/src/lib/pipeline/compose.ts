@@ -33,8 +33,11 @@ export type ComposeContext = {
   lean?: boolean;
 };
 
-/** ccy：全部寫成中文，寫進 zh；general：照講的語言寫，直接寫進原文，不套任何節目的規則 */
-export type Writing = "ccy" | "general";
+/**
+ * ccy：照 CCY 定稿的規則全部寫成中文，寫進 zh；zh：全部寫成中文、寫進 zh，但不套任何節目的規則；
+ * general：照講的語言寫，直接寫進原文。
+ */
+export type Writing = "ccy" | "zh" | "general";
 
 /** 一批最多這麼多句、這麼多秒的聲音；前面帶已經寫好的、後面帶還沒寫的幾句當前後文 */
 export const COMPOSE_BATCH = 200;
@@ -65,7 +68,9 @@ function generalPrompt(ctx: ComposeContext): string {
     "3. 人名、店名、品牌照名詞表寫；同一個人、同一樣東西整集寫法一致。",
     "",
     "再寫成字幕：",
-    "4. 講什麼語言就寫什麼語言，不要翻譯；一句話裡夾雜的外語也照原文寫。中文寫繁體還是簡體，照各家給的。",
+    ctx.writing === "zh"
+      ? "4. 全部寫成中文。整句講外語的，寫這句的中文意思，口氣和原話一樣；一句話裡夾雜的外語也寫成中文意思。人名、店名、品牌和全大寫的縮寫照原文。中文寫繁體還是簡體，照各家給的。"
+      : "4. 講什麼語言就寫什麼語言，不要翻譯；一句話裡夾雜的外語也照原文寫。中文寫繁體還是簡體，照各家給的。",
     "5. 照講的話寫，保留口語，不要改寫成書面語、不要潤飾、不要補沒講的話、不要摘要。",
     "6. 口吃、講到一半重講的，只寫最後完整的那一次；有語氣的語助詞保留。",
     `7. 標點：${PUNCT_RULE[ctx.punct ?? "basic"]}`,
@@ -78,7 +83,7 @@ function generalPrompt(ctx: ComposeContext): string {
 }
 
 export function composeSystemPrompt(ctx: ComposeContext): string {
-  if (ctx.writing === "general") return generalPrompt(ctx);
+  if (ctx.writing && ctx.writing !== "ccy") return generalPrompt(ctx);
   const out = [
     "你是馬來西亞華語節目的字幕定稿員。每一行字幕有一到三家語音辨識聽到的內容（代號 A、B、C，都可能聽錯）。你要寫出觀眾看到的那一行中文字幕。",
     `節目背景：${ctx.background?.trim() || DEFAULT_BACKGROUND}`,
@@ -675,10 +680,12 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     return now(q);
   };
   const done = new Map<number, ComposedRow>();
+  /** 中文行的收尾：CCY 照定稿的寫法，其他照風格的標點 */
+  const zhRow = (text: string, source: string) => (o.writing === "zh" ? cleanText(applyVariants(conv(text), o.variants ?? []), o.punct ?? "basic") : finishZhMeaning(conv(text), source, o.variants));
   /** 省錢的寫法：A 先整理成字幕的樣子，模型覺得可以用就不必寫 */
   const lean = !!o.lean;
   const draftOf = (l: LineRecord) =>
-    general ? cleanText((l.lang ?? "zh") === "zh" ? applyVariants(conv(l.source), o.variants ?? []) : l.source, o.punct ?? "basic") : finishZhMeaning(conv(l.source), l.source, o.variants);
+    general ? cleanText((l.lang ?? "zh") === "zh" ? applyVariants(conv(l.source), o.variants ?? []) : l.source, o.punct ?? "basic") : zhRow(l.source, l.source);
   const drafts = lean ? live.map(draftOf) : [];
   const shownLine = (i: number): LineRecord =>
     lean ? { ...live[i], candidates: live[i].candidates.map((c) => (c.source === "main" ? { ...c, text: drafts[i] || c.text } : { ...c, text: conv(c.text) })) } : live[i];
@@ -822,7 +829,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     // 沒有內容的行（只有嗯、呃）：原話也清空，輸出時會跳過
     if (!r.text) return { ...l, source: "", zh: null, status: "auto" as const, decision: { by: "opus" as const, picked: null, confidence: "medium" as const, reason: "只有沒有意思的語助詞，不上字幕" } };
     if (general) return finishGeneral(l, r);
-    const zh = finishZhMeaning(conv(r.text), l.source, o.variants);
+    const zh = zhRow(r.text, l.source);
     const odd = r.unsure ? null : unheardNumber(l, zh);
     const check = r.unsure || odd !== null;
     if (check) unsure++;

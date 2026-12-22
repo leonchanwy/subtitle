@@ -115,7 +115,7 @@ export type Preset = {
    * 一次寫定稿（compose.ts）照哪一套寫法：ccy 是 CCY 定稿（全部寫成中文、價錢寫 RM、中文數字的規則）；
    * 沒給就是一般寫法：照講的語言寫，不翻譯、不套任何節目的規則。
    */
-  writing?: "ccy";
+  writing?: "ccy" | "zh" | "general";
   /** 只有這些語助詞的短句會在交片前檢查裡列出來（沒有反應作用就刪掉） */
   fillers?: string[];
   /** 第 2 步「斷句風格」切換鈕上的短名稱 */

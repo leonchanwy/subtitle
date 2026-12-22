@@ -1,4 +1,4 @@
-// 下載步驟裡的「馬來文行」：看完一遍按下一步就自動寫，寫完只問 AI 沒把握的幾句，一次一句。
+// 下載步驟裡的翻譯行（預設馬來文，也可以是其他語言）：看完一遍按下一步就自動寫，寫完只問 AI 沒把握的幾句，一次一句。
 // 和翻譯頁用同一套程式（lib/pipeline/translate.ts）：講馬來文的句子直接用原話，只翻講華文、英文的句子。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, NeedKeys, Progress, Segmented } from "../components";
@@ -14,6 +14,8 @@ import { exportIssues, lineText, lockNew, setTranslation } from "../lib/pipeline
 import { type ZhRowChoice, keepWords, msWritten, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import { translationSetup } from "../lib/pipeline/translateSetup";
 import type { LineRecord } from "../lib/pipeline/types";
+import { type OutLang, outLang } from "../lib/output";
+import { otherSystemPrompt, translateOther } from "../lib/pipeline/translateOther";
 import { type PresetId, getPreset } from "../lib/presets";
 import { lockedSystemPrompt } from "../lib/zhms";
 
@@ -32,7 +34,7 @@ const ASK_KINDS: ReadonlySet<string> = new Set(["msPunct", "msCase", "msWord", "
 const PICK: ApiProvider[] = ["OpenAI", "Claude", "Gemini"];
 const providerFor = (keys: Keys): ApiProvider => PICK.find((p) => !!keys[KEY_OF[p]]) ?? "OpenAI";
 /** CCY 長影片的定稿：雙語的中文行用全中文 */
-const zhRowOf = (id: PresetId): ZhRowChoice => (id === "ccy-long" ? "zh" : "source");
+const zhRowOf = (id: PresetId, fromZh = false): ZhRowChoice => (fromZh || id === "ccy-long" ? "zh" : "source");
 
 /** AI 寫不出來、留給人填的 */
 const blank = (t: LineRecord["ms"]) => !!t?.unsure && !t.text?.trim() && !t.stale;
@@ -44,12 +46,15 @@ export function malayStatus(lines: LineRecord[], fromZh = false): { missing: num
   return { missing: lines.filter((l) => l.source.trim() && !l.ms?.stale && !(msWritten(l) && l.ms?.text?.trim())).length, stale };
 }
 
+/** 第二行存的是另一種語言：當成還沒翻 */
+export const linesFor = (lines: LineRecord[], stored: OutLang | undefined, to: OutLang): LineRecord[] => ((stored ?? "ms") === to ? lines : lines.map((l) => (l.ms ? { ...l, ms: undefined } : l)));
+
 /** 接下來寫馬來文大約多少錢；不用寫就 0，沒有公布價格就 null */
-export function malayCost(lines: LineRecord[], o: { presetId: PresetId; glossary: Glossary; people: string[]; keys: Keys; model?: string; fromZh?: boolean }): number | null {
+export function malayCost(lines: LineRecord[], o: { presetId: PresetId; glossary: Glossary; people: string[]; keys: Keys; model?: string; fromZh?: boolean; to?: OutLang }): number | null {
   const model = o.model ?? DEFAULT_MODEL[providerFor(o.keys)];
   const setup = translationSetup(o.glossary, { preset: o.presetId, extraPeople: o.people });
-  const plan = planTranslation(lockNew(lines), { target: "bilingual", zhRow: zhRowOf(o.presetId), keep: keepWords(setup), fromZh: o.fromZh });
-  return translateLinesCost(model, plan, lockedSystemPrompt({ ...setup, fromZh: o.fromZh }).length, NO_THINKING.has(model) ? 0 : undefined);
+  const plan = planTranslation(lockNew(lines), { target: "bilingual", zhRow: zhRowOf(o.presetId, o.fromZh), keep: keepWords(setup), fromZh: o.fromZh });
+  return translateLinesCost(model, plan, (o.to && o.to !== "ms" ? otherSystemPrompt(o.to) : lockedSystemPrompt({ ...setup, fromZh: o.fromZh })).length, NO_THINKING.has(model) ? 0 : undefined);
 }
 
 export default function MalayPanel({
@@ -59,6 +64,7 @@ export default function MalayPanel({
   glossary,
   people,
   fromZh = false,
+  to = "ms",
   takeAuto,
   onBusy,
   onLeft,
@@ -71,6 +77,8 @@ export default function MalayPanel({
   people: string[];
   /** 中文行就是人校對過的定稿：馬來文從中文行翻 */
   fromZh?: boolean;
+  /** 翻成什麼語言 */
+  to?: OutLang;
   /** 剛按「看完了，寫馬來文」過來：回傳 true 一次，就直接開始寫 */
   takeAuto?: () => boolean;
   onBusy?: (busy: boolean) => void;
@@ -78,7 +86,7 @@ export default function MalayPanel({
   onLeft?: (n: number) => void;
 }) {
   const { keys } = useKeys();
-  const zhRow = zhRowOf(presetId);
+  const zhRow = zhRowOf(presetId, fromZh);
   const [chosen, setChosen] = useState<ApiProvider | null>(null);
   const provider = chosen ?? providerFor(keys);
   const [modelPick, setModelPick] = useState<string | null>(null);
@@ -94,13 +102,14 @@ export default function MalayPanel({
   const toTrad = useToTraditional();
 
   const setup = useMemo(() => translationSetup(glossary, { preset: presetId, extraPeople: people }), [glossary, presetId, people]);
+  const label = outLang(to).label;
   const malay = (getPreset(presetId).malay ?? getPreset("ccy-long").malay)!;
-  const { missing, stale } = malayStatus(lines, fromZh);
+  const { missing, stale } = malayStatus(lines, fromZh || to !== "ms");
   const done = missing === 0 && stale === 0;
-  const cost = useMemo(() => (done ? 0 : malayCost(lines, { presetId, glossary, people, keys, model, fromZh })), [done, lines, presetId, glossary, people, keys, model, fromZh]);
+  const cost = useMemo(() => (done ? 0 : malayCost(lines, { presetId, glossary, people, keys, model, fromZh, to })), [done, lines, presetId, glossary, people, keys, model, fromZh, to]);
   const live = useMemo(() => lines.filter((l) => l.source.trim()), [lines]);
   // 還沒開始寫：講華文、英文的句子都還沒有馬來文（講馬來文的句子本來就有）
-  const started = live.some((l) => (fromZh ? !!l.ms?.model : (l.lang ?? "zh") !== "ms") && !!l.ms?.text?.trim());
+  const started = live.some((l) => (fromZh || to !== "ms" ? !!l.ms?.model : (l.lang ?? "zh") !== "ms") && !!l.ms?.text?.trim());
   // AI 說聽不懂、留空的句子：再送也一樣，只能由人填（下面會問）
   const askable = live.filter((l) => blank(l.ms) || (!fromZh && blank(l.zh))).length;
 
@@ -130,13 +139,17 @@ export default function MalayPanel({
         onProgress: (d: number, t: number) => setProgress(t ? d / t : 1),
         ...(NO_THINKING.has(model) ? { reasoningEffort: "none", concurrency: 6 } : {}),
       };
-      const r = onlyStale ? await retranslateStale(locked, opts) : await translateLines(locked, opts);
+      const r =
+        to === "ms"
+          ? await (onlyStale ? retranslateStale(locked, opts) : translateLines(locked, opts)).then((x) => ({ ...x, n: x.asked.ms }))
+          : // 其他語言：名單只給人名、品牌的拼法，馬來文的對照表用不上
+            await translateOther(locked, { ...opts, to, onlyStale, names: setup.people }).then((x) => ({ ...x, n: x.asked }));
       onLines(r.lines);
       const failed = r.failures.reduce((n, f) => n + f.ids.length, 0);
       if (r.fatalError) setError(`${r.fatalError} 已經寫好的部分有留著。`);
       else if (failed) setError(`有 ${failed} 句沒有寫成功，再按一次只會重送這些句子。`);
-      else notify("馬來文寫好了", "點一下回去下載雙語字幕", window.location.hash.startsWith("#/transcribe") ? undefined : backTo.current);
-      setNotice(`AI 寫了 ${r.asked.ms} 句馬來文${r.costUsd != null ? `，${aboutUsd(r.costUsd).trim()}` : ""}。`);
+      else notify(`${label}寫好了`, "點一下回去下載雙語字幕", window.location.hash.startsWith("#/transcribe") ? undefined : backTo.current);
+      setNotice(`AI 寫了 ${r.n} 句${label}${r.costUsd != null ? `，${aboutUsd(r.costUsd).trim()}` : ""}。`);
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -162,14 +175,15 @@ export default function MalayPanel({
       return { start: l.start, end: l.end, text: zh, lang: fromZh ? "zh" : l.lang, ms: l.ms?.text?.trim() ? ms : undefined };
     });
     const found = new Map<number, string[]>();
-    for (const x of runChecks(cues, getPreset(presetId), { pairs: setup.pairs, toTraditional: toTrad })) if (ASK_KINDS.has(x.kind)) found.set(x.i, [...(found.get(x.i) ?? []), x.msg]);
+    // 標點、對照表的檢查是馬來文的規則
+    if (to === "ms") for (const x of runChecks(cues, getPreset(presetId), { pairs: setup.pairs, toTraditional: toTrad })) if (ASK_KINDS.has(x.kind)) found.set(x.i, [...(found.get(x.i) ?? []), x.msg]);
     live.forEach((l, i) => {
       if (!fromZh && l.zh?.unsure && !l.zh.stale) out.push({ line: l, row: "zh", over: l.source, text: l.zh.text ?? "", why: l.zh.unsure });
       const why = l.ms?.stale ? undefined : (l.ms?.unsure ?? (fromZh || (l.lang ?? "zh") !== "ms" ? found.get(i)?.join("；") : undefined));
       if (why) out.push({ line: l, row: "ms", over: cues[i].text, text: l.ms?.text ?? "", why });
     });
     return out;
-  }, [started, running, live, zhRow, fromZh, presetId, setup, toTrad]);
+  }, [started, running, live, zhRow, fromZh, to, presetId, setup, toTrad]);
   const okKey = (x: Pick<AskItem, "line" | "row" | "text">) => `${x.line.id}|${x.row}|${x.text}`;
   // 空白的不能跳過，不然下載不了
   const left = review.filter((x) => !x.text.trim() || !okd.has(okKey(x)));
@@ -185,23 +199,23 @@ export default function MalayPanel({
   }
 
   return (
-    <div className="malay-panel" aria-label="馬來文行">
+    <div className="malay-panel" aria-label={`${label}行`}>
       <div className="malay-head">
         <span className={`malay-icon ${done ? "ok" : ""}`}>{done ? <IconCheck size={20} /> : <IconGlobe size={20} />}</span>
         <div>
-          <strong>{running ? "AI 正在寫馬來文" : done ? "馬來文寫好了" : "馬來文行"}</strong>
+          <strong>{running ? `AI 正在寫${label}` : done ? `${label}寫好了` : `${label}行`}</strong>
           <small>
             {running
               ? "大約一兩分鐘，寫好會跳通知。"
               : done
-                ? (notice ?? `${live.length} 句都有馬來文了。`)
+                ? (notice ?? `${live.length} 句都有${label}了。`)
                 : !started
-                  ? `每句中文下面寫一行馬來文${cost ? `，${aboutUsd(cost).trim()}` : ""}。`
+                  ? `${fromZh ? "從校對好的中文" : "從校對好的字幕"}寫成${label}${cost ? `，${aboutUsd(cost).trim()}` : ""}。`
                   : missing > 0
                     ? missing > askable
-                      ? `還有 ${missing} 句沒有馬來文。`
+                      ? `還有 ${missing} 句沒有${label}。`
                       : `剩 ${missing} 句 AI 寫不出來，請你填。`
-                    : `有 ${stale} 句改過中文，馬來文要跟著更新。`}
+                    : `有 ${stale} 句改過中文，${label}要跟著更新。`}
           </small>
         </div>
         {(running || missing > askable || stale > 0) && (
@@ -216,16 +230,16 @@ export default function MalayPanel({
               </button>
             ) : (
               <button className="btn primary" onClick={() => run(false)} disabled={!apiKey}>
-                {!started ? "寫馬來文" : `補寫 ${missing - askable} 句`}
+                {!started ? `寫${label}` : `補寫 ${missing - askable} 句`}
               </button>
             )}
           </div>
         )}
       </div>
       {!apiKey && !done && <NeedKeys ids={[KEY_OF[provider]]} />}
-      {running && <Progress value={progress} label="寫馬來文中…" />}
+      {running && <Progress value={progress} label={`寫${label}中…`} />}
       {error && <Alert kind="error">{error}</Alert>}
-      {left.length > 0 && <Ask key={okKey(left[0])} item={left[0]} left={left.length} onOk={(t) => answer(left[0], t)} onAll={() => setOkd(new Set([...okd, ...left.map(okKey)]))} />}
+      {left.length > 0 && <Ask key={okKey(left[0])} label={label} item={left[0]} left={left.length} onOk={(t) => answer(left[0], t)} onAll={() => setOkd(new Set([...okd, ...left.map(okKey)]))} />}
       {!done && (
         <Advanced title="換翻譯的 AI" summary={`${provider} ${model}`}>
           <Segmented
@@ -257,11 +271,11 @@ export default function MalayPanel({
 type AskItem = { line: LineRecord; row: "zh" | "ms"; over: string; text: string; why: string };
 
 /** 一次問一句：看中文和馬來文，改一改或按沒問題 */
-function Ask({ item, left, onOk, onAll }: { item: AskItem; left: number; onOk: (text: string) => void; onAll: () => void }) {
+function Ask({ label, item, left, onOk, onAll }: { label: string; item: AskItem; left: number; onOk: (text: string) => void; onAll: () => void }) {
   const { over, why, text: was } = item;
   const [text, setText] = useState(was);
   return (
-    <div className="malay-ask" role="group" aria-label="看這句馬來文">
+    <div className="malay-ask" role="group" aria-label={`看這句${label}`}>
       <p className="malay-ask-head">
         <IconAlert size={18} />
         <span>
@@ -278,8 +292,8 @@ function Ask({ item, left, onOk, onAll }: { item: AskItem; left: number; onOk: (
           e.preventDefault();
           onOk(text);
         }}
-        aria-label={item.row === "zh" ? "中文" : "馬來文"}
-        placeholder={item.row === "zh" ? "這句的中文" : "這句的馬來文"}
+        aria-label={item.row === "zh" ? "中文" : label}
+        placeholder={item.row === "zh" ? "這句的中文" : `這句的${label}`}
       />
       <div className="actions">
         <button type="button" className="btn primary" onClick={() => onOk(text)} disabled={!text.trim()}>
