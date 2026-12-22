@@ -213,6 +213,9 @@ Leon 的想法：企劃拍攝時開網頁錄音、按星星、寫評論，拍完
 - 檔案：`lib/sense/feats.ts`（聲音特徵、解碼）、`cut.ts`（切段、排句）、`listen.ts`（幾個 worker 一起聽、掛了怎麼補）、`store.ts`（下載、存在瀏覽器）、`workers/sense.worker.ts`（onnxruntime-web，單執行緒，不用把網站改成隔離模式）。
 - 特徵要和訓練時一模一樣，`sense.test.ts` 拿原版工具算的數字比，不要為了好看去改算法。
 - 模型兩百多 MB，**不進 repo**。`npm run build` 最後一步 `scripts/fetch-model.mjs` 從 GitHub 下載、核對 sha256、切成小於 25 MB 的塊（Cloudflare 的上限）放進 `dist/listen/`。CI 抓不到就讓建置失敗，舊版網站會留著。本機抓不到只提醒，網頁會自己把按鈕收起來。
+- 聽寫的狀態和文字稿在 `lib/live/hearing.ts`（元件外面，和錄音機一樣）：換頁、看別場不會停，一次只聽一場。正在聽的時候網站更新也不會自己重新整理（`busy.ts` 的 `isListening`）。
+- 有一段怎麼都聽不成時，其他的照樣留下，畫面說是幾分幾秒；和第 3 步對好的 1A 不一樣長就先擋。
+- 實測（四核心、開兩個）：27 分鐘 6 分鐘、81 分鐘 8 分多鐘。還沒在真的 8 GB 電腦、Safari、Firefox 試過。
 - 換模型：改 `lib/sense/model.json` 的版本和 sha256，存放的路徑會跟著換。
 - 授權（FunASR Model License 1.1）要註明出處、保留模型名稱，畫面和 `listen/` 裡都有寫，不要拿掉。
 - CSP 為了跑 WebAssembly 加了 `'wasm-unsafe-eval'`。

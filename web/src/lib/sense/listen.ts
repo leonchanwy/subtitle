@@ -90,7 +90,8 @@ export async function listen(pcm: Float32Array, manifest: Manifest, { onProgress
       }
       heard += to - from;
       const spent = (performance.now() - t0) / 1000;
-      onProgress({ step: "listen", value: heard / total, left: (spent / heard) * (total - heard) });
+      // 剛開始還在開第二個、第三個，估出來會太久，先不說
+      onProgress({ step: "listen", value: heard / total, ...(heard > total * 0.05 && { left: (spent / heard) * (total - heard) }) });
     }
     h.close();
   };

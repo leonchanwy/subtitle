@@ -5,7 +5,7 @@ import Home, { SLOGAN } from "./pages/Home";
 import { IconClapper, IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
-import { setRunState, useRunState } from "./lib/busy";
+import { setRunState, useListening, useRunState } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
 import { useRecording } from "./lib/live/recorder";
 
@@ -69,8 +69,9 @@ export default function App() {
   const history = useHistoryStatus();
   const runState = useRunState();
   const recording = useRecording();
+  const listening = useListening();
   // 放在最外層：錄到一半切到別頁，關分頁一樣要問
-  useLeaveWarning(!!recording);
+  useLeaveWarning(!!recording || !!listening);
   // 做完、沒做完的標示，回去看過就拿掉
   useEffect(() => {
     if (path === "transcribe" && (runState === "done" || runState === "failed")) setRunState("off");
@@ -160,6 +161,7 @@ export default function App() {
                   {r.label}
                   {r.path === "transcribe" && path !== "transcribe" && runState !== "off" && <span className={`pill ${runState === "failed" ? "warn" : "accent"}`}>{{ running: "製作中", failed: "沒做完", done: "好了" }[runState]}</span>}
                   {r.path === "live" && recording && <span className="pill rec">{recording === "lost" ? "錄音斷了" : "錄音中"}</span>}
+                  {r.path === "live" && !recording && listening && <span className="pill">聽寫 {listening.percent}%</span>}
                   {r.path === "history" && history && history.count > 0 && (
                     <span className={`pill ${history.over || history.diskNear ? "warn" : ""}`} title={history.over ? "超過保留上限，請清理" : undefined}>
                       {history.over ? `${history.count} 筆・請清理` : history.count}

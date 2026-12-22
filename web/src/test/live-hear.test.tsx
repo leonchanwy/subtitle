@@ -4,6 +4,8 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { reloadForUpdate } from "../ErrorScreen";
+import { forgetHearingForTests, stopHearing } from "../lib/live/hearing";
 import type { Session } from "../lib/live/notes";
 import { SHEET, forgetForTests, loadSessions } from "../lib/live/sessions";
 import type { Heard } from "../lib/sense/listen";
@@ -45,6 +47,7 @@ const S: Session = {
 beforeEach(async () => {
   setBackend(memoryBackend());
   forgetForTests();
+  forgetHearingForTests();
   Object.assign(fake, { model: true, sec: 100, calls: 0 });
   await kvSet("live.s1", S);
   await loadSessions();
@@ -92,8 +95,36 @@ describe("讓電腦聽一遍", () => {
     await drop("別集.mp3");
     await until(() => has("可能放錯檔了"));
     expect(fake.calls).toBe(0);
-    // 還是請人放對的那個，不會拿錯的檔再聽
-    expect(has("再放一次 1A")).toBe(true);
+    // 有地方換檔，換對的就能聽
+    expect(has("換一個檔")).toBe(true);
+    fake.sec = 100;
+    await drop("1A.mp3");
+    await until(() => fake.calls === 1);
+    expect(has("可能放錯檔了")).toBe(false);
+  });
+  it("聽到一半去別的功能、看別場：還在聽，選單看得到，回來已經填好", async () => {
+    await until(() => has("148 MB"));
+    await drop("1A.mp3");
+    await until(() => fake.calls === 1);
+    await act(async () => void (window.location.hash = "#/sync"));
+    await until(() => has("時間軸同步") && !has("交給剪輯師"));
+    expect(has("聽寫 0%")).toBe(true);
+    // 正在聽的時候，網站更新也不能自己重新整理
+    expect(reloadForUpdate()).toBe(false);
+    await act(async () => fake.finish(heard));
+    await until(() => !has("聽寫 0%"));
+    await act(async () => void (window.location.hash = "#/live/s1"));
+    await until(() => has("電腦聽好了，2 句"));
+  });
+  it("按停：馬上停，之後才聽完的也不會填進去", async () => {
+    await until(() => has("148 MB"));
+    await drop("1A.mp3");
+    await until(() => fake.calls === 1);
+    await act(async () => stopHearing("s1"));
+    await act(async () => fake.finish(heard));
+    await settle();
+    expect(area()!.value).toBe("");
+    expect(has("聽寫沒有完成")).toBe(false);
   });
   it("聽好之後整份換成自己的：不再說是電腦聽的", async () => {
     await until(() => has("148 MB"));

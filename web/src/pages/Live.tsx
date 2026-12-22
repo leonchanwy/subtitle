@@ -8,14 +8,11 @@ import { claudeLink } from "../lib/claudeClips";
 import { alignSession } from "../lib/live/align";
 import { KIND_LABEL, type Mark, type MarkKind, NOTES_FILE, type Session, type Sheet, type Take, audioName, backupJson, backupName, editPrompt, editorNotes, handout, hms, matched, needsBackup, newSession, notesText, placedMarks, readSession, readSheet, readTime, recordedSec, safeName, sceneTime, sheetWithMarks, summary } from "../lib/live/notes";
 import { addMark, stamp, startRecording, stopRecording, useRecorder } from "../lib/live/recorder";
-import { SHEET, addSession, dropSession, getSession, patchSession, useDetour, useSaveFailed, useSessions } from "../lib/live/sessions";
+import { addSession, dropSession, getSession, patchSession, useDetour, useSaveFailed, useSessions } from "../lib/live/sessions";
 import { addChunk, readTake, saveRest, useUnsavedTape } from "../lib/live/tape";
-import { decodeToMono16k } from "../lib/audio";
-import { cuesToText, stillHeard } from "../lib/sense/cut";
-import { type Progress as Hearing, listen } from "../lib/sense/listen";
+import { dropHearing, saveSheet, startHearing, stopHearing, useHearing } from "../lib/live/hearing";
+import { stillHeard } from "../lib/sense/cut";
 import { type Manifest, findModel, hasModel, totalBytes } from "../lib/sense/store";
-import { kvGet, kvSet } from "../lib/store";
-import { loadTranscriptTraditional } from "../lib/zhConvert";
 import { SCRIPT_ACCEPT, readScriptFile, unzipEntry } from "../lib/script";
 import { downloadText, readFileText } from "../lib/srt";
 import { type ZipEntry, downloadZip, makeZip } from "../lib/zip";
@@ -98,6 +95,7 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
     const size = (x: Session) => `錄了 ${hms(recordedSec(x))}、${x.marks.length} 個記號`;
     if (old && !window.confirm(`這台電腦已經有「${old.title}」。\n這台電腦的：${size(old)}，最後改 ${new Date(old.updatedAt).toLocaleString()}\n檔案裡的：${size(s)}，最後改 ${new Date(s.updatedAt).toLocaleString()}\n\n要用檔案裡的換掉嗎？`)) return;
     if (old?.takes.length && audio.length < s.takes.length && !window.confirm("檔案裡少了錄音，換掉的話這台電腦的錄音也會不見。還是要換嗎？")) return;
+    dropHearing(s.id);
     await dropSession(s.id);
     let kept = true;
     for (const { take, data } of audio) kept = (await addChunk(s.id, take.n, 0, new Blob([data as BlobPart], { type: take.mime }))) && kept;
@@ -163,7 +161,10 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
                   className="ghost small"
                   aria-label={`刪除 ${s.title}`}
                   onClick={() => {
-                    if (window.confirm(`刪除「${s.title}」的錄音和筆記？刪掉就找不回來。`)) void dropSession(s.id);
+                    if (window.confirm(`刪除「${s.title}」的錄音和筆記？刪掉就找不回來。`)) {
+                      dropHearing(s.id);
+                      void dropSession(s.id);
+                    }
                   }}
                 >
                   刪除
@@ -184,7 +185,6 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
 
 // ---------- 一場 ----------
 
-type Sheeted = { text: string; heard: boolean };
 
 const STEPS = [
   { icon: <IconMic size={20} />, label: "錄音" },
@@ -203,51 +203,10 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
   const step = recording ? 1 : (asked ?? (!s.takes.length ? 1 : !s.sync ? (Object.values(s.wrap).some((v) => v.trim()) ? 3 : 2) : 4));
   /** 1A 的檔案只留在這個分頁，重新整理要再選一次才能聽 */
   const [full, setFull] = useState<File | null>(null);
-  /** 文字稿；heard 是電腦聽的（會有錯字，要跟 Claude 說） */
-  const [sheet, setSheetNow] = useState<Sheeted>({ text: "", heard: false });
-  useEffect(() => {
-    void kvGet<Sheeted>(SHEET + s.id).then((v) => v?.text && setSheetNow((now) => (now.text ? now : v)), () => {});
-  }, [s.id]);
-  const setSheet = (v: Sheeted) => {
-    setSheetNow(v);
-    void kvSet(SHEET + s.id, v).catch(() => {});
-  };
-  // 電腦聽寫也放在這裡：聽到一半去別的步驟，回來還在聽
-  const [hearing, setHearing] = useState<Hearing | null>(null);
-  const [hearError, setHearError] = useState<string | null>(null);
-  const ear = useRef<AbortController | null>(null);
-  useLeaveWarning(loose || hearing !== null);
-  useEffect(() => () => ear.current?.abort(), []);
-  async function hear(f: File, model: Manifest) {
-    ear.current?.abort();
-    const me = (ear.current = new AbortController());
-    const mine = () => ear.current === me && !me.signal.aborted;
-    setFull(f);
-    setHearError(null);
-    setHearing({ step: "open", value: 0 });
-    try {
-      // 簡轉繁先載好：聽完才發現載不到就白聽了
-      const tw = await loadTranscriptTraditional().catch(() => {
-        throw new Error("網頁有東西沒載到，請檢查網路，重新整理再試。");
-      });
-      const pcm = await decodeToMono16k(f);
-      if (!mine()) return;
-      // 星星的時間是照對好的那個 1A 算的，聽別的檔會整份錯開。先擋，不要聽完才知道
-      const sec = pcm.length / 16000;
-      if (s.sync && Math.abs(sec - s.sync.fullSec) > 5) throw new Error(`這個檔長 ${hms(sec)}，和第 3 步對好的 1A（${hms(s.sync.fullSec)}）不一樣長，可能放錯檔了。1A 有換過的話，請先回第 3 步重新對。`);
-      const { cues, missed } = await listen(pcm, model, { signal: me.signal, onProgress: (p) => mine() && setHearing(p) });
-      if (!mine()) return;
-      if (!cues.length) throw new Error("沒有聽到有人講話。請確認放的是 1A 的聲音。");
-      setSheet({ text: cuesToText(cues.map((c) => ({ ...c, text: tw(c.text) }))), heard: true });
-      if (missed.length) setHearError(`其他都聽好了，但有 ${missed.length} 小段沒聽到：${missed.map((m) => `${hms(m.from)} 到 ${hms(m.to)}`).join("、")}。這幾段請自己補，或關掉其他程式再聽一遍。`);
-    } catch (e) {
-      const show = mine();
-      me.abort(); // 不管哪裡出錯，背景都不要再繼續聽
-      if (show) setHearError((e as Error)?.name === "AbortError" ? null : `聽寫沒有完成：${(e as Error)?.message ?? e}`);
-    } finally {
-      if (ear.current === me) setHearing(null);
-    }
-  }
+  const hearing = useHearing(s.id);
+  /** 在第 4 步另外放的 1A。和第 3 步的分開：放錯了不會弄亂那邊 */
+  const [earFile, setEarFile] = useState<File | null>(null);
+  useLeaveWarning(loose);
   const [packing, setPacking] = useState(false);
   const [packed, setPacked] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -335,7 +294,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       {step === 1 && <Record s={s} />}
       {step === 2 && <WrapUp s={s} save={saveButton(true)} />}
       {step === 3 && <Align s={s} file={full} job={job} error={alignError} onFile={(f) => void align(f)} />}
-      {step === 4 && <Write s={s} sheet={sheet} onSheet={setSheet} save={saveButton(false)} full={full} hearing={hearing} hearError={hearError} onHear={(f, m) => void hear(f, m)} onStop={() => (ear.current?.abort(), setHearing(null))} />}
+      {step === 4 && <Write s={s} save={saveButton(false)} hearing={hearing} file={earFile ?? (full?.name === s.sync?.fullName ? full : null)} onFile={setEarFile} />}
     </>
   );
 }
@@ -677,25 +636,19 @@ const LEFT = (sec: number) => (sec < 90 ? "快好了" : `大約還要 ${Math.cei
 
 function Write({
   s,
-  sheet: { text: sheet, heard },
-  onSheet,
+  hearing: { sheet: kept, progress: hearing, error: hearError, elsewhere },
   save,
-  full,
-  hearing,
-  hearError,
-  onHear,
-  onStop,
+  file,
+  onFile,
 }: {
   s: Session;
-  sheet: Sheeted;
-  onSheet: (v: Sheeted) => void;
+  hearing: ReturnType<typeof useHearing>;
   save: ReactNode;
-  full: File | null;
-  hearing: Hearing | null;
-  hearError: string | null;
-  onHear: (f: File, m: Manifest) => void;
-  onStop: () => void;
+  /** 要聽的 1A：第 3 步對好的那個，或在這一步另外放的 */
+  file: File | null;
+  onFile: (f: File) => void;
 }) {
+  const { text: sheet, heard } = kept;
   /** 這個網站有放聽寫模型才給這個選項；have 是已經下載過 */
   const [model, setModel] = useState<{ m: Manifest; have: boolean } | null>(null);
   useEffect(() => {
@@ -712,11 +665,17 @@ function Write({
   const merged = useMemo(() => (lines.length ? sheetWithMarks(lines, placedMarks(s)) : ""), [lines, s]);
   const timed = lines.some((l) => l.at !== null);
   const setSheet = (v: string, byEar = heard && stillHeard(sheet, v)) => {
-    onSheet({ text: v, heard: byEar });
+    void saveSheet(s.id, { text: v, heard: byEar }).catch(() => {});
     setStarts([]);
     setSent(false);
   };
 
+  const hear = (f: File) => {
+    if (sheet && !window.confirm("要用電腦聽的換掉現在的文字稿嗎？")) return;
+    setStarts([]);
+    setSent(false);
+    void startHearing(s, f, model!.m);
+  };
   async function read(f: File | null) {
     if (!f) return;
     setError(null);
@@ -747,7 +706,7 @@ function Write({
   return (
     <>
       <Section title="交給剪輯師">
-        <p>剪輯師用 Premiere 外掛做剪輯腳本、挑初稿的時候，把這段一起貼給 Claude。AI 只看逐字稿，看不出哪裡好笑。</p>
+        <p>剪輯師有用 Premiere 外掛的話，<b>做這個就好</b>：按下面複製，傳給剪輯師，請對方做剪輯腳本的時候一起貼給 Claude。AI 只看逐字稿，看不出哪裡好笑。</p>
         <div className="actions">
           <CopyButton text={editorNotes(s)} label="複製現場筆記" />
           {needsBackup(s) && save}
@@ -755,20 +714,25 @@ function Write({
         {needsBackup(s) && <p className="hint">備份請再下載一次，放進這一集的 Drive 資料夾（裡面多了 1A 的時間）。片子剪完就能自動算出，你按的星星最後留下幾成。</p>}
         {!marked && <p className="hint">這一場還沒有星星、評論或總結。</p>}
       </Section>
-      <h2 className="live-or">或者，自己寫剪輯腳本</h2>
+      <h2 className="live-or">剪輯師沒有用外掛？請 Claude 先寫剪輯腳本初稿</h2>
       <Section step={1} title="文字稿">
-        {model && !hearing && (
+        {model && !hearing && elsewhere && <p className="hint">電腦正在聽《{elsewhere}》，聽完才能聽這一場。</p>}
+        {model && !hearing && !elsewhere && (
           <>
-            {full && full.name === s.sync.fullName ? (
-              <button className={`btn big ${merged ? "" : "primary"}`} onClick={() => (!sheet || window.confirm("要用電腦聽的換掉現在的文字稿嗎？")) && onHear(full, model.m)}>
-                <IconMic size={20} />
-                {heard ? "再聽一遍" : "讓電腦聽一遍，不用自己打"}
-              </button>
-            ) : (
-              <FileDrop compact accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.mov" label="再放一次 1A，讓電腦聽一遍" hint={`不用自己打文字稿。要放第 3 步對好的那個：${s.sync.fullName}`} file={null} onFile={(f) => f && (!sheet || window.confirm("要用電腦聽的換掉現在的文字稿嗎？")) && onHear(f, model.m)} />
+            {file && (
+              <div className="actions">
+                <button className={`btn big ${merged ? "" : "primary"}`} onClick={() => hear(file)}>
+                  <IconMic size={20} />
+                  {heard ? "再聽一遍" : "讓電腦聽一遍，不用自己打"}
+                </button>
+              </div>
+            )}
+            {/* 檔案有問題的時候，一定要有地方換 */}
+            {(!file || hearError) && (
+              <FileDrop compact accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.mov" label={file ? "換一個檔" : "再放一次 1A，讓電腦聽一遍"} hint={`要放第 3 步對好的那個：${s.sync.fullName}`} file={null} onFile={(f) => f && (onFile(f), hear(f))} />
             )}
             <p className="hint">
-              不花錢、不用 key，聲音不會上傳。{!model.have && `第一次要下載 ${Math.round(totalBytes(model.m) / 1048576)} MB 的聽寫程式。`}會有錯字，看得懂在講什麼就好；<b>馬來話聽不懂</b>，馬來話多的集數請用自己的文字稿。
+              {file && `要聽的是 ${file.name}。`}不花錢、不用 key，聲音不會上傳。{!model.have && `第一次要下載 ${Math.round(totalBytes(model.m) / 1048576)} MB 的聽寫程式。`}會有錯字，看得懂在講什麼就好；<b>馬來話聽不懂</b>，馬來話多的集數請用自己的文字稿。
               <br />
               聽寫用的是 FunAudioLLM 的 SenseVoice 模型（<a href="./licenses.txt" target="_blank" rel="noreferrer">授權</a>）。
             </p>
@@ -778,12 +742,12 @@ function Write({
           <>
             <Progress value={hearing.value} label={hearing.step === "model" ? "下載聽寫程式（只要一次）" : hearing.step === "open" ? "準備中" : `正在聽${hearing.left !== undefined ? `，${LEFT(hearing.left)}` : ""}`} />
             <div className="actions">
-              <button className="btn" onClick={onStop}>
+              <button className="btn" onClick={() => stopHearing(s.id)}>
                 <IconStop size={18} />
                 停
               </button>
             </div>
-            <p className="hint">可以先去做別的事，這個分頁不要關。</p>
+            <p className="hint">80 分鐘的 1A 大約要 10 分鐘，舊電腦會更久。可以先去做別的事，這個分頁不要關。</p>
           </>
         )}
         {hearError && <Alert kind="error">{hearError}</Alert>}
