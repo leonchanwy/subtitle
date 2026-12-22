@@ -217,6 +217,10 @@ describe("沒有一家聽到的數字要請人聽", () => {
     expect(odd(["這個八塊錢"], "這個 RM8")).toBeNull();
     expect(odd(["三塊半"], "RM3.50")).toBeNull();
     expect(odd(["兩塊五"], "RM2.50")).toBeNull();
+    // 轉錄給簡體字也要認得
+    expect(odd(["那个大的要三块半"], "那個大的要 RM3.50")).toBeNull();
+    expect(odd(["两块五"], "RM2.50")).toBeNull();
+    expect(odd(["三万二"], "32,000")).toBeNull();
     expect(odd(["一千五一個月"], "RM1,500 一個月")).toBeNull();
     expect(odd(["早上六點半"], "早上 6 點半")).toBeNull();
     expect(odd(["百分之十五"], "15%")).toBeNull();

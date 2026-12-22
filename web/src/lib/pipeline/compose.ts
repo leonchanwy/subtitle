@@ -281,7 +281,9 @@ async function withRetry<T>(fn: () => Promise<T>, o: Pick<ComposeOptions, "signa
 }
 
 /** 句子裡的數字（已經統一寫法）：「三塊半」是 3.5、「一千五」可能是 1005 也可能是 1500，兩個都算 */
-function numbersIn(text: string): Set<number> {
+function numbersIn(raw: string): Set<number> {
+  // 轉錄常常是簡體，先換成繁體的單位字，下面的規則才對得上
+  const text = raw.replace(/[块两万]/g, (c) => ({ 块: "塊", 两: "兩", 万: "萬" })[c]!);
   const plain = normalizeForCompare(text);
   const money = plain.replace(/(\d+)\s*塊\s*半/g, "$1.5").replace(/(\d+)\s*塊\s*(\d)(?!\d)/g, "$1.$2");
   const out = new Set<number>((`${plain} ${money}`.match(/\d+(?:\.\d+)?/g) ?? []).map(Number));
