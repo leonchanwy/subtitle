@@ -7,7 +7,7 @@ import App from "../App";
 import { reloadForUpdate } from "../ErrorScreen";
 import { forgetHearingForTests, stopHearing } from "../lib/live/hearing";
 import type { Session } from "../lib/live/notes";
-import { SHEET, forgetForTests, loadSessions } from "../lib/live/sessions";
+import { SHEET, forgetForTests, loadSessions, patchSession } from "../lib/live/sessions";
 import type { Heard } from "../lib/sense/listen";
 import { kvGet, kvSet, memoryBackend, setBackend } from "../lib/store";
 
@@ -21,6 +21,16 @@ vi.mock("../lib/sense/listen", () => ({ listen: () => (fake.calls++, new Promise
 vi.mock("../lib/audio", async (real) => ({ ...(await real<object>()), decodeToMono16k: async () => ({ length: fake.sec * 16000 }) }));
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+/** 假的找笑聲程式 */
+const laugh = { fail: false };
+class LaughWorker {
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  onerror = null;
+  postMessage() {
+    setTimeout(() => this.onmessage?.({ data: laugh.fail ? { type: "error", message: "載不到" } : { type: "done", laughs: [{ at: 12, sec: 3, power: 1 }] } }), 5);
+  }
+  terminate() {}
+}
 let root: Root;
 let box: HTMLDivElement;
 const settle = (ms = 30) => act(async () => new Promise<void>((r) => setTimeout(r, ms)));
@@ -49,6 +59,11 @@ beforeEach(async () => {
   forgetForTests();
   forgetHearingForTests();
   Object.assign(fake, { model: true, sec: 100, calls: 0 });
+  laugh.fail = false;
+  vi.stubGlobal("Worker", LaughWorker);
+  // 測試環境讀不了假檔案的內容，播放用的網址換成假的
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+  vi.spyOn(URL, "revokeObjectURL").mockReturnValue();
   await kvSet("live.s1", S);
   await loadSessions();
   box = document.createElement("div");
@@ -62,6 +77,8 @@ afterEach(async () => {
   await act(async () => root.unmount());
   box.remove();
   window.location.hash = "";
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 const heard: Heard = { cues: [{ start: 10, end: 12, text: "大家好" }, { start: 35, end: 38, text: "去神庙约会" }], missed: [] };
 
@@ -140,6 +157,36 @@ describe("讓電腦聽一遍", () => {
     expect(has("電腦聽好了")).toBe(false);
     await settle();
     expect(await kvGet<{ heard: boolean }>(`${SHEET}s1`)).toMatchObject({ heard: false });
+  });
+});
+
+describe("沒有現場錄音，只放 1A", () => {
+  it("第一頁直接去放 1A；放好、找到笑聲，備份可以下載", async () => {
+    await act(async () => void (window.location.hash = "#/live"));
+    await until(() => has("今天拍哪一場"));
+    const name = box.querySelector<HTMLInputElement>('input[placeholder^="例如"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "舊的一集");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...box.querySelectorAll("button")].find((b) => b.textContent!.includes("直接放 1A"))!.click());
+    await until(() => has("沒有現場錄音也可以放"));
+    await drop("舊的.mp3");
+    await until(() => has("放好了"));
+    await until(() => has("電腦聽到大家笑了 1 次"));
+    expect(has("現場錄音有")).toBe(false);
+    expect([...box.querySelectorAll("button")].find((b) => b.textContent === "下載備份")!.disabled).toBe(false);
+    await act(async () => [...box.querySelectorAll("button")].find((b) => b.textContent!.includes("寫剪輯腳本"))!.click());
+    await until(() => has("筆記裡只有電腦聽到的笑聲"));
+  });
+  it("找笑聲失敗：說一聲，不擋其他的", async () => {
+    laugh.fail = true;
+    await act(async () => void (await patchSession("s1", (x) => ({ ...x, takes: [], marks: [] }))));
+    await act(async () => void (window.location.hash = "#/live/s1/3"));
+    await until(() => has("放 1A 進來"));
+    await drop("新的.mp3");
+    await until(() => has("這次沒辦法找大家笑的地方"));
+    expect(has("寫剪輯腳本")).toBe(true);
   });
 });
 

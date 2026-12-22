@@ -7,6 +7,8 @@ import { IconAlert, IconArrowRight, IconCheck, IconClapper, IconClock, IconCross
 import { claudeLink } from "../lib/claudeClips";
 import { alignSession } from "../lib/live/align";
 import { KIND_LABEL, type Mark, type MarkKind, NOTES_FILE, type Session, type Sheet, type Take, audioName, backupJson, backupName, editPrompt, editorNotes, handout, hms, matched, needsBackup, newSession, notesText, placedMarks, readSession, readSheet, readTime, recordedSec, safeName, sceneTime, sheetWithMarks, summary } from "../lib/live/notes";
+import { biggest } from "../lib/laugh/find";
+import { findSessionLaughs, useLaughing } from "../lib/live/laughing";
 import { addMark, stamp, startRecording, stopRecording, useRecorder } from "../lib/live/recorder";
 import { addSession, dropSession, getSession, patchSession, useDetour, useSaveFailed, useSessions } from "../lib/live/sessions";
 import { addChunk, readTake, saveRest, useUnsavedTape } from "../lib/live/tape";
@@ -62,12 +64,13 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
   const rec = useRecorder();
   const recording = (id: string) => rec.phase !== "off" && rec.session === id;
 
-  async function begin() {
+  /** 已經拍完、沒有現場錄音的，直接去放 1A */
+  async function begin(step = 1) {
     if (!title.trim()) return;
     localStorage.setItem(PLANNER_KEY, planner.trim());
     const s = newSession(title, date, planner, Date.now(), code);
     await addSession(s);
-    go(s.id, 1);
+    go(s.id, step);
   }
   async function bring(file: File | null) {
     if (!file) return;
@@ -131,6 +134,10 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
           <button className="btn primary big" type="submit" disabled={!title.trim()}>
             <IconMic size={20} />
             開這一場
+          </button>
+          <button className="btn live-late" type="button" disabled={!title.trim()} onClick={() => void begin(3)}>
+            <IconUpload size={18} />
+            已經拍完了，沒有現場錄音？直接放 1A
           </button>
         </form>
         <p className="hint">錄音和筆記只存在這台電腦的瀏覽器，不會上傳。</p>
@@ -200,7 +207,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
   /** 只在記憶體的錄音：關掉分頁就不見，下載過才放心 */
   const loose = useUnsavedTape(s.id) > 0 && needsBackup(s);
   // 沒指定就從還沒做的那一步開始；正在錄就一定在錄音那一步
-  const step = recording ? 1 : (asked ?? (!s.takes.length ? 1 : !s.sync ? (Object.values(s.wrap).some((v) => v.trim()) ? 3 : 2) : 4));
+  const step = recording ? 1 : (asked ?? (!s.takes.length && !s.sync ? 1 : !s.sync ? (Object.values(s.wrap).some((v) => v.trim()) ? 3 : 2) : 4));
   /** 1A 的檔案只留在這個分頁，重新整理要再選一次才能聽 */
   const [full, setFull] = useState<File | null>(null);
   const hearing = useHearing(s.id);
@@ -223,7 +230,9 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
     setJob({ value: 0, label: "讀 1A 的聲音" });
     try {
       const sync = await alignSession(s, f, (value, label) => me === run.current && setJob({ value, label }));
-      if (me === run.current) await patchSession(s.id, (x) => ({ ...x, sync }));
+      if (me !== run.current) return;
+      await patchSession(s.id, (x) => ({ ...x, sync }));
+      void findSessionLaughs(s.id, f);
     } catch (e) {
       if (me === run.current) setAlignError(String((e as Error)?.message ?? e));
     } finally {
@@ -256,7 +265,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
     }
   }
   const saveButton = (big: boolean) => (
-    <button className={`btn ${big ? "primary big" : "small"}`} onClick={() => void backup()} disabled={packing || recording || !(s.takes.length || s.marks.length)}>
+    <button className={`btn ${big ? "primary big" : "small"}`} onClick={() => void backup()} disabled={packing || recording || !(s.takes.length || s.marks.length || s.sync)}>
       <IconDownload size={big ? 20 : 16} />
       {packing ? "打包中…" : big ? "下載備份，今天完成" : "下載備份"}
     </button>
@@ -580,12 +589,17 @@ function Align({ s, file, job, error, onFile }: { s: Session; file: File | null;
             {old && ` 現在用的還是上一個檔「${s.sync!.fullName}」的時間。`}
           </Alert>
         )}
-        {!job && !error && s.sync && (
+        {!job && !error && s.sync && !s.takes.length && (
+          <Alert kind="success">
+            <IconCheck size={16} /> 「{s.sync.fullName}」放好了。這一場沒有現場錄音，一樣可以讓電腦聽文字、找大家笑的地方。
+          </Alert>
+        )}
+        {!job && !error && s.sync && s.takes.length > 0 && (
           <Alert kind={pct >= 60 ? "success" : "warn"}>
             <IconCheck size={16} /> 和「{s.sync.fullName}」對好了：現場錄音有 {pct}% 在 1A 裡找到。{gone > 0 && `有 ${gone} 個記號不在 1A 裡（開拍前，或攝影機沒在錄）。`}
           </Alert>
         )}
-        {!s.takes.length && <Alert kind="warn">這一場沒有錄音，沒辦法對時間。</Alert>}
+        {!s.takes.length && !s.sync && !job && !error && <p className="hint">這一場沒有現場錄音也可以放：電腦會寫出文字稿、標出大家笑的地方。</p>}
       </Section>
       {s.sync && !job && <Marks s={s} file={error ? null : file} />}
       {s.sync && !job && !error && (
@@ -601,6 +615,35 @@ function Align({ s, file, job, error, onFile }: { s: Session; file: File | null;
 }
 
 /** 對好之後的清單：時間是 1A 的，按一下從前 10 秒開始聽 */
+/** 電腦聽到的笑聲：給人抽聽幾個，看準不準 */
+function Laughs({ s, play }: { s: Session; play: ((at: number) => void) | null }) {
+  const { progress, failed } = useLaughing(s.id);
+  const all = s.sync?.laughs;
+  const top = useMemo(() => biggest(all ?? [], 12), [all]);
+  if (progress !== null) return <Progress value={progress} label="在找大家笑的地方" />;
+  if (failed) return <p className="hint">這次沒辦法找大家笑的地方，其他都不受影響。想再試，重新放一次 1A。</p>;
+  if (!all) return null;
+  if (!all.length) return <p className="hint">電腦沒有聽到笑聲。</p>;
+  return (
+    <div className="live-laughs">
+      <p>
+        電腦聽到大家笑了 <b>{all.length} 次</b>，最大的 {top.length} 次在這裡，點一下聽聽看。給剪輯師的筆記和文字稿會自動帶上。
+      </p>
+      <ul>
+        {top.map((l) => (
+          <li key={l.at}>
+            <button className="btn small" disabled={!play} onClick={() => play?.(l.at)} aria-label={`聽 ${hms(l.at)} 的笑聲`}>
+              <IconPlay size={14} />
+              {hms(l.at)}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="hint">有些會聽錯。有笑聲只代表現場有人笑，要不要留還是你決定。</p>
+    </div>
+  );
+}
+
 function Marks({ s, file }: { s: Session; file: File | null }) {
   const placed = useMemo(() => placedMarks(s), [s]);
   const player = useRef<HTMLAudioElement>(null);
@@ -618,8 +661,9 @@ function Marks({ s, file }: { s: Session; file: File | null }) {
     void p.play().catch(() => {});
   };
   return (
-    <Section title={summary(s)} aside={<small>時間是 1A 的時間</small>}>
+    <Section title={s.marks.length ? summary(s) : "大家在笑的地方"} aside={<small>時間是 1A 的時間</small>}>
       {src && <audio ref={player} src={src} controls className="live-player" />}
+      <Laughs s={s} play={src ? play : null} />
       <ul className="live-marks">
         {placed.map(({ mark, full, guess }) => (
           <MarkRow key={mark.id} s={s} m={mark} when={full === null ? "不在 1A" : `${guess ? "約 " : ""}${hms(full)}`} onPlay={src && full !== null ? () => play(full) : undefined} />
@@ -662,7 +706,7 @@ function Write({
   const [starts, setStarts] = useState<string[]>([]);
   const read1: Sheet = useMemo(() => readSheet(sheet, s.sync?.fullSec, starts.map((v) => (v ? readTime(v) : null))), [sheet, s.sync, starts]);
   const { lines, parts, over } = read1;
-  const merged = useMemo(() => (lines.length ? sheetWithMarks(lines, placedMarks(s)) : ""), [lines, s]);
+  const merged = useMemo(() => (lines.length ? sheetWithMarks(lines, placedMarks(s), s.sync?.laughs) : ""), [lines, s]);
   const timed = lines.some((l) => l.at !== null);
   const setSheet = (v: string, byEar = heard && stillHeard(sheet, v)) => {
     void saveSheet(s.id, { text: v, heard: byEar }).catch(() => {});
@@ -695,10 +739,10 @@ function Write({
 
   if (!s.sync)
     return (
-      <Section title="先對 1A">
-        <p>對好時間，星星才知道要放在文字稿的哪一句。</p>
+      <Section title="先放 1A">
+        <p>{s.takes.length ? "對好時間，星星才知道要放在文字稿的哪一句。" : "放整場的聲音，電腦才能寫文字稿、找大家笑的地方。"}</p>
         <button className="btn primary big" onClick={() => go(s.id, 3)}>
-          <IconClock size={20} />去對 1A
+          <IconClock size={20} />去放 1A
         </button>
       </Section>
     );
@@ -712,7 +756,7 @@ function Write({
           {needsBackup(s) && save}
         </div>
         {needsBackup(s) && <p className="hint">備份請再下載一次，放進這一集的 Drive 資料夾（裡面多了 1A 的時間）。片子剪完就能自動算出，你按的星星最後留下幾成。</p>}
-        {!marked && <p className="hint">這一場還沒有星星、評論或總結。</p>}
+        {!marked && <p className="hint">{s.sync.laughs?.length ? "這一場沒有星星、評論或總結，筆記裡只有電腦聽到的笑聲。" : "這一場還沒有星星、評論或總結。"}</p>}
       </Section>
       <h2 className="live-or">剪輯師沒有用外掛？請 Claude 先寫剪輯腳本初稿</h2>
       <Section step={1} title="文字稿">

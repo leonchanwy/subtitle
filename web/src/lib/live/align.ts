@@ -25,10 +25,12 @@ function worker(onProgress: (v: number) => void) {
 
 export async function alignSession(s: Session, file: File, onProgress: (value: number, label: string) => void): Promise<SyncInfo> {
   const takes = s.takes.filter((t) => t.bytes > 0);
-  if (!takes.length) throw new Error("這一場沒有錄音，沒辦法對時間。");
+  // 按過記號卻沒有錄音，對不了時間；什麼都沒有的，就是只拿 1A 來聽
+  if (!takes.length && s.marks.length) throw new Error("這一場沒有錄音，沒辦法對時間。");
   onProgress(0, "讀 1A 的聲音");
   const full = await decodeToMono16k(file, (f) => onProgress(f * 0.5, "讀 1A 的聲音"));
   const fullSec = full.length / 16000;
+  if (!takes.length) return { fullName: file.name, fullSec, at: Date.now(), takes: [] };
   let base = 0.5;
   const w = worker((v) => onProgress(base + (0.45 / takes.length) * v, "對時間"));
   try {

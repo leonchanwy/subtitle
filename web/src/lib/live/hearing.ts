@@ -9,6 +9,7 @@ import type { Manifest } from "../sense/store";
 import { kvDelete, kvGet, kvSet } from "../store";
 import { loadTranscriptTraditional } from "../zhConvert";
 import { type Session, hms } from "./notes";
+import { stopLaughing } from "./laughing";
 import { SHEET } from "./sessions";
 
 /** 文字稿；heard 是電腦聽的（會有錯字，要跟 Claude 說） */
@@ -58,9 +59,10 @@ export function saveSheet(id: string, v: Sheeted): Promise<void> {
   return kvSet(SHEET + id, v);
 }
 
-/** 那一場刪掉了：停下來，文字稿一起刪 */
+/** 那一場刪掉了：聽寫、找笑聲都停下來，文字稿一起刪 */
 export function dropHearing(id: string) {
   stopHearing(id);
+  stopLaughing(id);
   sheets.delete(id);
   errors.delete(id);
   tell();

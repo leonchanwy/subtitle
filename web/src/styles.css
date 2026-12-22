@@ -3969,6 +3969,10 @@ button.watch-line:hover {
 .live-new .field {
   margin: 0;
 }
+.live-new .live-late {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
 .live-list,
 .live-marks {
   list-style: none;
@@ -4241,6 +4245,19 @@ button.watch-line:hover {
   display: grid;
   gap: 14px;
 }
+.live-laughs {
+  margin-bottom: 16px;
+}
+
+.live-laughs ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
 .live-player {
   width: 100%;
   margin-bottom: 8px;

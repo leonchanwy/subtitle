@@ -220,6 +220,16 @@ Leon 的想法：企劃拍攝時開網頁錄音、按星星、寫評論，拍完
 - 授權（FunASR Model License 1.1）要註明出處、保留模型名稱，畫面和 `listen/` 裡都有寫，不要拿掉。
 - CSP 為了跑 WebAssembly 加了 `'wasm-unsafe-eval'`。
 
+### 2026-12-23：放 1A 就自動找大家笑的地方；沒有現場錄音也能用
+
+AI 只看得到字，不知道現場哪裡好笑（外掛試過，挑笑點只有兩成和剪輯師一樣）。放 1A 之後在背景聽，80 分鐘約兩分鐘，不用按、不花錢。
+
+- 模型是 Google 的 YAMNet（Apache 2.0），轉成 ONNX、只留 9 種聲音，3 MB，直接放在 `lib/laugh/yamnet-laugh.onnx`。轉檔程式和考試在 `sweetice-research` 的 013。CED 準一點但授權說不清楚（程式庫是 GPL），不要換成它。
+- `lib/laugh/mel.ts`（音高圖，測試拿原版的數字比，不要改）、`find.ts`（門檻 0.03、分成一次一次）、`workers/laugh.worker.ts`、`lib/live/laughing.ts`（背景跑、存進那一場的 `sync.laughs`）。找不到、載不到都不擋人。
+- 給剪輯師的筆記、給 Claude 的指令、有星星的文字稿都會帶上，而且**一定要寫清楚是電腦聽的、有笑不代表要留**：這件事還沒考過。
+- 備份檔的 `laughs1A` 讓 011 的 `stars.py` 之後能自動算「笑的地方最後有沒有留下來」。
+- 第一頁多了「已經拍完了，沒有現場錄音？直接放 1A」：沒有錄音、沒有記號的場次，`alignSession` 不對時間，直接當作放好。按過記號卻沒有錄音的，照舊說對不了時間。
+
 ### 2026-12-22：挑短片 → 看它怎麼拼 → 交給 Claude 去 Premiere 剪
 Leon 要的流程：剪輯在上字幕的網站就知道可以剪什麼短片，預覽、選好，再觸發 AI 去控制 Premiere 剪。
 
