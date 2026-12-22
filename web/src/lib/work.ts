@@ -6,6 +6,7 @@
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
 import { recordTranscribe } from "./history";
 import type { Output } from "./output";
+import type { Highlight } from "./pipeline/highlights";
 import type { Episode, RunResult } from "./pipeline/types";
 import type { ProofCue } from "./proofread";
 import type { ScriptState } from "./script";
@@ -40,6 +41,8 @@ export type SavedWork = {
   output?: Output;
   /** 已經自動貼齊過鏡頭：接著做的時候不再做一次 */
   cutAligned?: boolean;
+  /** 「挑短片」AI 挑的片段；挑過就不用再付一次錢 */
+  highlights?: Highlight[];
   /** 這份字幕下載過了沒有 */
   downloaded: boolean;
   /** 這集的腳本（可不填；舊存檔沒有）。全文超過 script.ts 的 SCRIPT_SAVE_MAX_CHARS 只存摘要和名詞 */

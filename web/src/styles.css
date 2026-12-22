@@ -3508,6 +3508,83 @@ button.watch-line:hover {
   font-size: 16px;
 }
 
+/* 挑短片 */
+.highlights {
+  display: grid;
+  gap: 10px;
+  margin: 26px 0;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.highlights-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.highlights h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 17px;
+}
+.highlights > .btn {
+  justify-self: start;
+}
+.highlights small {
+  color: var(--muted);
+}
+.highlights .hint {
+  margin: 0;
+}
+.highlights video {
+  width: 100%;
+  max-height: 46vh;
+  background: #000;
+  border-radius: 10px;
+}
+.highlights ol {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.highlights li {
+  display: grid;
+  grid-template-columns: 40px 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 8px;
+  border-radius: 10px;
+}
+.highlights li + li {
+  border-top: 1px solid var(--border);
+}
+.highlights li.on {
+  background: var(--accent-soft);
+}
+.highlights li strong,
+.highlights li small {
+  display: block;
+}
+.highlights .play {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.highlights .play:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* 看一遍要看得到畫面：這一步用整個寬度，標題收起來 */
 @media (min-width: 1000px) {
   .content:has(.wide-page) {

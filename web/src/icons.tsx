@@ -201,6 +201,15 @@ export const IconAlert = (p: { size?: number }) => (
   </Svg>
 );
 
+/** 挑短片 */
+export const IconScissors = (p: { size?: number }) => (
+  <Svg {...p}>
+    <circle cx="6" cy="6" r="3" />
+    <circle cx="6" cy="18" r="3" />
+    <path d="M8.600 7.700 20 16M8.600 16.300 20 8" />
+  </Svg>
+);
+
 /** 從游標切開 */
 export const IconSplit = (p: { size?: number }) => (
   <Svg {...p}>
