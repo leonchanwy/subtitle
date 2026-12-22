@@ -234,6 +234,8 @@ describe("沒有一家聽到的數字要請人聽", () => {
     expect(odd(["一千五一個月"], "RM1,500 一個月")).toBeNull();
     expect(odd(["早上六點半"], "早上 6 點半")).toBeNull();
     expect(odd(["百分之十五"], "15%")).toBeNull();
+    for (const t of ["一共30萬人", "一共30万人", "3.5億", "5萬塊", "3千人", "200萬訂閱", "12,000元", "3万円です", "三点五"]) expect(odd([t], t)).toBeNull();
+    expect(odd(["兩百萬訂閱"], "200萬訂閱")).toBeNull();
     expect(odd(["四百", "十百"], "RM400")).toBeNull();
     expect(odd(["我們去夜市"], "我們一起去夜市")).toBeNull();
   });
@@ -277,6 +279,10 @@ describe("一般寫法（不是 CCY 的風格）", () => {
     expect(r.lines.every((l) => !l.zh)).toBe(true);
     expect(r.lines.map((l) => l.decision?.picked)).toEqual(["main", "second", "main"]);
     expect(r.lines.map((l) => l.status)).toEqual(["auto", "auto", "needs_review"]);
+    // 下載過才補寫：舊的中文行、馬來文行不能留著
+    const locked = { ...line(1, ["舊的"]), locked: true, zh: { text: "舊的" }, ms: { text: "lama" } };
+    const again = await composeLines([locked], { ...g, ask: scripted(["1|新的"]).ask });
+    expect(again.lines[0]).toMatchObject({ source: "新的", locked: false, zh: null, ms: null });
     const none = await composeLines([line(1, ["好嗎"])], { ...g, punct: "none", ask: scripted(["1|好嗎？"]).ask });
     expect(none.lines[0].source).toBe("好嗎");
   });

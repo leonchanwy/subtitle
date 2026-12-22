@@ -17,7 +17,7 @@ import { type TranslateTarget, keepWords, planTranslation, translateLines } from
 import { translationSetup } from "../lib/pipeline/translateSetup";
 import { malayBudget } from "../lib/checks";
 import { lockedSystemPrompt } from "../lib/zhms";
-import { type PresetId, PRESET_IDS, basePreset, writingOf, getPreset, optionsFromPreset, variantPairs, applyVariants } from "../lib/presets";
+import { type PresetId, PRESET_IDS, basePreset, writingOf, wordingRules, getPreset, optionsFromPreset, variantPairs, applyVariants } from "../lib/presets";
 import { type TimeRange, formatClock, parseRanges } from "../lib/ranges";
 import { runSummary } from "../lib/pipeline/runResult";
 import { runReportMarkdown } from "../lib/runScore";
@@ -69,7 +69,7 @@ export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或�
                                         關掉對照、第三家、重聽、Opus 判斷（後兩個只有 steps 有）
   --listener openai                     （steps）重聽用哪一家：openai（GPT-6.3 Astra，預設）或 gemini（Gemini 3.8 Flash）
   --translate zh                        判斷完接著做全中文版（zh）或雙語（bilingual，中文加馬來文），再一起評分
-                                        （best、saver 本來就寫全中文版，只有要馬來文時才需要 bilingual）
+                                        （ccy-long 的 best、saver 本來就寫全中文版，只有要馬來文時才需要 bilingual）
   --keep                                和 --reuse、--translate 一起用：句子照結果檔，不重跑，只翻譯
   --reread                              和 --reuse 一起用：不重新轉錄、不重新判斷，只把整集通讀一遍改同音字和名詞
                                         （跑完才補人名時用，很便宜；加 --translate 只重翻改過的句子）
@@ -764,7 +764,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     if (a.reread) {
       if (!keys.anthropic) throw new Error("--reread 要有 Claude 的 key。");
       const kept = JSON.parse(decodeText(io.readBytes(a.reuse!))) as RunResult;
-      if ((kept.settings.services as { composer?: unknown } | undefined)?.composer) throw new Error("這個結果檔的全中文版是一次寫好的，--reread 只通讀分步流程的原話版。要補人名的話，改用 --reuse 加 --rejudge 重寫一次（不用再付轉錄費）。");
+      if ((kept.settings.services as { composer?: unknown } | undefined)?.composer) throw new Error("這個結果檔的字幕是一次寫好的，--reread 只通讀分步流程的原話版。要補人名的話，改用 --reuse 加 --rejudge 重寫一次（不用再付轉錄費）。");
       const pairs = variantPairs(basePreset(a.preset).variants);
       const est = readCostFor(kept.episode.lines.length);
       say(`通讀 ${kept.episode.lines.length} 句，預估約 ${usdText(est)}${a.translate ? "，加上改過的句子重新翻譯" : ""}；花費上限：${budgetText(a.budget)}`);
@@ -887,7 +887,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       brands: ctx.brands,
       replacements: ctx.replacements,
       variants: variantPairs(preset.variants),
-      ...(preset.judgeRules ? { style: preset.judgeRules } : {}),
+      style: wordingRules(preset),
       writing: writingOf(preset),
       collapseRepeats: !!preset.collapseRepeats,
       ...(ctx.scriptSummary ? { scriptSummary: ctx.scriptSummary } : {}),

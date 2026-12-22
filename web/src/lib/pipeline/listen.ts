@@ -9,6 +9,8 @@ import type { Lang, LineRecord } from "./types";
 const PAD_SEC = 2;
 
 export type ListenRequest = {
+  /** 不是特定節目（見 RelistenContext.general） */
+  general?: boolean;
   pcm: Float32Array;
   sampleRate: number;
   lines: LineRecord[];
@@ -96,6 +98,7 @@ export function audioListener(provider: RelistenProvider, apiKey: string, x: { m
           sampleRate: q.sampleRate,
           terms: [...new Set([...q.names, ...q.terms])],
           background,
+          general: q.general,
         },
         { provider, model, brief: true, timeoutMs: provider === "openai" ? 240_000 : 90_000, padSec: PAD_SEC, thinkingLevel: x.thinkingLevel ?? "low", concurrency: x.concurrency ?? 4, retries: 2, signal: hooks.signal, ...(x.sleep ? { sleep: x.sleep } : {}), onProgress: (d, t) => hooks.onProgress?.(t ? d / t : 1) },
       );

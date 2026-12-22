@@ -19,6 +19,8 @@ const LABEL = "OpenAI GPT Transcribe";
 export type Clip = { start: number; end: number; wav: Blob; /** 這段的補充說明，例如「在講借錢」 */ note?: string };
 
 export type ClipContext = {
+  /** 不是特定節目：不說這是馬來西亞節目，也不指定語言和繁簡 */
+  general?: boolean;
   /** 節目名 */
   show?: string;
   /** 這集在講什麼（一句話） */
@@ -91,13 +93,13 @@ export function clipKeywords(ctx: Pick<ClipContext, "names" | "terms">): string[
 /** 給 GPT Transcribe 的背景：只有摘要，不放整份腳本 */
 export function clipPrompt(ctx: ClipContext, clip?: Pick<Clip, "note">): string {
   const parts = [
-    DEFAULT_BACKGROUND,
+    ctx.general ? "" : DEFAULT_BACKGROUND,
     ctx.show?.trim() ? `節目：${ctx.show.trim()}。` : "",
     ctx.topic?.trim() ? `這集在講：${ctx.topic.trim()}。` : "",
     clip?.note?.trim() ? `這段在講：${clip.note.trim()}。` : "",
     ctx.names?.length ? `來賓和主持人：${ctx.names.slice(0, 12).join("、")}。` : "",
     ctx.summary?.trim() ? `內容摘要：${ctx.summary.trim()}` : "",
-    "請照實際講的話逐字寫，華語用繁體中文，馬來文和英文照原文，不要翻譯，不要補沒講的字。",
+    ctx.general ? "請照實際講的話逐字寫，講什麼語言就寫什麼語言，不要翻譯，不要補沒講的字。" : "請照實際講的話逐字寫，華語用繁體中文，馬來文和英文照原文，不要翻譯，不要補沒講的字。",
   ].filter(Boolean);
   let text = parts.join("");
   if ([...text].length > MAX_PROMPT_CHARS) {
@@ -206,7 +208,7 @@ export async function transcribeClips(apiKey: string, clips: Clip[], ctx: ClipCo
       }
       const kind = kindOf(err);
       if (kind === "auth") {
-        const message = `OpenAI 拒絕了這個 API key（${err.status}），請檢查 key 是否正確。第三家這次沒有重聽，這些片段由前兩家和 Claude 決定。`;
+        const message = `OpenAI 拒絕了這個 API key（${err.status}），請檢查 key 是否正確。第三家這次沒有重聽，這些片段由其他家決定。`;
         stopAll = { index: i, start: clip.start, end: clip.end, kind, message };
         return fail(kind, message);
       }

@@ -181,7 +181,7 @@ export default function ScriptPanel({
               ))}
             </div>
           )}
-          <p className="hint">勾選的名詞會送給轉錄服務當關鍵詞，也會給 Claude 校對時照著寫。</p>
+          <p className="hint">勾選的名詞會送給轉錄服務當關鍵詞，AI 寫字幕時也會照著寫。</p>
           <div className="row">
             <button type="button" className="btn small" onClick={addToNames} disabled={disabled || !people.length}>
               把勾選的人名加進這集人名{people.length ? `（${people.length} 個）` : ""}
@@ -202,7 +202,7 @@ export default function ScriptPanel({
           )}
           {script.summary && (
             <details className="script-summary">
-              <summary>{script.summaryBy === "program" ? `腳本的段落（程式擷取${keys.anthropic ? "；用 Claude 校對時會先請 Haiku 做摘要" : ""}）` : "腳本摘要（給 Claude 校對當背景）"}</summary>
+              <summary>{script.summaryBy === "program" ? `腳本的段落（程式擷取${keys.anthropic ? "；用 Claude 校對時會先請 Haiku 做摘要" : ""}）` : "腳本摘要（給 AI 寫字幕當背景）"}</summary>
               <p>{script.summary}</p>
             </details>
           )}

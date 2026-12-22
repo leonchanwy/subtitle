@@ -214,6 +214,30 @@ describe("第一次打開和以前用過的人", () => {
     expect(localStorage.getItem("atsub.preset")).toBe("long");
     expect(localStorage.getItem("atsub.preset.long")).toBe("long");
   });
+  it("localStorage 是空的，但有存檔或紀錄：以前用過，維持 CCY；讀不到就先不決定", () => {
+    localStorage.clear();
+    settlePreset(null);
+    expect(localStorage.length).toBe(0);
+    settlePreset(true);
+    expect(localStorage.getItem("atsub.preset")).toBe("ccy-long");
+  });
+  it("錯字修正的詞彙表：長片用 CCY 才帶 CCY 名單，最近做短片也一樣", async () => {
+    const { loadTerms } = await import("../lib/corrector");
+    localStorage.clear();
+    expect(loadTerms()).toEqual([]);
+    localStorage.setItem("atsub.preset", "short-show");
+    localStorage.setItem("atsub.preset.long", "ccy-long");
+    expect(loadTerms()).toContain("CCY");
+  });
+  it("數字裡的逗號和冒號不是標點", () => {
+    expect(presetsModule.cleanText("總共 12,000 元，2:30 開始。", "ccy")).toBe("總共 12,000 元 2:30 開始");
+    expect(presetsModule.cleanText("總共12,000元，2:30開始。", "none")).toBe("總共12,000元 2:30開始");
+  });
+  it("日文不當中文轉繁體", async () => {
+    const { isMostlyChinese } = await import("../lib/transcribe");
+    expect(isMostlyChinese("中国の学校に行きました")).toBe(false);
+    expect(isMostlyChinese("今天去の店買東西，大家一起走路過去看看")).toBe(true);
+  });
   it("以前用過、沒選過風格的：維持 CCY；選過的不動", () => {
     localStorage.clear();
     localStorage.setItem("atsub.rememberKeys", "1");

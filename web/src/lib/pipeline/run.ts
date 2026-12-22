@@ -16,7 +16,7 @@ import { buildRunResult } from "./runResult";
 import { type SegmentOptions, applyVariants } from "../presets";
 import { cleanForLang } from "../lang";
 import { type TimeRange, rangesSeconds } from "../ranges";
-import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyCjk, transcribeChunks } from "../transcribe";
+import { type ChunkResult, type ProviderDef, type ProviderId, type SoundEvent, type TranscribeOptions, chunksFor, isMostlyChinese, transcribeChunks } from "../transcribe";
 import { type Clip, type ClipContext, type ClipsOutcome, GPT_TRANSCRIBE_MODEL, buildClips, clipKeywords, transcribeClips } from "../thirdListen";
 import { judgeCostFor, readCostFor, sttCost } from "../cost";
 import { readThrough } from "./readthrough";
@@ -297,7 +297,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const conv = input.toTraditional ? (deps.transcriptTraditional ?? deps.toTraditional ?? null) : null;
   const limits = () => ({ maxChars: input.limits?.maxChars ?? segment.maxChars, minDuration: input.limits?.minDuration ?? segment.minDuration, msMaxChars: input.limits?.msMaxChars });
   const flagCtx = () => ({ names: input.names ?? [], brands: input.brands ?? [], limits: limits(), normalize: norm });
-  const clipCtx: ClipContext = { show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
+  const clipCtx: ClipContext = { general: input.writing === "general", show: input.show, topic: input.topic, names: input.names ?? [], terms: input.terms, summary: input.scriptSummary, model: deps.third?.model };
   const hints = clipKeywords(clipCtx);
   const background = judgeBackground(input);
 
@@ -365,7 +365,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   if (!mainRaw0.words.length && !mainRaw0.segments.length) throw new PipelineError(`${deps.main.label ?? deps.main.provider} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
   const sample = mainRaw0.text || mainRaw0.words.map((w) => w.text).join("");
   if (typeof input.segment === "function") segment = input.segment(sample);
-  const toTrad = conv && (isMostlyCjk(sample) || input.mixed);
+  const toTrad = conv && (isMostlyChinese(sample) || input.mixed);
   const mainRaw = toTrad ? traditional(tidy(mainRaw0), conv) : tidy(mainRaw0);
   const secondRaw = secondRaw0 && (toTrad ? traditional(tidy(secondRaw0), conv) : tidy(secondRaw0));
   if (!reuseMain) usage.push({ provider: deps.main.provider, model: deps.main.model, stage: "transcribe-main", seconds: Math.round(seconds * 10) / 10, costUsd: sttEst(deps.main) });
@@ -474,7 +474,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
       progress("relisten", label, 0);
       try {
         const out = await listener.listen(
-          { pcm: input.pcm, sampleRate: rate, lines, ids, names: input.names ?? [], terms: input.terms, show: input.show, topic: input.topic, summary: input.scriptSummary },
+          { pcm: input.pcm, sampleRate: rate, lines, ids, names: input.names ?? [], terms: input.terms, show: input.show, topic: input.topic, summary: input.scriptSummary, general: input.writing === "general" },
           { signal, onProgress: (f) => progress("relisten", label, f) },
         );
         check();

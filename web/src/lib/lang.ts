@@ -87,7 +87,8 @@ export function cleanForLang(text: string, punct: PunctMode, lang?: SpokenLang):
   t = t.replace(/^[—–-]+\s*/, "");
   if (punct === "basic") return t.replace(/[,.;]+$/, "").trim();
   return t
-    .replace(/[，、；：,;:]+/g, " ")
+    // 12,000、2:30 裡的不是標點
+    .replace(/(?<!\d)[，、；：,;:]+|[，、；：,;:]+(?!\d)/g, " ")
     .replace(/[。！!…～~]+/g, " ")
     .replace(/(\D)\.(?=\s|$|[^\d])/g, "$1 ")
     .replace(/\s*[？?]+/g, "?")

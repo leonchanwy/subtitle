@@ -10,6 +10,7 @@ import { cutSegment } from "../relisten";
 import { editDistance } from "../score";
 import { foreignWords } from "./translate";
 import type { CandidateSource, LineRecord } from "./types";
+import { cleanForLang } from "../lang";
 import { type PunctMode, applyVariants, cleanText } from "../presets";
 
 export type ComposeProvider = "openai" | "google";
@@ -334,10 +335,17 @@ async function withRetry<T>(fn: () => Promise<T>, o: Pick<ComposeOptions, "signa
   }
 }
 
+/** 簡體的單位字換成繁體，「30萬」「3千」這種數字加單位的寫法換成整個數字 */
+function plainUnits(raw: string): string {
+  const UNIT: Record<string, number> = { 百: 100, 千: 1000, 萬: 10000, 億: 100_000_000 };
+  let t = raw.replace(/[块两万亿点]/g, (c) => ({ 块: "塊", 两: "兩", 万: "萬", 亿: "億", 点: "點" })[c]!).replace(/(\d),(?=\d{3})/g, "$1");
+  for (let i = 0; i < 3; i++) t = t.replace(/(\d+(?:\.\d+)?)\s*([百千萬億])/g, (_, n: string, u: string) => String(Math.round(Number(n) * UNIT[u] * 1000) / 1000));
+  return t;
+}
+
 /** 句子裡的數字（已經統一寫法）：「三塊半」是 3.5、「一千五」可能是 1005 也可能是 1500，兩個都算 */
 function numbersIn(raw: string): Set<number> {
-  // 轉錄常常是簡體，先換成繁體的單位字，下面的規則才對得上
-  const text = raw.replace(/[块两万]/g, (c) => ({ 块: "塊", 两: "兩", 万: "萬" })[c]!);
+  const text = plainUnits(raw);
   const plain = normalizeForCompare(text);
   const money = plain.replace(/(\d+)\s*塊\s*半/g, "$1.5").replace(/(\d+)\s*塊\s*(\d)(?!\d)/g, "$1.$2");
   const out = new Set<number>((`${plain} ${money}`.match(/\d+(?:\.\d+)?/g) ?? []).map(Number));
@@ -363,7 +371,7 @@ export function unheardNumber(l: Pick<LineRecord, "candidates" | "lang">, zh: st
   const mine = [...numbersIn(zh)];
   // 「一千五」的兩種讀法只要一種對上就算
   if (!mine.length || mine.some((n) => known.has(n))) {
-    const lost = zh.replace(/(\d),(?=\d{3})/g, "$1").match(/\d+(?:\.\d+)?/g)?.map(Number).find((n) => n >= 2 && !known.has(n));
+    const lost = plainUnits(zh).match(/\d+(?:\.\d+)?/g)?.map(Number).find((n) => n >= 2 && !known.has(n));
     return lost ?? null;
   }
   return mine.find((n) => n >= 2) ?? null;
@@ -490,7 +498,8 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
   /** 一般寫法：寫好的就是原文，不寫 zh；和主稿一樣的不算改過 */
   const finishGeneral = (l: LineRecord, r: ComposedRow): LineRecord => {
     const zhLine = (l.lang ?? "zh") === "zh";
-    const text = cleanText(l.lang === "ms" ? r.text : applyVariants(zhLine ? conv(r.text) : r.text, o.variants ?? []), o.punct ?? "basic") || l.source;
+    const punct = o.punct ?? "basic";
+    const text = (zhLine ? cleanText(applyVariants(conv(r.text), o.variants ?? []), punct) : cleanForLang(r.text, punct, l.lang)) || l.source;
     const odd = r.unsure ? null : unheardNumber(l, text);
     const check = r.unsure || odd !== null;
     if (check) unsure++;
@@ -500,6 +509,8 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     return {
       ...l,
       source: text,
+      // 下載過（鎖定）才回來補寫的句子：中文行、馬來文行是照舊的字，要重新產生
+      ...(l.locked && text !== l.source ? { locked: false, zh: null, ms: null } : {}),
       status: check ? "needs_review" : "auto",
       decision: { by: "opus", picked, confidence: check ? "low" : "high", ...(check ? { reason: odd !== null ? oddReason(odd) : UNSURE } : {}) },
     };

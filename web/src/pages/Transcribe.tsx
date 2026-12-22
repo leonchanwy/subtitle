@@ -11,7 +11,7 @@ import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalCon
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
 import { COMPOSE_PLANS, createComposer, unwrittenLines } from "../lib/pipeline/compose";
 import { type FlowPlan, PLAN_LABEL, pickPlan } from "../lib/pipeline/deps";
-import { type PipelineCheckpoint, type PipelineDeps, claudeJudge, gptThird, judgeBackground, providerTranscriber, runPipeline } from "../lib/pipeline/run";
+import { type PipelineCheckpoint, type PipelineDeps, claudeJudge, finishLines, gptThird, judgeBackground, providerTranscriber, runPipeline } from "../lib/pipeline/run";
 import { loadTranscriptTraditional } from "../lib/zhConvert";
 import { buildRunResult } from "../lib/pipeline/runResult";
 import { MISSING, exportIssues, lineText, linesToSrt, lockNew } from "../lib/pipeline/lock";
@@ -32,6 +32,7 @@ import {
   PRESET_KEY,
   kindKey,
   writingOf,
+  wordingRules,
   type SegmentOptions,
   type VideoKind,
   type PresetEdits,
@@ -70,7 +71,8 @@ import {
   TranscribeError,
   chunksFor,
   getProvider,
-  isMostlyCjk,
+  isJapanese,
+  isMostlyChinese,
   promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
@@ -463,7 +465,14 @@ export default function Transcribe() {
     setFile(f);
     keepFile(f);
     const pid = normalizePresetId(w.presetId);
-    if (pid) setPresetId(pid);
+    if (pid) {
+      // 風格換了，它自己的名詞表、節目名、斷句規則也要跟著換，不然改名詞表會蓋掉原本的名單
+      setPresetId(pid);
+      setGlossaryState(loadGlossary(pid));
+      setShowState(stored<string>(showKey(pid), () => true, ""));
+      setSegOpt(metaSegment(w.runMeta ?? null) ?? optionsFromPreset(getPreset(pid), w.result?.text ?? ""));
+      if (getPreset(pid).kind !== kind) setLookState(loadLook(getPreset(pid).kind));
+    }
     setLanguage(w.language);
     if (w.mode === "rule" || w.mode === "opus") setMode(w.mode);
     setResult(w.result ?? { words: [], segments: [], text: "" });
@@ -478,6 +487,7 @@ export default function Transcribe() {
     const was = w.runMeta?.settings;
     if (Array.isArray(was?.names)) setNames((was.names as string[]).join("、"));
     if (typeof was?.topic === "string") setTopic(was.topic);
+    if (typeof was?.toTraditional === "boolean") setToTraditional(was.toTraditional);
     setEdits(w.cues);
     setDownloaded(w.downloaded);
     setResume(null);
@@ -588,7 +598,7 @@ export default function Transcribe() {
     );
     if (!r.words.length && !r.segments.length) throw new TranscribeError(`${p.short} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
     const sample = r.text || r.words.map((w) => w.text).join("");
-    if (toTraditional && (isMostlyCjk(sample) || language === MIXED)) {
+    if (toTraditional && (isMostlyChinese(sample) || language === MIXED)) {
       const wt = await convertLinesToTraditional(r.words.map((w) => w.text));
       const st = await convertLinesToTraditional(r.segments.map((s) => s.text));
       const [tt] = await convertLinesToTraditional([r.text]);
@@ -666,7 +676,7 @@ export default function Transcribe() {
         brands: brandTerms,
         replacements: rules.replacements,
         variants: variantPairs(preset.variants),
-        ...(preset.judgeRules ? { style: preset.judgeRules } : {}),
+        style: wordingRules(preset),
         writing: writingOf(preset),
         collapseRepeats: !!preset.collapseRepeats,
         scriptSummary: summary,
@@ -750,7 +760,9 @@ export default function Transcribe() {
       setProgress(0);
       const tt = await loadTraditionalConverter().catch(() => undefined);
       const composer = makeComposer();
-      const pairs = variantPairs(preset.variants);
+      // 照這份字幕當時的風格補，不是畫面上現在選的
+      const ran = getPreset(normalizePresetId(runMeta?.settings.preset) ?? presetId);
+      const pairs = variantPairs(ran.variants);
       const writing = zhMain ? "ccy" : "general";
       const out = await composer.run(episode.lines, {
         pcm,
@@ -759,8 +771,8 @@ export default function Transcribe() {
         scriptSummary: script?.summary || episode.scriptSummary,
         background: judgeBackground({ show, topic, extraPrompt, writing }),
         // 一般寫法照「轉成繁體」的設定，和第一次跑一樣
-        toTraditional: writing === "ccy" || (toTraditional && (mixed || isMostlyCjk(episode.lines.map((l) => l.source).join("")))) ? tt : undefined,
-        ...(writing === "general" ? { writing, punct: runSeg?.punct ?? preset.punct, style: preset.judgeRules } : {}),
+        toTraditional: writing === "ccy" || (toTraditional && (mixed || isMostlyChinese(episode.lines.map((l) => l.source).join("")))) ? tt : undefined,
+        ...(writing === "general" ? { writing, punct: runSeg?.punct ?? ran.punct, style: wordingRules(ran) } : {}),
         variants: pairs,
         signal: ctrl.signal,
         onProgress: (d, t) => setProgress(t ? d / t : 1),
@@ -768,7 +780,7 @@ export default function Transcribe() {
       const left = unwrittenLines(out.lines).length;
       const why = out.failures.find((f) => f.ids.length)?.message;
       // 補寫時人可能還在校對別的句子：只換還沒寫成的那幾句，時間照現在的
-      const wrote = new Map(out.lines.map((l) => [l.id, l]));
+      const wrote = new Map((writing === "ccy" ? out.lines : finishLines(out.lines, { punct: runSeg?.punct ?? ran.punct, mixed, collapse: ran.collapseRepeats, variants: pairs })).map((l) => [l.id, l]));
       setEpisode((ep) => {
         if (!ep) return ep;
         const still = new Set(unwrittenLines(ep.lines));
@@ -911,7 +923,7 @@ export default function Transcribe() {
   );
   const srt = useMemo(() => linesToSrt(exportLines, row), [exportLines, row]);
   // 交片前檢查：照這個風格的規則（CCY 長影片就是長影片字幕標準）
-  const issues = useMemo(() => (step >= PROOF ? runChecks(row === "zh" ? cues.map((c) => ({ ...c, lang: "zh" as const })) : cues, preset, { toTraditional: toTrad }) : []), [cues, row, preset, toTrad, step >= PROOF]); // eslint-disable-line react-hooks/exhaustive-deps
+  const issues = useMemo(() => (step >= PROOF ? runChecks(row === "zh" ? cues.map((c) => ({ ...c, lang: "zh" as const })) : cues, preset, { toTraditional: isJapanese(cues.map((c) => c.text).join("")) ? undefined : toTrad }) : []), [cues, row, preset, toTrad, step >= PROOF]); // eslint-disable-line react-hooks/exhaustive-deps
   const checkTimes = useMemo(() => cues.map((c) => c.start), [cues]);
 
   // 自動存檔：字幕、每句的修改、在哪一步、設定、新流程的每句一筆資料。停下來半秒就存一次
@@ -975,7 +987,8 @@ export default function Transcribe() {
   /** 交給翻譯頁：帶 SRT（原話版）、每句的語言和每句一筆資料 */
   function handToTranslate() {
     const lines = lockAll();
-    handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, newFlow && episode ? { episode: { ...episode, lines } } : undefined);
+    handOff(`${name}.srt`, linesToSrt(lines, "source"), presetId, mixed ? lines.filter((l) => l.source.trim()).map((l) => l.lang ?? "zh") : undefined, // 逐句翻譯那一頁只做中文和馬來文：CCY 或華馬混講才帶過去，其他到一般翻譯頁自己選語言
+      newFlow && episode && (mixed || ccyLong) ? { episode: { ...episode, lines } } : undefined);
   }
   /** 結果檔（測試模式下載的、整集也可以下載）：各家候選、對齊、分歧、第三家、Opus 的選擇和理由、最後原文、用量。不含任何 key */
   function downloadRunResult() {
@@ -1207,7 +1220,7 @@ export default function Transcribe() {
           <Advanced title="進階設定" summary={advSummary}>
             <h3 className="adv-title">專有名詞表（{countTerms(glossary)} 個）</h3>
             <div className="glossary-panel">
-              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，Claude 校對時也會照這些寫法改。完整寫法是「聽錯1／聽錯2=正確寫法 | 馬來文」，聽錯和馬來文都可以不寫。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
+              <p className="hint">一行一個詞。轉錄服務會優先辨認這些詞，AI 寫字幕時也會照這些寫法。完整寫法是「聽錯1／聽錯2=正確寫法 | 馬來文」，聽錯和馬來文都可以不寫。存在這台電腦的瀏覽器裡，每個風格各一份。</p>
               <div className="glossary-grid">
                 {GROUPS.map((g) => (
                   <label key={g} className="glossary-group">
@@ -1335,7 +1348,7 @@ export default function Transcribe() {
                   </div>
                 </>
               )}
-              <Field label="給 Claude 的字幕風格說明" hint="一行一條。Claude 校對時會照這些規則。">
+              <Field label="給 AI 的字幕風格說明" hint="一行一條。AI 寫字幕時會照這些規則；斷句的長短用上面的設定。">
                 <textarea rows={6} value={(loadPresetEdits(presetId).aiRules ?? preset.aiRules).join("\n")} onChange={(e) => editPreset({ aiRules: e.target.value.split("\n") })} aria-label="規則：給 Claude 的風格說明" />
               </Field>
               {preset.malay && (
@@ -1491,7 +1504,7 @@ export default function Transcribe() {
                 <li>
                   <strong>定案</strong>：
                   {composing && composeWith
-                    ? `${composeWith.label}（聽著聲音、看${compare ? "各家" : "主稿"}的寫法，直接寫出全中文版；沒把握的才請你聽）`
+                    ? `${composeWith.label}（聽著聲音、看${compare ? "各家" : "主稿"}的寫法，${writingOf(preset) === "ccy" ? "直接寫出全中文版" : "照講的語言直接寫出字幕"}；沒把握的才請你聽）`
                     : "Claude Opus（只看有疑問的句子，決定每句怎麼寫並直接套用；沒把握的才請你聽）"}
                 </li>
               </ul>

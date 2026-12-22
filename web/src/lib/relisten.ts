@@ -222,6 +222,8 @@ export class RelistenError extends Error {
 export type RelistenFailure = { segment: number; cues: number[]; kind: RelistenErrorKind; message: string };
 
 export type RelistenContext = {
+  /** 不是特定節目：不說這是馬來西亞節目，也不指定繁簡 */
+  general?: boolean;
   /** 全部字幕（挑句時用的同一份） */
   cues: ReviewedCue[];
   /** 整支影片的聲音：16kHz 單聲道（decodeToMono16k 的結果） */
@@ -280,7 +282,7 @@ export type RelistenOutcome = {
 const DEFAULT_BACKGROUND = "這是馬來西亞的華語節目，主持人和來賓以華語為主，常夾雜馬來文和英文，偶爾有福建話、廣東話的用語。";
 
 /** 給 Gemini 的規則和名單 */
-export function relistenSystemPrompt(ctx: Pick<RelistenContext, "glossary" | "episodeNames" | "terms" | "background">, brief = false): string {
+export function relistenSystemPrompt(ctx: Pick<RelistenContext, "glossary" | "episodeNames" | "terms" | "background" | "general">, brief = false): string {
   const entries = ctx.glossary ? glossaryEntries(ctx.glossary) : [];
   const fmt = (zh: string, ms: string) => (ms && ms !== zh ? `${zh}｜${ms}` : zh);
   const people = [...entries.filter((e) => e.group === "people").map((e) => fmt(e.zh, e.ms)), ...episodePairs(ctx.episodeNames ?? "").map(([zh, ms]) => fmt(zh, ms))];
@@ -288,11 +290,11 @@ export function relistenSystemPrompt(ctx: Pick<RelistenContext, "glossary" | "ep
   const misheard = entries.flatMap((e) => e.misheard.map((m) => `${m} → ${e.zh}`));
   const lines = [
     "你是字幕聽寫員，負責把一小段聲音裡指定的幾句話重新逐字聽寫。",
-    `節目背景：${DEFAULT_BACKGROUND}${ctx.background ? ctx.background.trim() : ""}`,
+    `節目背景：${ctx.general ? "以聽到的語言為準。" : DEFAULT_BACKGROUND}${ctx.background ? ctx.background.trim() : ""}`,
     "",
     "規則：",
     "1. 只依照聲音寫出實際聽到的話，逐字照講，不要潤飾、不要改成書面語、不要補上沒講的字；語氣詞照實際講的寫。",
-    "2. 華語寫成繁體中文，保留馬來西亞華語的說法。馬來文和英文照原話用拉丁字母寫，不要翻成中文，也不要音譯成中文字。",
+    ctx.general ? "2. 講什麼語言就寫什麼語言，不要翻譯，也不要音譯。" : "2. 華語寫成繁體中文，保留馬來西亞華語的說法。馬來文和英文照原話用拉丁字母寫，不要翻成中文，也不要音譯成中文字。",
     "3. 人名、品牌和專有名詞照下面名單的寫法。名單有「中文｜馬來文」兩種寫法時，講華語的句子用中文寫法，講馬來文的句子用馬來文寫法。",
     "4. 題目給的「目前的寫法」是幾家轉錄服務聽到的，可能是錯的，只能當參考，一切以聲音為準。",
     "5. 上下文的句子只用來理解意思和對齊時間，不要寫進答案；聲音前後多留的幾秒也不要寫進答案。",

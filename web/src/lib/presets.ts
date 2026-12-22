@@ -31,13 +31,16 @@ export const kindKey = (k: VideoKind) => `atsub.preset.${k}`;
 
 /**
  * 打開網站時跑一次（main.tsx）。以前沒選過風格就是 CCY 長影片，現在預設是一般長影片；
- * 以前用過這個網站的人（瀏覽器裡已經有我們存的東西）維持 CCY，不會突然變成別的風格。
+ * 以前用過這個網站的人維持 CCY，不會突然變成別的風格。
+ * used：瀏覽器的資料庫裡有沒有存檔或紀錄（key 沒勾「記住」的人，localStorage 可能是空的）。
+ * 讀不到（null）就先不決定，下次打開再說，免得把老用戶永久記成新用戶。
  */
-export function settlePreset(): void {
+export function settlePreset(used: boolean | null = false): void {
   try {
     const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? "");
     const before = keys.some((k) => k.startsWith("atsub."));
-    const long: PresetId = before ? "ccy-long" : DEFAULT_PRESET;
+    if (!before && used === null) return;
+    const long: PresetId = before || used ? "ccy-long" : DEFAULT_PRESET;
     if (localStorage.getItem(kindKey("long")) === null) {
       const now = normalizePresetId(localStorage.getItem(PRESET_KEY));
       localStorage.setItem(kindKey("long"), now === "long" || now === "ccy-long" ? now : long);
@@ -266,7 +269,7 @@ export const PRESETS: Preset[] = [
     pickLabel: "節目短片",
     desc: "只有一層對白字幕：一個畫面一行、只用全形問號、中英文之間空一格",
     source:
-      "量自最近 10 支節目短片（種族奇事 mamak 系列）的截圖，數字會有幾 px 誤差：每行平均 5.3 字、最長 12 字；字約佔畫面寬 4.3%（46 px）；中心在由上往下約 64%（y 1229）；底框不透明度約 25%。開場標題和重點字的字級沒有量。全部可以改。",
+      "量自最近 10 支節目短片的截圖，數字會有幾 px 誤差：每行平均 5.3 字、最長 12 字；字約佔畫面寬 4.3%（46 px）；中心在由上往下約 64%（y 1229）；底框不透明度約 25%。開場標題和重點字的字級沒有量。全部可以改。",
     maxChars: 12,
     idealChars: 5,
     maxDuration: 2.5,
@@ -365,6 +368,11 @@ const PUNCT_RULE: Record<PunctMode, string> = {
   keep: "保留標點",
 };
 
+/** 風格說明裡只管斷句、長短的規則：寫字幕時句子已經切好，不用送 */
+const BREAK_RULE = /每行|每句|每個畫面|一行|換行|斷句|斷開|字以內|個字|個中文字/;
+/** 寫字幕、判斷時要照的寫法規則：有專用的用專用的，沒有就用風格說明裡和斷句無關的那幾條 */
+export const wordingRules = (p: Pick<Preset, "judgeRules" | "aiRules">) => p.judgeRules ?? p.aiRules.filter((r) => !BREAK_RULE.test(r));
+
 /** 一次寫定稿照哪一套寫法 */
 export const writingOf = (p: Pick<Preset, "writing">) => p.writing ?? ("general" as const);
 
@@ -456,6 +464,12 @@ export function applyVariants(text: string, pairs: [string, string][]): string {
 
 /** 依 preset 清理標點 */
 export function cleanText(text: string, mode: PunctMode): string {
+  // 數字裡的逗號和冒號（12,000、2:30）不是標點，先換成代號，清完再放回來
+  const held = text.replace(/(\d),(?=\d{3}(?!\d))/g, "$1\ue001").replace(/(\d):(?=\d{2}(?!\d))/g, "$1\ue002");
+  return cleanMarks(held, mode).replace(/\ue001/g, ",").replace(/\ue002/g, ":");
+}
+
+function cleanMarks(text: string, mode: PunctMode): string {
   let t = text.replace(/\s+/g, " ").trim();
   if (mode === "keep") return t;
   // 英文引號換成中文引號

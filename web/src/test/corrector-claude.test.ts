@@ -84,3 +84,11 @@ describe("錯字修正用 Gemini", () => {
     expect(friendlyError(e)).toContain("API key 無效");
   });
 });
+
+describe("讀字幕檔", () => {
+  it("檔案最後沒有空行，最後一句也要讀到", async () => {
+    const { parseCues } = await import("../lib/corrector");
+    const a = "1\n00:00:00,000 --> 00:00:01,000\n第一句\n\n2\n00:00:01,000 --> 00:00:02,000\n最後一句";
+    for (const t of [a, a + "\n", a + "\n\n"]) expect(parseCues(t).map((c) => c.content)).toEqual(["第一句", "最後一句"]);
+  });
+});
