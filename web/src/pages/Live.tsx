@@ -6,7 +6,7 @@ import { Alert, CopyButton, Field, FileDrop, PageHeader, Progress, Section, open
 import { IconAlert, IconArrowRight, IconCheck, IconClapper, IconClock, IconCross, IconDownload, IconMic, IconPencil, IconPlay, IconSparkle, IconStar, IconStop, IconUpload } from "../icons";
 import { claudeLink } from "../lib/claudeClips";
 import { alignSession } from "../lib/live/align";
-import { KIND_LABEL, type Mark, type MarkKind, NOTES_FILE, type Session, type Sheet, type Take, audioName, editPrompt, handout, hms, matched, needsBackup, newSession, notesText, placedMarks, readSession, readSheet, readTime, recordedSec, safeName, sceneTime, sheetWithMarks, summary } from "../lib/live/notes";
+import { KIND_LABEL, type Mark, type MarkKind, NOTES_FILE, type Session, type Sheet, type Take, audioName, backupJson, backupName, editPrompt, editorNotes, handout, hms, matched, needsBackup, newSession, notesText, placedMarks, readSession, readSheet, readTime, recordedSec, safeName, sceneTime, sheetWithMarks, summary } from "../lib/live/notes";
 import { addMark, stamp, startRecording, stopRecording, useRecorder } from "../lib/live/recorder";
 import { addSession, dropSession, getSession, patchSession, useDetour, useSaveFailed, useSessions } from "../lib/live/sessions";
 import { addChunk, readTake, saveRest, useUnsavedTape } from "../lib/live/tape";
@@ -51,6 +51,7 @@ export default function Live() {
 
 function Start({ list, missing }: { list: Session[]; missing: boolean }) {
   const [title, setTitle] = useState("");
+  const [code, setCode] = useState("");
   const [date, setDate] = useState(today);
   const [planner, setPlanner] = useState(() => localStorage.getItem(PLANNER_KEY) ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +62,7 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
   async function begin() {
     if (!title.trim()) return;
     localStorage.setItem(PLANNER_KEY, planner.trim());
-    const s = newSession(title, date, planner);
+    const s = newSession(title, date, planner, Date.now(), code);
     await addSession(s);
     go(s.id, 1);
   }
@@ -114,6 +115,9 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
           <Field label="哪一集">
             <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="例如：種族奇事 華人年餅" autoFocus />
           </Field>
+          <Field label="影片 CODE">
+            <input type="text" value={code} onChange={(e) => setCode(e.target.value)} placeholder="RW_MY_0021，沒有就空著" />
+          </Field>
           <Field label="拍攝日期">
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </Field>
@@ -135,6 +139,7 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
                 <a href={`#/live/${encodeURIComponent(s.id)}`}>
                   <strong>{s.title}</strong>
                   <small>
+                    {s.code && `${s.code}・`}
                     {s.date}
                     {s.planner && `・${s.planner}`}・錄了 {hms(recordedSec(s))}・{summary(s)}
                   </small>
@@ -230,8 +235,8 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
         if (t.sec > 0 && (data?.length ?? 0) < t.bytes) short.push(data?.length ? `第 ${t.n} 段錄音不完整` : `第 ${t.n} 段錄音不在這台電腦`);
       }
       const warn = short.length ? `注意：${short.join("、")}。` : "";
-      const files: ZipEntry[] = [{ name: NOTES_FILE, content: JSON.stringify({ ...s, sync: undefined }, null, 1) }, { name: "現場筆記.txt", content: notesText(s) + (warn && `\n${warn}\n`) }, ...audio];
-      downloadZip(makeZip(files), `現場筆記_${safeName(s.title)}_${s.date}.zip`);
+      const files: ZipEntry[] = [{ name: NOTES_FILE, content: backupJson(s) }, { name: "現場筆記.txt", content: notesText(s) + (warn && `\n${warn}\n`) }, ...audio];
+      downloadZip(makeZip(files), backupName(s));
       if (!short.length) await patchSession(s.id, (x) => ({ ...x, backupAt: Date.now() }));
       setPacked(short.length ? { ok: false, text: `已經下載，但是${warn}其他都在。` } : { ok: true, text: "下載好了。請放進這一集的 Drive 資料夾；剪輯做好 1A 之後，再回來對時間。" });
     } catch (e) {
@@ -255,6 +260,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
         </a>
         <strong>{s.title}</strong>
         <small>
+          {s.code && `${s.code}・`}
           {s.date}
           {s.planner && `・${s.planner}`}
         </small>
@@ -278,7 +284,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       {step === 1 && <Record s={s} />}
       {step === 2 && <WrapUp s={s} save={saveButton(true)} />}
       {step === 3 && <Align s={s} file={full} job={job} error={alignError} onFile={(f) => void align(f)} />}
-      {step === 4 && <Write s={s} sheet={sheet} onSheet={setSheet} />}
+      {step === 4 && <Write s={s} sheet={sheet} onSheet={setSheet} save={saveButton(false)} />}
     </>
   );
 }
@@ -556,7 +562,7 @@ function Align({ s, file, job, error, onFile }: { s: Session; file: File | null;
   return (
     <>
       <Section title="放 1A 進來">
-        <FileDrop accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.mov" label="1A 的聲音" hint="在 Premiere 打開 1A，從開頭到結尾只匯出聲音（MP3 就可以）" file={file} onFile={onFile} />
+        <FileDrop accept="audio/*,video/*,.mp3,.wav,.m4a,.mp4,.mov" label="1A 的聲音" hint="在 Premiere 打開整場的時間軸（1A 或 speaker cut），從開頭到結尾只匯出聲音（MP3 就可以）" file={file} onFile={onFile} />
         {job && <Progress value={job.value} label={job.label} />}
         {error && (
           <Alert kind="error">
@@ -616,7 +622,7 @@ function Marks({ s, file }: { s: Session; file: File | null }) {
 
 // ---------- 4 寫腳本 ----------
 
-function Write({ s, sheet, onSheet }: { s: Session; sheet: string; onSheet: (v: string) => void }) {
+function Write({ s, sheet, onSheet, save }: { s: Session; sheet: string; onSheet: (v: string) => void; save: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   /** 人填的「那裡是 1A 的幾分幾秒」 */
@@ -657,8 +663,19 @@ function Write({ s, sheet, onSheet }: { s: Session; sheet: string; onSheet: (v: 
         </button>
       </Section>
     );
+  const marked = s.marks.length > 0 || Object.values(s.wrap).some((v) => v.trim());
   return (
     <>
+      <Section title="交給剪輯師">
+        <p>剪輯師用 Premiere 外掛做剪輯腳本、挑初稿的時候，把這段一起貼給 Claude。AI 只看逐字稿，看不出哪裡好笑。</p>
+        <div className="actions">
+          <CopyButton text={editorNotes(s)} label="複製現場筆記" />
+          {needsBackup(s) && save}
+        </div>
+        {needsBackup(s) && <p className="hint">備份請再下載一次，放進這一集的 Drive 資料夾（裡面多了 1A 的時間）。片子剪完就能自動算出，你按的星星最後留下幾成。</p>}
+        {!marked && <p className="hint">這一場還沒有星星、評論或總結。</p>}
+      </Section>
+      <h2 className="live-or">或者，自己有文字稿</h2>
       <Section step={1} title="放文字稿">
         <FileDrop compact accept={`${SCRIPT_ACCEPT.replace(",.pdf", "")},.srt`} label="文字稿或字幕檔" hint="Google 文件請下載成 Word（.docx）；也可以貼在下面" file={null} onFile={(f) => void read(f)} />
         <textarea className="live-sheet" rows={6} value={sheet} onChange={(e) => setSheet(e.target.value)} placeholder="或把文字稿貼在這裡（要有時間，例如 0213）" aria-label="文字稿" />

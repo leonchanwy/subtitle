@@ -45,7 +45,7 @@ export async function alignSession(s: Session, file: File, onProgress: (value: n
     }
     if (!out.length) throw new Error("這台電腦找不到這一場的錄音。錄音只存在當時那台電腦，請用「帶走」匯出的檔案。");
     if (!out.some((t) => t.result.segments.length)) throw new Error("對不上：這個檔案和現場錄音沒有一樣的聲音。請確認是同一場的 1A，而且匯出時有聲音。");
-    return { fullName: file.name, fullSec, takes: out };
+    return { fullName: file.name, fullSec, at: Date.now(), takes: out };
   } finally {
     w.close();
   }
