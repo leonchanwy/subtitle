@@ -7,23 +7,30 @@ import { IconDownload, IconPlay, IconScissors, IconSparkle } from "../icons";
 import { claudeLink, clipsPrompt } from "../lib/claudeClips";
 import { aboutUsd } from "../lib/cost";
 import { friendlyError } from "../lib/llm";
-import { type Highlight, findHighlights, cutsOf, highlighterFor, highlightsText, lengthOf, settle, timecode } from "../lib/pipeline/highlights";
+import { embedWith, forecastUsd, usePastShorts } from "../lib/pastShorts";
+import { FORECAST_MODEL, forecast } from "../lib/pipeline/forecast";
+import { type Highlight, cutsOf, findHighlights, highlighterFor, highlightsText, lengthOf, linesIn, settle, timecode } from "../lib/pipeline/highlights";
+import { defaultAsk } from "../lib/pipeline/translate";
 import { formatClock } from "../lib/ranges";
 import { type ZipEntry, makeZip } from "../lib/zip";
 import ClipCut from "./ClipCut";
 
 type Cue = { start: number; end: number; text: string };
 
-/** 正在挑的工作放在元件外面：挑到一半換頁、換步驟，回來還在 */
-type Job = { busy: boolean; error: string | null; found: Highlight[] | null };
-const IDLE: Job = { busy: false, error: null, found: null };
+/** 正在做的工作放在元件外面：挑到一半換頁、換步驟，回來還在。run 是第幾次，被新的一次取代就不算 */
+type Job = { run: number; stage: "find" | "guess" | null; error: string | null; found: Highlight[] | null };
+const IDLE: Job = { run: 0, stage: null, error: null, found: null };
+let runs = 0;
 const jobs = new Map<string, Job>();
+/** 畫面上現在的清單：猜的時候人可能又改了，要合進最新的 */
+const latest = new Map<string, Highlight[]>();
 export const fileKey = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
 const watchers = new Set<() => void>();
 const setJob = (id: string, job: Job) => {
   jobs.set(id, job);
   watchers.forEach((f) => f());
 };
+const patchJob = (id: string, p: Partial<Job>) => setJob(id, { ...(jobs.get(id) ?? IDLE), ...p });
 const watch = (f: () => void) => {
   watchers.add(f);
   return () => watchers.delete(f);
@@ -40,7 +47,7 @@ export function useHighlightJob(id: string, onFound: (h: Highlight[]) => void) {
   useEffect(() => {
     if (!found) return;
     onFound(found);
-    setJob(id, IDLE);
+    patchJob(id, { found: null });
   }, [found]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
@@ -98,18 +105,49 @@ export default function HighlightsPanel({
     setSent(null);
   }, [titles]);
 
+  if (found) latest.set(id, found);
+  const busy = job.stage !== null;
+  const past = usePastShorts();
+  const canGuess = !!past && !!keys.openai;
+
   async function run() {
-    if (!finder || jobs.get(id)?.busy) return;
+    if (!finder || jobs.get(id)?.stage) return;
     if (found?.some((h) => h.ai || h.picked) && !window.confirm("重新挑會換掉現在這幾支，勾過、改過的都會不見。要重新挑嗎？")) return;
-    const mine: Job = { ...IDLE, busy: true };
-    setJob(id, mine);
-    const done = (job: Job) => jobs.get(id) === mine && (setJob(id, job), true);
+    const n = ++runs;
+    setJob(id, { run: n, stage: "find", error: null, found: null });
+    const alive = () => jobs.get(id)?.run === n;
     try {
       const list = await findHighlights(cues, { ask: finder.ask(), ccy });
-      if (!done({ ...IDLE, found: list })) return;
+      if (!alive()) return;
       save(list);
+      latest.set(id, list);
+      patchJob(id, { found: list, stage: canGuess ? "guess" : null });
+      if (canGuess) await guess(list, n);
     } catch (e) {
-      done({ ...IDLE, error: friendlyError(e) });
+      if (alive()) patchJob(id, { stage: null, error: friendlyError(e) });
+    }
+  }
+
+  /** 和頻道以前的短片比。挑好的已經存了，這一步失敗不影響 */
+  async function guess(list: Highlight[], n = ++runs) {
+    if (!past || !keys.openai) return;
+    patchJob(id, { run: n, stage: "guess", error: null });
+    const alive = () => jobs.get(id)?.run === n;
+    try {
+      const got = await forecast(
+        list.map((h) => ({ title: h.title, text: linesIn(cues, h, false).map((l) => l.text).join(" ") })),
+        past,
+        { embed: embedWith(keys.openai, past), ask: defaultAsk({ apiKey: keys.openai, provider: "OpenAI", model: FORECAST_MODEL, reasoningEffort: "low" }) },
+      );
+      if (!alive()) return;
+      const next = (latest.get(id) ?? list).map((h) => {
+        const g = got[list.findIndex((x) => x.title === h.title)];
+        return g ? { ...h, guess: g } : h;
+      });
+      save(next);
+      patchJob(id, { found: next, stage: null });
+    } catch (e) {
+      if (alive()) patchJob(id, { stage: null, error: `短片挑好了，但和以前的短片比沒有成功：${friendlyError(e)}` });
     }
   }
 
@@ -152,23 +190,36 @@ export default function HighlightsPanel({
           挑短片
         </h3>
         {found?.length ? (
-          <button className="link-btn" onClick={() => void run()} disabled={job.busy || !finder}>
-            {job.busy ? "正在重新挑…" : "重新挑"}
+          <button className="link-btn" onClick={() => void run()} disabled={busy || !finder}>
+            {job.stage === "find" ? "正在重新挑…" : "重新挑"}
           </button>
         ) : null}
       </div>
       {job.error && <Alert kind="error">{job.error}</Alert>}
       {!found?.length ? (
         <>
-          <button className="btn big" onClick={() => void run()} disabled={job.busy || !finder}>
-            {job.busy ? <span className="spinner" aria-hidden /> : <IconScissors size={22} />}
-            {job.busy ? "正在看整集，約 15 秒…" : "找出適合剪短片的片段"}
+          <button className="btn big" onClick={() => void run()} disabled={busy || !finder}>
+            {busy ? <span className="spinner" aria-hidden /> : <IconScissors size={22} />}
+            {busy ? "正在看整集，約 15 秒…" : "找出適合剪短片的片段"}
           </button>
           <small>{finder ? `AI 看整集字幕，挑出來、拼好給你看。${aboutUsd(finder.estimate(cues))}。` : "要先填 OpenAI 或 Gemini 的 key。"}</small>
         </>
       ) : (
         <>
           <p className="hint">AI 挑了 {found.length} 支，越前面越有把握。按 ▶ 看它怎麼拼，不要的句子點掉。</p>
+          {job.stage === "guess" ? (
+            <p className="hint" role="status">
+              <span className="spinner" aria-hidden /> 正在和{past?.name}以前的 {past?.list.length} 支短片比…
+            </p>
+          ) : found.some((h) => h.guess) ? (
+            <p className="hint">「看好」是和頻道以前的短片比出來的，50 是平常。只能參考：兩支猜哪支比較紅，猜對 64%。</p>
+          ) : (
+            canGuess && (
+              <button className="link-btn" onClick={() => void guess(found)}>
+                和以前的短片比，猜哪支會紅（{aboutUsd(forecastUsd(found.length))}）
+              </button>
+            )
+          )}
           <ol>
             {found.map((h, k) => {
               const cuts = cutsOf(h, true);
@@ -178,7 +229,10 @@ export default function HighlightsPanel({
                     <IconPlay size={18} />
                   </button>
                   <div>
-                    <strong>{h.title}</strong>
+                    <strong>
+                      {h.title}
+                      {h.guess && <span className={`guess${h.guess.score >= 60 ? " hot" : ""}`}>看好 {h.guess.score}</span>}
+                    </strong>
                     <small>
                       {formatClock(h.start)}–{formatClock(h.end)}（{cuts.length > 1 && `留 ${cuts.length} 段，`}
                       {Math.round(lengthOf(h))} 秒）{h.why && ` · ${h.why}`}
@@ -197,7 +251,27 @@ export default function HighlightsPanel({
                   ) : (
                     <CopyButton small text={timecode(h.start)} label="複製時間" title={`${timecode(h.start)}，貼進 Premiere 就會跳到這裡`} />
                   )}
-                  {open?.k === k && <ClipCut key={open.n} file={file} cues={cues} h={h} onChange={(x) => change(k, x)} />}
+                  {open?.k === k && (
+                    <ClipCut key={open.n} file={file} cues={cues} h={h} onChange={(x) => change(k, x)}>
+                      {h.guess && (
+                        <div className="like">
+                          <p>以前類似的短片</p>
+                          {h.guess.like.map((p, i) => (
+                            <p key={i}>
+                              <b>贏過 {Math.round(p.score)}%</b>{" "}
+                              {p.url ? (
+                                <a href={p.url} target="_blank" rel="noreferrer">
+                                  {p.title}
+                                </a>
+                              ) : (
+                                p.title
+                              )}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </ClipCut>
+                  )}
                 </li>
               );
             })}

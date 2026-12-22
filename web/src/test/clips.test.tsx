@@ -14,6 +14,8 @@ const PICK = [{ parts: [{ from: 10, to: 15 }, { from: 18, to: 20 }], title: "第
 let box: HTMLDivElement;
 let root: Root;
 let asked: string[] = [];
+/** 猜會不會紅：叫 go 才回來 */
+let guess: { fail?: boolean; hold?: Promise<void> } = {};
 const text = () => box.textContent ?? "";
 const nap = (ms = 30) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 const wait = async (f: () => unknown, what: string) => {
@@ -35,6 +37,7 @@ const go = async (hash: string) =>
     window.location.hash = hash;
     window.dispatchEvent(new HashChangeEvent("hashchange"));
   });
+const go2 = go;
 const titles = () => Array.from(box.querySelectorAll(".highlights li strong")).map((x) => x.textContent);
 
 beforeEach(async () => {
@@ -43,8 +46,17 @@ beforeEach(async () => {
   setKey("openai", "sk-test");
   URL.createObjectURL = (() => "blob:x") as never;
   URL.revokeObjectURL = () => {};
-  vi.stubGlobal("fetch", async (_: unknown, init: RequestInit) => {
-    asked.push(String(init.body));
+  guess = {};
+  vi.stubGlobal("fetch", async (url: unknown, init: RequestInit) => {
+    const body = String(init.body);
+    const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+    if (String(url instanceof Request ? url.url : url).includes("/embeddings")) return json({ object: "list", data: (JSON.parse(body).input as string[]).map((_, index) => ({ object: "embedding", index, embedding: [index ? 0 : 1, index, 0] })), model: "m", usage: {} });
+    if (body.includes("你要猜")) {
+      await guess.hold;
+      if (guess.fail) return json({ error: { message: "Incorrect API key provided", code: "invalid_api_key" } }, 401);
+      return json({ id: "c", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({ scores: [{ id: 0, score: 81 }, { id: 1, score: 35 }] }) }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+    }
+    asked.push(body);
     return new Response(JSON.stringify({ id: "c", object: "chat.completion", model: "m", choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({ clips: PICK }) }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }), { headers: { "content-type": "application/json" } });
   });
   box = document.createElement("div");
@@ -111,6 +123,42 @@ describe("獨立的挑短片頁", () => {
     await put(new File([srt(90)], "c.srt"));
     await wait(() => btn("找出適合剪短片的片段"), "新的一份還沒挑");
     expect(box.querySelector(".alert.error")).toBeNull();
+  });
+
+  it("放了頻道成績：挑好就先看得到，接著標出看好幾分和以前類似的；等的時候改的不會被蓋掉；失敗不影響挑好的", async () => {
+    const scores = JSON.stringify({ format: "atsub-past-shorts", version: 1, name: "西西歪", until: "2026-12-10", model: "m", dims: 3, rows: [["移民官查護照", "2026-01-01", 80, "https://y/1"], ["印度人的家", "2026-01-02", 97, null]], vectors: btoa(String.fromCharCode(127, 0, 0, 0, 127, 0)) });
+    await put(new File(["{}"], "錯的.json"));
+    await wait(() => text().includes("不是頻道成績檔"), "說不對");
+    await put(new File([scores], "成績.json"));
+    await wait(() => text().includes("西西歪 2 支短片，到 2026-12-10"), "放好");
+    await put(new File([srt(120)], "新的一集.srt"));
+    let go = () => {};
+    guess.hold = new Promise<void>((r) => (go = r));
+    await click("CCY 節目");
+    await click("找出適合剪短片的片段");
+    await wait(() => titles().length === 2 && text().includes("正在和西西歪以前的 2 支短片比"), "挑好、還在比");
+    await act(async () => box.querySelector<HTMLInputElement>('[aria-label="要剪「第二支」"]')!.click());
+    await act(async () => go());
+    await wait(() => text().includes("看好 81"), "比好");
+    expect(titles()).toEqual(["第一支看好 81", "第二支看好 35"]);
+    expect(box.querySelector<HTMLInputElement>('[aria-label="要剪「第二支」"]')!.checked).toBe(true);
+    await act(async () => box.querySelector<HTMLButtonElement>(".play")!.click());
+    expect(box.querySelector(".like")!.textContent).toContain("贏過 80% 移民官查護照");
+    // 重開還在，不用再比
+    await go2("#/history");
+    await go2("#/clips");
+    await wait(() => text().includes("看好 81"), "還在");
+    // 比的時候出錯：挑好的留著，可以再按
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    guess = { fail: true };
+    await click("重新挑");
+    await wait(() => text().includes("短片挑好了，但和以前的短片比沒有成功"), "說清楚");
+    expect(titles()).toEqual(["第一支", "第二支"]);
+    guess = {};
+    await click("和以前的短片比，猜哪支會紅");
+    await wait(() => text().includes("看好 81"), "再按就好");
+    await click("拿掉");
+    await wait(() => text().includes("放一次，AI 會和以前的短片比"), "拿掉了");
   });
 
   it("以前在這裡做好的長片可以直接用，挑過的也帶過來；短片不列", async () => {

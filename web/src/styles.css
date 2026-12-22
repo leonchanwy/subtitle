@@ -3557,6 +3557,31 @@ button.watch-line:hover {
   margin: 0;
   accent-color: var(--accent);
 }
+.highlights .guess {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.highlights .guess.hot {
+  background: var(--accent);
+  color: #fff;
+}
+.like {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.like p {
+  margin: 0 0 4px;
+}
+.like p:first-child {
+  color: var(--muted);
+}
 .clip-pick {
   display: flex;
   flex-wrap: wrap;
