@@ -192,9 +192,9 @@ export function parsePairs(text: string): [string, string][] {
     .map((p) => [p[0], p[1] || p[0]] as [string, string]);
 }
 
-/** 這一集的人名：逗號、頓號或換行分隔；可以寫成「中文名|馬來文名」 */
+/** 這一集的人名：逗號、頓號或換行分隔；可以寫成「中文名|馬來文名」。同一個名字填兩次只算一個 */
 export function episodeNames(raw: string): string[] {
-  return episodePairs(raw).map(([zh]) => zh);
+  return [...new Set(episodePairs(raw).map(([zh]) => zh))];
 }
 
 export function episodePairs(raw: string): [string, string][] {
