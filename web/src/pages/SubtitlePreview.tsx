@@ -41,7 +41,7 @@ import {
   toggleMark,
 } from "../lib/proofread";
 import { LANG_LABEL, LANG_NAME, nextLang } from "../lib/lang";
-import { hasRows, pullSub, pushSub, rowsText, splitFromSub } from "../lib/twoRows";
+import { hasRows, isBlank, pullSub, pushSub, rowsText, splitFromSub } from "../lib/twoRows";
 import { breakpoints, detectCuts, searchRanges, snapToCuts } from "../lib/shotcut";
 import { etaText, readyFor, scannedSeconds, snapWithTable } from "../lib/cutscan";
 import type { CutScanView } from "../lib/useCutScan";
@@ -842,7 +842,8 @@ export default function SubtitlePreview({
     if (e.key === "Backspace" && !mod && start === 0 && end === 0) {
       // 按住倒退鍵清空這一句：清完就停，要放開再按一次才併到上一句，不然會一路吃掉前面好幾句
       if (e.repeat) return e.preventDefault();
-      if (sub ? moveSub(i, null) : joinWithPrev(i)) e.preventDefault();
+      // 第二行空的沒有東西可以收；兩行都空了就整句拿掉
+      if (sub ? moveSub(i, null) || (isBlank(cues[i]) && joinWithPrev(i)) : joinWithPrev(i)) e.preventDefault();
       return;
     }
     if (e.key === "Delete" && start === end && pos === len && i + 1 < cues.length) {

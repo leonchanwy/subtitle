@@ -78,6 +78,9 @@ describe("人名、店名", () => {
       if (kl[0].sub[at - 1] !== " ") continue;
       expect(pullSub(pushSub(kl, 0, at)!, 1)!.cues[0].sub).toBe(kl[0].sub);
     }
+    // 名牌、引號、省略號後面的字：切開再接回來要一模一樣
+    for (const s of ["Saya tengok dekat TikTok", "Macam WhatsApp juga", "Kita ada satu ‘dark cuisine’ di sini", 'Cakap "tolong ikuti kami" sahaja', "Hubungan China-Malaysia baik", "Hmm... ya betul", "Ini tahun ke-9 kami", "Naik kereta KFC itu"])
+      for (let p = 1; p < 100; p++) expect(joinSub(...splitSub(s, p / 100))).toBe(s);
     expect(joinSub("Dia belanja saya kopi", "Genting pun seronok")).toBe("Dia belanja saya kopi Genting pun seronok");
   });
   it("馬來文行裡夾著中文店名：照單字切，不會把字切成兩半", () => {

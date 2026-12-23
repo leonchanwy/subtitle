@@ -20,7 +20,7 @@ export function toRows<T extends Rows>(cues: T[]): T[] {
   });
 }
 
-const FIRST = /^["“'‘(]*(\p{L}[\p{L}'’-]*)/u;
+const FIRST = /^["“'‘(]*(\p{L}+(?:['’-]\p{L}+)*)/u;
 const upFirst = (s: string) => s.replace(/^["“'‘(]*\p{Ll}/u, (m) => m.toUpperCase());
 /** 行裡面一律大寫的字：只出現過一次也不能改成小寫 */
 const PROPER = new Set("malaysia melayu cina india islam hindu buddha kristian tamil inggeris mandarin singapura indonesia thailand taiwan jepun korea kuala lumpur putrajaya penang pinang ipoh melaka johor klang selangor perak kedah perlis kelantan terengganu pahang sabah sarawak labuan genting langkawi cameron isnin selasa rabu khamis jumaat sabtu ahad januari februari mac april mei jun julai ogos september oktober november disember ramadan raya deepavali krismas".split(" "));
@@ -83,9 +83,11 @@ export function joinSub(a: string, b: string, all: Rows[] = []): string {
   const [x, y] = [a.trim(), b.trim()];
   if (!x || !y) return x || y;
   if (HAN.test([...x].at(-1)!) && HAN.test([...y][0])) return x + y;
-  const head = /^\p{Lu}[\p{Ll}'’-]+/u.exec(y)?.[0];
-  const next = head && !/[.?!…]["”']?$/.test(x) && onlyHead(head, all) ? y[0].toLowerCase() + y.slice(1) : y;
-  return `${x} ${next}`;
+  const word = FIRST.exec(y)?.[1] ?? "";
+  // 只有「第一個字母大寫、其他小寫」的才可能是因為在行首；TikTok、KFC、China-Malaysia 不動
+  const plain = /^\p{Lu}[\p{Ll}'’]*(-[\p{Ll}'’]+)*$/u.test(word);
+  const lower = plain && (middle.get(word.toLowerCase()) === "lower" || (word.length > 1 && !/[.?!…]["”']?$/.test(x) && onlyHead(word, all)));
+  return `${x} ${lower ? y.replace(word, word[0].toLowerCase() + word.slice(1)) : y}`;
 }
 
 /** 游標在第二行：第二行照游標切，上面那行照長度跟著切。回傳上面那行切在第幾個字、第二行的兩半；切不開就 null */
