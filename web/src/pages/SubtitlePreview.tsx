@@ -41,7 +41,7 @@ import {
   toggleMark,
 } from "../lib/proofread";
 import { LANG_LABEL, LANG_NAME, nextLang } from "../lib/lang";
-import { hasRows, pullSub, pushSub, rowsText } from "../lib/twoRows";
+import { hasRows, pullSub, pushSub, rowsText, splitFromSub } from "../lib/twoRows";
 import { breakpoints, detectCuts, searchRanges, snapToCuts } from "../lib/shotcut";
 import { etaText, readyFor, scannedSeconds, snapWithTable } from "../lib/cutscan";
 import type { CutScanView } from "../lib/useCutScan";
@@ -155,6 +155,8 @@ const WATCH_ACTIONS: ReadonlySet<Action> = new Set<Action>(["undo", "redo", "spe
 type View = "check" | "medium" | "all";
 /** 正在改哪一行：sub 是雙語字幕的第二行 */
 type Row = "text" | "sub";
+/** 游標在第幾個字 */
+const caretAt = (el: HTMLInputElement) => [...el.value.slice(0, el.selectionStart ?? 0)].length;
 
 export default function SubtitlePreview({
   file,
@@ -335,7 +337,7 @@ export default function SubtitlePreview({
   const [stored, setStored] = useState<StoredShortcuts | null>(() => loadShortcuts());
   const [kysError, setKysError] = useState<string | null>(null);
   const bindings: Bindings = stored?.bindings ?? DEFAULT_BINDINGS;
-  const caret = useRef<{ i: number; pos: number } | null>(null);
+  const caret = useRef<{ i: number; pos: number; row: Row } | null>(null);
   /** 正在打字的那一句；null = 瀏覽（用快捷鍵） */
   const [typing, setTyping] = useState<number | null>(null);
   /** 正在打的是雙語字幕的第二行 */
@@ -697,12 +699,17 @@ export default function SubtitlePreview({
     setGlossHint(onAddGlossary && row === "text" ? suggestGlossary(from, to, glossary) : null);
   }
   /** 離開一句時才比較有沒有改，打字途中不跳提示；切開或合併了就不算改字。人改過的字就是確認過了 */
-  function finishTyping(i: number) {
+  function noteTyped(i: number): boolean {
     const f = focusText.current;
     focusText.current = null;
     const now = cuesRef.current;
-    if (!f || f.i !== i || now.length !== f.count || !now[i] || now[i].start !== f.start || (now[i][f.row] ?? "") === f.text) return;
+    if (!f || f.i !== i || now.length !== f.count || !now[i] || now[i].start !== f.start || (now[i][f.row] ?? "") === f.text) return false;
     noteCorrection(i, f.text, now[i][f.row] ?? "", f.row);
+    return true;
+  }
+  function finishTyping(i: number) {
+    if (!noteTyped(i)) return;
+    const now = cuesRef.current;
     if (!needsCheck(now[i]) && !now[i].confidence) return;
     const next = now.slice();
     next[i] = confirmCue(now[i]);
@@ -770,6 +777,8 @@ export default function SubtitlePreview({
     const a = cues[i - 1];
     const b = cues[i];
     const m = mergeCues(a, b, cues);
+    // 上面那格已經刪光、又按一次倒退：這句不要了，第二行不要黏到上一句
+    if (!b.text.trim() && m.sub !== undefined) m.sub = a.sub ?? "";
     const next = cues.slice();
     next.splice(i - 1, 2, { ...m, review: a.review ?? b.review, ...conf(a, b), ...(a.marked || b.marked ? { marked: true } : {}), ...(a.speaker ? { speaker: a.speaker } : {}) });
     commit(next);
@@ -789,6 +798,8 @@ export default function SubtitlePreview({
     const back = pos === null ? pullSub(cues, i) : null;
     const next = pos === null ? back?.cues : pushSub(cues, i, pos);
     if (!next) return false;
+    // 自己打的字先記下來；搬過來搬過去的不是改字，不要記
+    noteTyped(i);
     commit(next);
     const to = pos === null ? i - 1 : i + 1;
     setSelected(to);
@@ -811,7 +822,8 @@ export default function SubtitlePreview({
     }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      if (sub && start === end && pos < len) moveSub(i, pos);
+      // 按住不放、游標在最前面：只往下一句走，不要把後面每一句的第二行一路推走
+      if (sub && start === end && pos > 0 && pos < len && !e.repeat) moveSub(i, pos);
       else if (!sub && start === end && pos > 0 && pos < len) splitAt(i, pos);
       else if (view !== "all" && queue.includes(i)) nextInQueue(i);
       else if (i + 1 < cues.length) {
@@ -874,8 +886,11 @@ export default function SubtitlePreview({
     }
     if (mod && (e.key === "z" || e.key === "Z")) {
       e.preventDefault();
+      // 沒有東西可以退：游標留在原地。先記下來的話，等下點別句會被拉回這裡
+      const to = history.current[e.shiftKey ? "redo" : "undo"].at(-1);
+      if (!to) return;
       run(e.shiftKey ? "redo" : "undo");
-      pendingFocus.current = { i: Math.min(i, cuesRef.current.length - 1), pos, row };
+      pendingFocus.current = { i: Math.min(i, to.length - 1), pos, row };
       return;
     }
     if (mod && e.key === "y") {
@@ -905,9 +920,12 @@ export default function SubtitlePreview({
   }
   function splitAtCaret(i: number) {
     const c = cues[i];
-    const at = caret.current?.i === i ? caret.current.pos : Math.ceil([...c.text].length / 2);
-    const r = splitSpoken(c, at, words, cutScan?.table?.cuts);
+    const here = caret.current?.i === i ? caret.current : null;
+    const bySub = here?.row === "sub" ? splitFromSub(c, here.pos) : null;
+    if (here?.row === "sub" && !bySub) return;
+    const r = splitSpoken(c, bySub?.at ?? here?.pos ?? Math.ceil([...c.text].length / 2), words, cutScan?.table?.cuts);
     if (!r) return;
+    if (bySub) r.forEach((x, k) => (x.sub = bySub.sub[k]));
     const next = cues.slice();
     const keep = { ...(c.marked ? { marked: true } : {}), ...(c.speaker ? { speaker: c.speaker } : {}) };
     next.splice(i, 1, ...r.map((x) => ({ ...x, ...keep })));
@@ -1939,7 +1957,7 @@ export default function SubtitlePreview({
                     onKeyDown={(e) => onLineKey(e, i)}
                     onChange={(e) => edit(i, e.target.value)}
                     onSelect={(e) => {
-                      caret.current = { i, pos: [...e.currentTarget.value.slice(0, e.currentTarget.selectionStart ?? 0)].length };
+                      caret.current = { i, pos: caretAt(e.currentTarget), row: "text" };
                     }}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1966,6 +1984,9 @@ export default function SubtitlePreview({
                       }}
                       onKeyDown={(e) => onLineKey(e, i, "sub")}
                       onChange={(e) => edit(i, e.target.value, "sub")}
+                      onSelect={(e) => {
+                        caret.current = { i, pos: caretAt(e.currentTarget), row: "sub" };
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (i !== active) seekTo(cues[i].start + 0.01);

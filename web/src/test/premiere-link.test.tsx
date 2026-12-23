@@ -319,6 +319,58 @@ describe("從 Premiere 打開", () => {
     expect(panel.posts[1].srt).toContain("真的超好吃\nMemang sedap gila\n");
   });
 
+  it("雙語字幕：按住 Enter、搬字、刪光一句、按剪刀、多按復原，第二行都不會跑掉", async () => {
+    const cues = Array.from({ length: 6 }, (_, i) => ({ start: i * 2, end: i * 2 + 2, text: `第${i + 1}句中文在這裡\nAyat nombor ${i + 1} dalam bahasa` }));
+    panel.job = { ...JOB, from: "timeline", words: [], cuts: [], cues };
+    await open();
+    await wait(() => !!line(1));
+    const sub = (n: number) => container.querySelector<HTMLInputElement>(`input[aria-label="第 ${n} 句的第二行"]`)!;
+    const subs = () => [1, 2, 3, 4, 5, 6, 7].flatMap((n) => (sub(n) ? [sub(n).value] : []));
+    const start = subs();
+    const key = (el: Element, k: string, more: KeyboardEventInit = {}) => act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more })));
+    const at = (el: HTMLInputElement, k: number) => act(async () => (el.focus(), el.setSelectionRange(k, k), void el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))));
+
+    // 按住 Enter：只推一次
+    await at(sub(1), 12);
+    await key(sub(1), "Enter");
+    for (let i = 0; i < 8; i++) await key(document.activeElement!, "Enter", { repeat: true });
+    expect(subs()).toEqual(["Ayat nombor", "1 dalam bahasa ayat nombor 2 dalam bahasa", ...start.slice(2)]);
+    await key(document.activeElement!, "z", { metaKey: true });
+    expect(subs()).toEqual(start);
+    // 推下去又收回來：沒有打字，不算改字
+    await at(sub(1), 12);
+    await key(sub(1), "Enter");
+    await key(sub(2), "z", { metaKey: true });
+    expect(text()).not.toContain("這次改了");
+
+    // 多按一次復原，再點別句：游標不會被拉回來
+    await at(line(1), 2);
+    await key(line(1), "z", { metaKey: true });
+    await at(line(4), 1);
+    await type(line(4), "第四句改過");
+    expect(document.activeElement).toBe(line(4));
+
+    // 最後一句切開後復原：游標還在字裡面
+    await at(line(6), 3);
+    await key(line(6), "Enter");
+    expect(subs()).toHaveLength(7);
+    await key(line(7), "z", { metaKey: true });
+    expect(subs()).toHaveLength(6);
+    expect(document.activeElement).toBe(line(6));
+
+    // 上面刪光、再按一次倒退：那句不要了，馬來文不會黏到上一句
+    await type(line(3), "");
+    await at(line(3), 0);
+    await key(line(3), "Backspace");
+    expect(subs()).toEqual([start[0], start[1], start[3], start[4], start[5]]);
+
+    // 剪刀：照下面那行的游標切
+    await at(sub(1), 5);
+    await press(container.querySelector<HTMLElement>('[data-i="0"] button[aria-label="拆開"]')!);
+    expect(subs().slice(0, 2)).toEqual(["Ayat", "Nombor 1 dalam bahasa"]);
+    expect(line(1).value + line(2).value).toBe("第1句中文在這裡");
+  });
+
   it("雙語的短片：預覽兩行都看得到；只排一行的字卡包不給", async () => {
     panel.job = { ...JOB, from: "timeline", vertical: true, seconds: 60, words: [], cuts: [], cues: [{ start: 0, end: 2, text: "我們去夜市\nKami pergi pasar malam" }, { start: 2, end: 3, text: "真的很好吃\nMemang sedap" }] };
     await open();

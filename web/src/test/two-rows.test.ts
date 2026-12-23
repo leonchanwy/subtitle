@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { mergeCues, splitCue } from "../lib/presets";
 import { splitSpoken } from "../lib/splitTime";
 import { cuesToSrt } from "../lib/transcribe";
-import { hasRows, isBlank, joinSub, pullSub, pushSub, rowsText, splitSub, toRows } from "../lib/twoRows";
+import { hasRows, isBlank, joinSub, pullSub, pushSub, rowsText, splitFromSub, splitSub, toRows } from "../lib/twoRows";
 import { savedSrt, textOf } from "../lib/workSrt";
 import { splitCueAt } from "../pages/SubtitlePreview";
 
@@ -63,6 +63,33 @@ describe("切開、合併", () => {
     expect(joinSub("", "Memang", all)).toBe("Memang");
     expect(joinSub("很好吃", "我還要")).toBe("很好吃我還要");
     expect("sub" in mergeCues({ start: 0, end: 1, text: "對" }, { start: 1, end: 2, text: "啊" })).toBe(false);
+  });
+});
+
+describe("人名、店名", () => {
+  it("切開、推下去再收回來：本來在中間就大寫的，不會變小寫", () => {
+    const c = { start: 0, end: 4, text: "昨天我在檳城遇到阿末他很開心", sub: "Semalam di Penang saya jumpa Ahmad dia gembira" };
+    for (let at = 1; at < [...c.text].length; at++) {
+      const [a, b] = splitCue(c, at)!;
+      expect(mergeCues(a, b, [a, b]).sub).toBe(c.sub);
+    }
+    const kl = [{ text: "我們去吉隆坡吃", sub: "Kami pergi ke Kuala Lumpur untuk makan" }, { text: "", sub: "" }];
+    for (let at = 1; at < kl[0].sub.length; at++) {
+      if (kl[0].sub[at - 1] !== " ") continue;
+      expect(pullSub(pushSub(kl, 0, at)!, 1)!.cues[0].sub).toBe(kl[0].sub);
+    }
+    expect(joinSub("Dia belanja saya kopi", "Genting pun seronok")).toBe("Dia belanja saya kopi Genting pun seronok");
+  });
+  it("馬來文行裡夾著中文店名：照單字切，不會把字切成兩半", () => {
+    const s = "Restoran 老友記 terletak bersebelahan dengan stesen minyak";
+    for (let p = 1; p < 100; p++) expect(joinSub(...splitSub(s, p / 100))).toBe(s);
+    for (let p = 1; p < 100; p++) expect(splitSub("我們去 Chill Bar 喝酒", p / 100).join("").replace(/\s/g, "")).toBe("我們去ChillBar喝酒");
+    expect(splitSub("我們去 Chill Bar 喝酒", 0.45)[0]).toMatch(/^我們去( Chill)?$/);
+  });
+  it("游標在第二行按拆開：第二行照游標切，上面跟著", () => {
+    expect(splitFromSub(A, "Kami makan di pasar malam".length)).toEqual({ at: 8, sub: ["Kami makan di pasar malam", "Sebab murah"] });
+    expect(splitFromSub(A, 0)).toBeNull();
+    expect(splitFromSub({ text: "", sub: "Kami makan" }, 4)).toBeNull();
   });
 });
 

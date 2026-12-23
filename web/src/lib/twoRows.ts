@@ -20,7 +20,10 @@ export function toRows<T extends Rows>(cues: T[]): T[] {
   });
 }
 
+const FIRST = /^["“'‘(]*(\p{L}[\p{L}'’-]*)/u;
 const upFirst = (s: string) => s.replace(/^["“'‘(]*\p{Ll}/u, (m) => m.toUpperCase());
+/** 行裡面一律大寫的字：只出現過一次也不能改成小寫 */
+const PROPER = new Set("malaysia melayu cina india islam hindu buddha kristian tamil inggeris mandarin singapura indonesia thailand taiwan jepun korea kuala lumpur putrajaya penang pinang ipoh melaka johor klang selangor perak kedah perlis kelantan terengganu pahang sabah sarawak labuan genting langkawi cameron isnin selasa rabu khamis jumaat sabtu ahad januari februari mac april mei jun julai ogos september oktober november disember ramadan raya deepavali krismas".split(" "));
 
 /** 句子裡很少在這些字後面斷、常在前面斷 */
 const JOINS = new Set("yang dan atau tapi tetapi sebab kerana kalau jika bila apabila untuk dengan di ke dari pada jadi supaya ketika selepas sebelum macam seperti sampai and or but because if when to with in on at from so that".split(" "));
@@ -31,13 +34,16 @@ const JOINS = new Set("yang dan atau tapi tetapi sebab kerana kalau jika bila ap
  */
 export function splitSub(sub: string, part: number): [string, string] {
   const s = sub.trim();
-  if (HAN.test(s)) {
+  // 中文為主的才照字切；馬來文行裡夾幾個中文字（店名），還是照單字切
+  if ((s.match(/\p{Script=Han}/gu)?.length ?? 0) * 3 > (s.match(/[A-Za-z]/g)?.length ?? 0)) {
     const ch = [...s];
-    if (ch.length < 2) return [s, ""];
-    const want = Math.min(ch.length - 1, Math.max(1, Math.round(ch.length * part)));
+    const inWord = (k: number) => /[A-Za-z0-9]/.test(ch[k - 1]) && /[A-Za-z0-9]/.test(ch[k]);
+    const at = Array.from({ length: ch.length - 1 }, (_, i) => i + 1).filter((k) => !inWord(k));
+    if (!at.length) return [s, ""];
+    const want = ch.length * part;
     // 中文字幕用空格代替標點：附近有就切在那裡
-    const gap = [0, 1, -1, 2, -2, 3, -3].map((d) => want + d).find((k) => k > 0 && k < ch.length && ch[k] === " ");
-    return [ch.slice(0, gap ?? want).join("").trim(), ch.slice(gap ?? want).join("").trim()];
+    const best = at.reduce((a, k) => (Math.abs(k - want) - (ch[k] === " " ? 3 : 0) < Math.abs(a - want) - (ch[a] === " " ? 3 : 0) ? k : a));
+    return [ch.slice(0, best).join("").trim(), ch.slice(best).join("").trim()];
   }
   const words = s.split(/\s+/).filter(Boolean);
   if (words.length < 2) return [s, ""];
@@ -50,8 +56,14 @@ export function splitSub(sub: string, part: number): [string, string] {
   }
   return [words.slice(0, best).join(" "), headLike(s, words.slice(best).join(" "))];
 }
+/** 搬到行首之前，這個字在行中間是大寫還是小寫：收回去的時候要還原，名字才不會變小寫 */
+const middle = new Map<string, "upper" | "lower">();
 /** 定稿的馬來文行 97% 以上是大寫開頭：原本那行是，切出來的後半也是 */
-const headLike = (row: string, right: string) => (/^["“'‘(]*\p{Lu}/u.test(row) ? upFirst(right) : right);
+function headLike(row: string, right: string): string {
+  const w = FIRST.exec(right)?.[1];
+  if (w) middle.set(w.toLowerCase(), /^\p{Lu}/u.test(w) ? "upper" : "lower");
+  return /^["“'‘(]*\p{Lu}/u.test(row) ? upFirst(right) : right;
+}
 
 /**
  * 行首的大寫是不是只因為它在行首：接到別行後面就要改回小寫。整份字幕裡，放在一行中間也寫大寫的是名字，不動。
@@ -59,6 +71,8 @@ const headLike = (row: string, right: string) => (/^["“'‘(]*\p{Lu}/u.test(ro
  */
 function onlyHead(word: string, all: Rows[]): boolean {
   const low = word.toLowerCase();
+  if (PROPER.has(low)) return false;
+  if (middle.has(low)) return middle.get(low) === "lower";
   let [lower, upper] = [0, 0];
   for (const c of all) for (const w of (c.sub ?? "").match(/[\p{L}'’-]+/gu)?.slice(1) ?? []) w === low ? lower++ : w === word && upper++;
   return !upper || lower > upper * 5;
@@ -72,6 +86,15 @@ export function joinSub(a: string, b: string, all: Rows[] = []): string {
   const head = /^\p{Lu}[\p{Ll}'’-]+/u.exec(y)?.[0];
   const next = head && !/[.?!…]["”']?$/.test(x) && onlyHead(head, all) ? y[0].toLowerCase() + y.slice(1) : y;
   return `${x} ${next}`;
+}
+
+/** 游標在第二行：第二行照游標切，上面那行照長度跟著切。回傳上面那行切在第幾個字、第二行的兩半；切不開就 null */
+export function splitFromSub(c: Rows, pos: number): { at: number; sub: [string, string] } | null {
+  const ch = [...(c.sub ?? "")];
+  const [left, right] = [ch.slice(0, pos).join("").trim(), ch.slice(pos).join("").trim()];
+  if (!left || !right) return null;
+  const [top, rest] = splitSub(c.text, left.length / (left.length + right.length));
+  return top && rest ? { at: [...c.text].length - [...c.text.trimStart()].length + [...top].length, sub: [left, headLike(c.sub!.trim(), right)] } : null;
 }
 
 /** 第二行從游標（第 pos 個字）後面的，推到下一句的第二行最前面。沒有東西可以推就 null */
