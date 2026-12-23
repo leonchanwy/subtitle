@@ -3551,6 +3551,9 @@ button.watch-line:hover {
   border-radius: 12px;
   background: var(--accent-soft, #f3f1ff);
 }
+.free-fix.below {
+  margin: 18px 0 0;
+}
 .free-fix p {
   margin: 0;
 }

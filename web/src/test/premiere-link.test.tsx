@@ -516,6 +516,62 @@ describe("從 Premiere 打開", () => {
       expect(line(1).value).toBe("我自己改的");
     });
 
+    it("加馬來文：複製 → 貼回來就變成上下兩格，放回去是雙語；復原、不要了都退得回只有中文", async () => {
+      panel.job = { ...JOB, from: "timeline", words: [], cuts: [], names: "小美", cues: [{ start: 0, end: 2, text: "我們去夜市吃飯" }, { start: 2, end: 3, text: "小美你吃過嗎？" }, { start: 3, end: 4, text: "蝦米碗糕" }] };
+      const sub = (n: number) => container.querySelector<HTMLInputElement>(`input[aria-label="第 ${n} 句的第二行"]`);
+      await open();
+      await wait(() => button(/複製給 Claude 寫馬來文/).length === 1);
+      expect(sub(1)).toBeNull();
+      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      expect(board).toMatch(/\n1\|\d+\|我們去夜市吃飯\n/);
+      const answer = `${/代碼 \w+/.exec(board)![0]}\n1|kami makan di pasar malam\n2|Siao Mei pernah makan\n3|? 看不出在講什麼\n完`;
+      board = answer;
+      await press(button(/貼上 Claude 的回答/)[0]);
+      await wait(() => text().includes("寫好 2 句馬來文；1 句請你看一下"));
+      await press(button(/^全部/)[0]);
+      expect([1, 2, 3].map((n) => sub(n)!.value)).toEqual(["Kami makan di pasar malam", "Siao Mei pernah makan?", ""]);
+
+      // 復原：回到只有中文，可以再請一次
+      line(1).focus();
+      await act(async () => void line(1).dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })));
+      expect(sub(1)).toBeNull();
+      expect(text()).not.toContain("寫好 2 句");
+      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      board = answer;
+      await press(button(/貼上 Claude 的回答/)[0]);
+      await wait(() => !!sub(1));
+      await type(sub(3)!, "Kuih apa ini");
+      await press(button(/^放回 Premiere/).at(-1)!);
+      await wait(() => panel.posts.length === 1);
+      expect(panel.posts[0].srt).toContain("我們去夜市吃飯\nKami makan di pasar malam\n");
+      expect(panel.posts[0].srt).toContain("蝦米碗糕\nKuih apa ini\n");
+
+      await press(button(/回去看字幕/)[0]);
+      await press(button(/不要馬來文了/)[0]);
+      expect(sub(1)).toBeNull();
+      expect(line(1).value).toBe("我們去夜市吃飯");
+    });
+
+    it("免費草稿改好之後加馬來文：放回去、下載的都是雙語，不會又冒出只有中文的大按鈕", async () => {
+      await ready();
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      board = `${/代碼 \w+/.exec(board)![0]}\n1|今天我們去夜市吃飯\n2|什麼都好吃\n完`;
+      await press(button(/貼上 Claude 的回答/)[0]);
+      await wait(() => text().includes("Claude 改好了"));
+      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      const n = board.split("\n").filter((l) => /^\d+\+?\|\d+\|/.test(l)).length;
+      board = [/代碼 \w+/.exec(board)![0], ...Array.from({ length: n }, (_, i) => `${i + 1}|Ayat ${i + 1}`), "完"].join("\n");
+      await press(button(/貼上 Claude 的回答/)[0]);
+      await wait(() => text().includes(`寫好 ${n} 句馬來文`));
+      await press(button(/^放回 Premiere/).at(-1)!);
+      await wait(() => panel.posts.length === 1);
+      expect(panel.posts[0].srt).toMatch(/\nAyat 1\n/);
+      expect(text()).not.toContain("下載中文 SRT");
+      // 重新整理：兩行都還在
+      await pause(700);
+      expect(loadWork()?.cues[0]).toMatchObject({ sub: "Ayat 1" });
+    });
+
     it("時間軸上人校對過的，不叫 Claude 整份重寫", async () => {
       panel.job = { ...JOB, from: "timeline", words: [] };
       await open();

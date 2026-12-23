@@ -90,6 +90,7 @@ import {
   promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
+import { withoutMalay } from "../lib/pipeline/freeMalay";
 import { hasRows, isBlank } from "../lib/twoRows";
 import { breakerFor, thirdAgain } from "../lib/pipeline/breaks";
 import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highlights";
@@ -100,6 +101,7 @@ import { forgetAsked } from "./AskClaude";
 import SuspectHelper from "./SuspectHelper";
 import PremiereBack, { usePremiere } from "./PremiereBack";
 import FreeFix from "./FreeFix";
+import FreeMalay from "./FreeMalay";
 import { type FreeEars, type FreeInput, PASTED, freeAsk, freeTake } from "../lib/pipeline/freeCompose";
 import { HEARD_BY, cutTableOf, loadSession, paintSrt } from "../lib/premiereLink";
 import { type Suspect, loadSuspects, renameSuspects, saveSuspects } from "../lib/pipeline/suspect";
@@ -669,6 +671,7 @@ export default function Transcribe() {
     if (w.names !== undefined) setNames(w.names);
     if (w.topic !== undefined) setTopic(w.topic);
     setFreeSaid(null);
+    setMalaySaid(null);
     if (typeof was?.toTraditional === "boolean") setToTraditional(was.toTraditional);
     setEdits(w.cues);
     setSeen(w.seen ?? 0);
@@ -1039,6 +1042,14 @@ export default function Transcribe() {
   }
   /** 請 Claude 改一遍收好之後說的話 */
   const [freeSaid, setFreeSaid] = useState<string | null>(null);
+  /** 請 Claude 加馬來文收好之後說的話 */
+  const [malaySaid, setMalaySaid] = useState<string | null>(null);
+  /** 整份加上（拿掉）第二行：也算一步，按復原退得回來 */
+  function takeMalay(next: ProofCue[], said: string | null) {
+    onCues(next);
+    setRenamed({ cues });
+    setMalaySaid(said);
+  }
   async function takeFree(text: string, all: boolean) {
     if (!second || !file || !result) return;
     const { input, ears, output } = await freeJob(second);
@@ -2733,6 +2744,20 @@ export default function Transcribe() {
             </div>
             )}
           </Advanced>}
+          {premiere && view === "list" && !bilingualFlow && cues.some((c) => /\p{Script=Han}/u.test(c.text)) && (
+            <FreeMalay
+              key={`malay${fileKey(file)}`}
+              id={`malay:${fileKey(file)}`}
+              cues={cues}
+              presetId={presetId}
+              glossary={glossary}
+              people={episodePeople}
+              said={malaySaid}
+              onTake={takeMalay}
+              onRemove={() => takeMalay(withoutMalay(cues), null)}
+              disabled={running}
+            />
+          )}
           <div className="wizard-nav">
             {premiere ? (
               <span />
@@ -2899,7 +2924,7 @@ export default function Transcribe() {
             </>
           ) : (
             <>
-          {newFlow && (
+          {newFlow && !twoRows && (
             <div className="final" aria-label="下載的字幕">
               <button className="btn primary big" onClick={() => downloadSrt(zhMain && out.kind === "zh" ? "zh" : "source")} disabled={translating}>
                 <IconDownload size={24} />
