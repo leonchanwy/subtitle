@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { clearHistory } from "../lib/history";
 import { clearKeys, setKey } from "../lib/keys";
 import { getClientOverrides, setClientOverridesForTests } from "../lib/llm";
 import { clearPending, loadPendings, savePending } from "../lib/pending";
@@ -28,7 +29,9 @@ const realCreate = URL.createObjectURL;
 const realRevoke = URL.revokeObjectURL;
 let blobs: Blob[] = [];
 
-beforeEach(() => {
+beforeEach(async () => {
+  // 電腦忙的時候，前一個測試下載的字幕來得及存進紀錄，這裡就會問「這支影片做過了，要重新做嗎？」然後停住
+  await clearHistory();
   // 走「整份清單」和打開的設定；預設的「看一遍」在 watch-ui.test.tsx
   localStorage.setItem("atsub.setupOpen", "on");
   localStorage.setItem("atsub.proofView", "list");

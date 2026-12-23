@@ -99,6 +99,7 @@ describe("glossaryRules 和 glossaryPairs", () => {
 
   it("這集的人名照舊可以用逗號、頓號分開", () => {
     expect(episodeNames("阿強, 阿珍、Ruben")).toEqual(["阿強", "阿珍", "Ruben"]);
+    expect(episodeNames("阿強、Ruben、阿強")).toEqual(["阿強", "Ruben"]); // 填兩次只算一個
     expect(episodePairs("阿強|Ah Keong")).toEqual([["阿強", "Ah Keong"]]);
   });
 
