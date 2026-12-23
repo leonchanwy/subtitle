@@ -31,7 +31,7 @@ import { getRunState, setRunState, useRunState } from "../lib/busy";
 import { downloadFileName, downloadFormats } from "../lib/translator";
 import { watchSays } from "../lib/watchLog";
 import WorkAlert from "./WorkAlert";
-import { archiveWork, formatTime, loadWork, savedSrt, savedTime, workName, workSaved } from "../lib/work";
+import { archiveWork, formatTime, loadWork, savedSrt, savedTime, workName, workSaved, workState } from "../lib/work";
 
 /** 這一筆可以下載的檔案（翻譯的各種格式從翻譯結果產生） */
 export function downloadsFor(e: HistoryEntry): HistoryFile[] {
@@ -94,9 +94,10 @@ export default function History() {
     // 正在做的那一集也要帶走：改到一半、還沒重新下載的都算
     await workSaved();
     const now = loadWork();
-    if (now) await archiveWork(now, true).catch(() => {});
+    const left = now && (await archiveWork(now, { all: true, copy: workState().newer }).then(() => "", () => workName(now)));
     const data = await exportAll();
     downloadText(JSON.stringify(data), `Audit網頁版紀錄_${today()}.json`, "application/json");
+    if (left) return setMessage({ kind: "error", text: `匯出了 ${data.entries.length} 筆，但正在做的「${left}」放不進去（瀏覽器的空間滿了），請另外下載那一集的字幕。` });
     setMessage({ kind: "success", text: `已經匯出 ${data.entries.length} 筆紀錄。這個檔案可以放到雲端硬碟備份，之後在任何電腦的 Audit 網頁版按「匯入」就能拿回來。` });
   }
 
@@ -244,7 +245,8 @@ function Item({ entry: e }: { entry: HistoryEntry }) {
   const file = files[Math.min(fileIdx, files.length - 1)];
 
   async function open() {
-    const hash = await openEntry(e);
+    const hash = await openEntry(e).catch((x: Error) => window.alert(x.message));
+    if (!hash) return;
     // 背景沒做完的那一頁先收掉，才會打開選的這一筆；付過錢的部分還在「接著做」卡片
     if (getRunState() !== "running") setRunState("off");
     window.location.hash = hash;

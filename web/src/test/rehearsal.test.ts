@@ -60,6 +60,18 @@ describe("舊的分頁不會蓋掉改好的", () => {
     expect((await kvGet<SavedWork>(WORK_KEY))!.seen).toBe(30);
     expect((await srtOf()).join()).toContain("另一頁改的");
   });
+  it("在舊分頁按「不用了」：另一個分頁正在做的下一集還在", async () => {
+    saveWork(work());
+    await workSaved();
+    await kvSet(WORK_KEY, { ...work({ fileName: "ep2.mp4", fileSize: 20 }), id: "b", v: 1, savedAt: Date.now() + 5000 });
+    clearWork();
+    await workSaved();
+    expect((await kvGet<SavedWork>(WORK_KEY))!.fileName).toBe("ep2.mp4");
+    await hydrateWork();
+    clearWork();
+    await workSaved();
+    expect(await kvGet(WORK_KEY)).toBeUndefined();
+  });
   it("另一個分頁只是打開看過（沒改字）：不要亂跳警告", async () => {
     saveWork(work());
     await workSaved();
@@ -147,9 +159,9 @@ describe("從紀錄打開", () => {
   it("匯出之前把正在改的記進去：下載過、後來又改的也算；沒有比較新就不動", async () => {
     const w = { ...work({ downloaded: true }), id: "a", v: 1, savedAt: Date.now() - 1000 } as SavedWork;
     const first = await recordTranscribe(w, { srt: "一" });
-    await archiveWork(w, true);
+    await archiveWork(w, { all: true });
     expect((await getEntry(first.id))!.updatedAt).toBe(first.updatedAt);
-    await archiveWork({ ...w, ...work({ episode: ep(line(1, "後來改的"), line(2, "吃飯")) }), id: "a", downloaded: true, savedAt: Date.now() + 1000 } as SavedWork, true);
+    await archiveWork({ ...w, ...work({ episode: ep(line(1, "後來改的"), line(2, "吃飯")) }), id: "a", downloaded: true, savedAt: Date.now() + 1000 } as SavedWork, { all: true });
     expect((await srtOf())[0]).toContain("後來改的");
   });
 });

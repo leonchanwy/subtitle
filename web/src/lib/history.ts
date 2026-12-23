@@ -107,6 +107,8 @@ export type HistoryEntry = {
   editedSrt?: string;
   /** 在 Premiere 剪完的定稿，使用者放進來的 */
   finalSrt?: string;
+  /** 這筆是自動存檔幾點的那一版（updatedAt 會因為放定稿、挑短片往後跳，不能拿來比新舊）。2026-12-23 以前的沒有 */
+  workAt?: number;
   /** 「看一遍」花了多久、停下來有沒有改；舊紀錄、沒看過的沒有 */
   watched?: WatchLog;
   /** 打開繼續改要用的資料 */
@@ -185,6 +187,13 @@ export function learnTexts(ep: Episode): { aiSrt: string; editedSrt?: string } {
   return { aiSrt, ...(editedSrt !== aiSrt ? { editedSrt } : {}) };
 }
 
+/** 原樣另外放一筆（兩個分頁改了同一集，兩份都要留） */
+export async function copyEntry(e: HistoryEntry, workId: string): Promise<void> {
+  const id = `transcribe-${workId}`;
+  await put("history", id, { ...e, id });
+  changed();
+}
+
 /** 挑短片的結果補進已經有的紀錄；還沒有這一筆就不用管，之後記的時候會一起記 */
 export async function setEntryHighlights(workId: string, highlights: Highlight[], savedAt = 0): Promise<void> {
   const id = `transcribe-${workId}`;
@@ -214,6 +223,7 @@ export async function recordTranscribe(w: SavedWork, info?: { srt?: string; serv
   const teaser = loadTeaser(`${w.fileName}|${w.fileSize}|${w.fileModified}`);
   return recordHistory({
     id: historyId(w),
+    workAt: w.savedAt,
     tool: "transcribe",
     sourceName: w.fileName,
     preset: w.presetId,

@@ -1791,7 +1791,7 @@ export default function Transcribe() {
                 <button
                   className="btn primary big"
                   onClick={async () => {
-                    await openEntry(made);
+                    if (!(await openEntry(made).catch((x: Error) => window.alert(x.message)))) return;
                     const w = loadWork();
                     if (w) restore(w, file);
                   }}

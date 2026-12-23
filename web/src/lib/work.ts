@@ -5,7 +5,7 @@
 // 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
 import { textOf } from "./workSrt";
-import { getEntry, historyId, recordTranscribe, setEntryHighlights } from "./history";
+import { type HistoryEntry, type TranscribeData, copyEntry, getEntry, historyId, recordTranscribe, setEntryHighlights } from "./history";
 import type { Output } from "./output";
 import type { Highlight } from "./pipeline/highlights";
 import type { Episode, RunResult } from "./pipeline/types";
@@ -123,7 +123,6 @@ function setState(x: Partial<WorkState>) {
 }
 /** 這個分頁什麼時候打開的：在這之後才存進來、又不是這一頁存的，就是別的分頁做的 */
 const openedAt = Date.now();
-const mine = new Set<string | undefined>();
 let chain: Promise<unknown> = Promise.resolve();
 
 /** 背景寫入排隊進行，順序和呼叫的順序一樣 */
@@ -196,9 +195,13 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
   // 同一支影片延用原來的編號；換了影片就是新的一份工作
   const same = cache && cache.fileName === w.fileName && cache.fileSize === w.fileSize && cache.fileModified === w.fileModified;
   // 只有一格：上一支影片的字幕還沒下載就先放進「紀錄」，連續做好幾支才不會被蓋掉
-  if (cache && !same && !cache.downloaded && cache.id !== w.id) {
+  if (cache && !same && cache.id !== w.id) {
     const old = cache;
-    queue(() => archiveWork(old));
+    queue(async () => {
+      if (old.downloaded && !state.newer) return;
+      stuck = { w: old, copy: state.newer };
+      await letGo();
+    });
   }
   const id = w.id ?? (same ? cache?.id : undefined) ?? newId();
   let full: SavedWork = { ...w, id, v: 1, savedAt: Date.now() };
@@ -206,15 +209,14 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
   if (JSON.stringify({ r: full.result, s: full.second }).length > MAX_RAW) full = strip(full);
   cache = full;
   queue(async () => {
-    // 只有一格，別的分頁可能剛存了另一支影片：還沒下載的先放進「紀錄」再蓋
-    const other = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
-    if (valid(other) && other.id !== full.id && !mine.has(other.id) && !other.downloaded && other.savedAt > openedAt) {
-      await archiveWork(other).catch(() => {});
-    }
-    // 同一集在另一個分頁改過（這一頁是舊的）：先不要存，讓人選要哪一份
-    if (valid(other) && changedElsewhere(other, full)) return setState({ newer: true });
-    mine.add(full.id);
     try {
+      // 上一集還沒放進紀錄（空間不夠）：那一格現在是它唯一的一份，不能蓋掉
+      await letGo();
+      // 別的分頁可能剛存了另一支影片，或改過這一頁做過的那一支：還沒下載的先放進「紀錄」再蓋
+      const other = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+      if (valid(other) && other.id !== full.id && !other.downloaded && other.savedAt > (known.get(other.id)?.at ?? openedAt)) await archiveWork(other);
+      // 同一集在另一個分頁改過（這一頁是舊的）：先不要存，讓人選要哪一份
+      if (await rivalOf(full)) return setState({ newer: true });
       await kvSet(WORK_KEY, full).catch(() => kvSet(WORK_KEY, strip(full))); // 空間不夠就少存一點：先拿掉原始結果，字幕一定要在
       remember(full);
       setState({ failed: false, newer: false });
@@ -225,30 +227,65 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
   return true;
 }
 
+/** 換影片時要放進紀錄的上一集；放不進去（空間滿了）就一直留著，下次存再試 */
+let stuck: { w: SavedWork; copy: boolean } | null = null;
+async function letGo() {
+  if (!stuck) return;
+  await archiveWork(stuck.w, { copy: stuck.copy });
+  stuck = null;
+  setState({ newer: false });
+}
+
+/** 同一集有沒有別的分頁改過的：在自動存檔那一格，或在紀錄裡（那一頁做完這集、已經去做別集了） */
+async function rivalOf(w: SavedWork): Promise<{ work?: SavedWork; entry?: HistoryEntry } | null> {
+  const db = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+  if (valid(db) && db.id === w.id) return changedElsewhere(db, w) ? { work: db } : null;
+  const k = known.get(w.id);
+  if (!k) return null;
+  const e = await getEntry(historyId(w)).catch(() => undefined);
+  if (e?.data?.kind !== "transcribe" || (e.workAt ?? 0) <= k.at) return null;
+  const text = textOf(e.data);
+  return text === k.text || text === textOf(w) ? null : { entry: e };
+}
+
 /** 兩個分頁改了同一集，選「用這一頁的」：另一頁那份另外放進紀錄，兩份都還在 */
 export async function keepMine(): Promise<void> {
   const now = cache;
   if (!now) return;
   await queue(async () => {
-    const other = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
-    if (!valid(other) || other.id !== now.id) return;
-    if (changedElsewhere(other, now)) await recordTranscribe({ ...other, id: newId() }).catch(() => {});
-    remember(other);
+    const r = await rivalOf(now);
+    if (r?.work) {
+      await recordTranscribe({ ...r.work, id: newId() });
+      remember(r.work);
+    } else if (r?.entry) {
+      await copyEntry(r.entry, newId());
+      known.set(now.id, { at: r.entry.workAt!, text: textOf(r.entry.data as TranscribeData) });
+    }
   });
   saveWork(now);
   await workSaved();
 }
 
+/** 和別的分頁那份對不起來的，另外放一筆；同一集重複放就是更新那一筆 */
+const copies = new Map<string | undefined, string>();
+const asCopy = (w: SavedWork): SavedWork => {
+  if (!copies.has(w.id)) copies.set(w.id, newId());
+  return { ...w, id: copies.get(w.id) };
+};
+
 /**
- * 放進「紀錄」。這一頁手上的可能是舊的：資料庫裡同一份比較新就用那份；紀錄裡的已經比較新就不動，不要拿舊的去蓋。
- * all：下載過的也要（匯出之前用），平常下載過的在下載那時候就記好了。
+ * 放進「紀錄」。這一頁手上的可能是舊的：資料庫裡同一份比較新就用那份；紀錄裡那筆已經是這一版（或更新）就不動，不要拿舊的去蓋。
+ * 比的是 workAt（那筆是自動存檔幾點的那一版），不能比 updatedAt：放定稿、挑短片回來也會把 updatedAt 往後推，字卻還是舊的。
+ * all：下載過的也要（匯出、換去別集之前用），平常下載過的在下載那時候就記好了。copy：和別的分頁那份對不起來，另外放一筆。
+ * 存不進去會丟出錯誤。
  */
-export async function archiveWork(w: SavedWork, all = false): Promise<void> {
-  const db = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
-  const newest = valid(db) && db.id === w.id && db.savedAt > w.savedAt ? db : w;
+export async function archiveWork(w: SavedWork, o: { all?: boolean; copy?: boolean } = {}): Promise<void> {
+  const db = o.copy ? undefined : await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+  const newest = o.copy ? asCopy(w) : valid(db) && db.id === w.id && db.savedAt > w.savedAt ? db : w;
   const old = await getEntry(historyId(newest));
-  if (old && (old.updatedAt >= newest.savedAt || (newest.downloaded && !all))) return;
-  await recordTranscribe(newest);
+  if (old && ((old.workAt ?? 0) >= newest.savedAt || (newest.downloaded && !o.all && !o.copy))) return;
+  // 空間不夠就不留轉錄的原始結果，字幕一定要在
+  await recordTranscribe(newest).catch(() => recordTranscribe(strip(newest)));
 }
 
 export function loadWork(): SavedWork | null {
@@ -263,8 +300,14 @@ export async function workStoredFor(f: File): Promise<boolean> {
 }
 
 export function clearWork() {
+  const mine = cache;
   cache = null;
-  queue(() => kvDelete(WORK_KEY));
+  // 只有一格：另一個分頁可能已經在做別集，不能把那一集也清掉
+  queue(async () => {
+    const db = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+    if (mine && valid(db) && (db.id !== mine.id || changedElsewhere(db, mine))) return;
+    await kvDelete(WORK_KEY);
+  });
 }
 
 /**
@@ -280,10 +323,13 @@ export function markDownloaded(info?: { srt?: string; service?: string; fileName
     setTimeout(() => {
       const now = loadWork();
       if (!now || (info?.fileName && info.fileName !== now.fileName)) return resolve();
-      recordTranscribe(now, info).then(
-        () => resolve(),
-        () => resolve(),
-      );
+      void chain
+        // 另一個分頁也改過這一集：不要蓋掉那份，另外放一筆
+        .then(() => recordTranscribe(state.newer ? asCopy(now) : now, info))
+        .then(
+          () => resolve(),
+          () => resolve(),
+        );
     }, delay),
   );
 }
