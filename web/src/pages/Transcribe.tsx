@@ -2722,7 +2722,16 @@ export default function Transcribe() {
               </button>
             )}
             {view === "list" ? (
-              <button className="btn primary" onClick={nextFromProof} disabled={running}>
+              <button
+                className="btn primary"
+                // 正在改字就直接按：先不要讓輸入框失去焦點，不然下面多出「這次改了 1 處」，按鈕被往下推，這一下就點空了
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  (document.activeElement as HTMLElement | null)?.blur?.();
+                  nextFromProof();
+                }}
+                disabled={running}
+              >
                 {proofNext.label}
                 <IconArrowRight size={18} />
               </button>
