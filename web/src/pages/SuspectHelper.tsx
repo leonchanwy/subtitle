@@ -29,7 +29,7 @@ export default function SuspectHelper({ id, cues, names, list, onList }: { id: s
         return true;
       }}
     >
-      用訂閱的 Claude，不花錢。拿以前的兩集試過，要改的句子多抓到三成。
+      用訂閱的 Claude，不花錢。以前的兩集試過：一集多停三十幾次，大約每四次抓到一句真的要改的。
     </AskClaude>
   );
 }

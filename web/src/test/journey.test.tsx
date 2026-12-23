@@ -131,6 +131,28 @@ describe("看一遍之前，先請 Claude 找怪怪的句子", () => {
   }, 30000);
 });
 
+describe("看一遍的自動紀錄", () => {
+  it("改了哪句、停下來有沒有改，跟著下載存進紀錄；從紀錄打開再看，接著記，不會重來", async () => {
+    begin();
+    await open();
+    await make();
+    await editAt(1, "大家好我是小明");
+    await wait(() => (loadWork()?.watched?.lines.length ?? 0) > 0, "存檔裡有");
+    const mine = loadWork()!.watched!.lines.find((l) => l.from.length === 0)!;
+    expect(mine).toMatchObject({ did: "edit" });
+    await download();
+    await click(/^下載.*SRT$/);
+    // 下載後停一下才記進紀錄
+    await nap(1500);
+    const e = (await listHistory())[0];
+    expect(e.watched!.lines).toContainEqual(mine);
+    // 自動存檔換成別的之後，從紀錄打開：帶得回來
+    clearWork();
+    await openEntry(e);
+    expect(loadWork()!.watched!.lines).toContainEqual(mine);
+  }, 30000);
+});
+
 describe("看一遍改過之後", () => {
   it("刪掉一句再復原：原話、翻譯都回來；之後改別句，它的翻譯也不會掉", async () => {
     const c = begin();

@@ -26,6 +26,7 @@ export default function WatchPanel({
   speed,
   intro,
   helper,
+  said,
   pendingNames = 0,
   next,
   onSpeed,
@@ -58,6 +59,8 @@ export default function WatchPanel({
   intro?: ReactNode;
   /** 開始看之前可以先做的 */
   helper?: ReactNode;
+  /** 看完時說：花了多久、改了幾句 */
+  said?: string;
   /** 卡片上還有幾個沒套用的名字：大按鈕連這些一起做 */
   pendingNames?: number;
   next: WatchNext;
@@ -159,6 +162,7 @@ export default function WatchPanel({
           <p className="watch-say">
             {left ? `看完了，還有 ${left} 句沒確認` : "看完了，字幕好了"}
             {!left && next.hint && <small>{next.hint}</small>}
+            {said && <small className="watch-said">{said}。</small>}
           </p>
         </div>
         {left > 0 && (

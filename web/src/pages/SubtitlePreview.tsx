@@ -6,7 +6,8 @@ import WatchPanel, { type WatchNext } from "./WatchPanel";
 import { IconPlay } from "../icons";
 import type { Issue } from "../lib/checks";
 import type { Suspect } from "../lib/pipeline/suspect";
-import { lineAt, loadWatchSpeed, nextSpeed, saveWatchSpeed, stopCrossed, stopKey, stopsFor } from "../lib/watch";
+import { lineAt, loadWatchSpeed, nextSpeed, saveWatchSpeed, stopCrossed, stopFrom, stopKey, stopsFor } from "../lib/watch";
+import { IDLE, type WatchLog, addSeconds, forgetLine, noteLine, watchSays } from "../lib/watchLog";
 import type { Card } from "../lib/cards";
 import type { ShortLook } from "../lib/shortStyle";
 import { displayLength, mergeCues, splitCue } from "../lib/presets";
@@ -219,6 +220,9 @@ export default function SubtitlePreview({
     suspects?: Suspect[];
     /** 開始看之前可以先做的（請 Claude 找可疑的句子） */
     helper?: ReactNode;
+    /** 花了多久、停下來有沒有改（lib/watchLog.ts）：自動記 */
+    log: WatchLog;
+    onLog: (change: (log: WatchLog) => WatchLog) => void;
     next: WatchNext;
   };
 }) {
@@ -1049,13 +1053,53 @@ export default function SubtitlePreview({
   const saySeen = (t = seenRef.current) => {
     seenRef.current = Math.min(lastEnd, Math.max(seenRef.current, t));
     watch?.onSeen(seenRef.current);
+    flushSpent();
   };
+  // 實際在看的時間：播放中，或剛動過鍵盤滑鼠。放著不動、還沒開始、看完了都不算
+  const spent = useRef(0);
+  const lastTouch = useRef(0);
+  const flushSpent = () => {
+    const s = spent.current;
+    if (s < 1) return;
+    spent.current = 0;
+    watch?.onLog((l) => addSeconds(l, s));
+  };
+  useEffect(() => {
+    if (!watching || !begun || ended) return;
+    let last = Date.now();
+    const touch = () => (lastTouch.current = Date.now());
+    touch();
+    const tick = setInterval(() => {
+      const now = Date.now();
+      // 電腦睡著、分頁被放慢：中間那一大段不算
+      const d = Math.min(3, (now - last) / 1000);
+      last = now;
+      if ((media.current && !media.current.paused) || (!document.hidden && now - lastTouch.current < IDLE * 1000)) spent.current += d;
+    }, 1000);
+    const on = ["keydown", "pointerdown", "pointermove"] as const;
+    for (const e of on) window.addEventListener(e, touch, { passive: true });
+    return () => {
+      clearInterval(tick);
+      for (const e of on) window.removeEventListener(e, touch);
+      flushSpent();
+    };
+  }, [watching, begun, ended]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stoppedBy = useRef<ReturnType<typeof stopFrom>>([]);
+  const lineId = (c: ProofCue) => c.id ?? c.start.toFixed(2);
+  /** 記這句最後怎麼了。停在這句才算「停」，不然是自己聽到改的 */
+  function logLine(i: number, c: ProofCue, did: "ok" | "edit") {
+    const here = stopAt === i;
+    if (did === "ok" && !here) return;
+    watch?.onLog((l) => noteLine(l, { id: lineId(c), t: c.start, did, from: here ? stoppedBy.current : [], ...(here ? { sec: (Date.now() - stoppedAt.current) / 1000 } : {}) }));
+  }
   function stopOn(i: number) {
     const c = cuesRef.current[i];
     if (!c) return;
     media.current?.pause();
     leaveOutside();
     stoppedAt.current = Date.now();
+    stoppedBy.current = watch ? stopFrom(i, cuesRef.current, watch.issues, watch.ok, watch.askLang, watch.suspects) : [];
+    watch?.onLog((l) => forgetLine(l, lineId(c)));
     stopStart.current = c.start;
     setEnded(false);
     setStopAt(i);
@@ -1129,6 +1173,7 @@ export default function SubtitlePreview({
   function watchOk(i: number) {
     const c = cuesRef.current[i];
     if (!c) return;
+    logLine(i, c, "ok");
     if (needsCheck(c)) {
       const next = cuesRef.current.slice();
       next[i] = confirmCue(c);
@@ -1199,6 +1244,7 @@ export default function SubtitlePreview({
     // 清空要按 Enter 或「改好了」才算刪掉；只是點到別的地方就留著原本的字
     if (!t && !go) return;
     if (!t && cuesRef.current.length > 1) {
+      logLine(i, c, "edit");
       remove(i);
       cuesRef.current = cuesRef.current.filter((_, k) => k !== i);
       setStopAt(null);
@@ -1221,6 +1267,7 @@ export default function SubtitlePreview({
     commit(next);
     cuesRef.current = next;
     okCue(now);
+    logLine(i, c, "edit");
     noteCorrection(i, c.text, text);
   }
   /** 太長的一句：從游標切成兩句 */
@@ -1229,6 +1276,7 @@ export default function SubtitlePreview({
     const c = cuesRef.current[i];
     const r = splitCue({ ...c, text: text.trim() }, pos);
     if (!r) return;
+    logLine(i, c, "edit");
     watchEndEdit();
     const keep = { ...(c.lang ? { lang: c.lang } : {}), ...(c.speaker ? { speaker: c.speaker } : {}), ...(c.marked ? { marked: true } : {}) };
     const next = cuesRef.current.slice();
@@ -1239,6 +1287,7 @@ export default function SubtitlePreview({
     else watchPlay(c.start);
   }
   function watchLang(i: number, lang: NonNullable<ProofCue["lang"]>) {
+    if (cuesRef.current[i].lang !== lang) logLine(i, cuesRef.current[i], "edit");
     const next = cuesRef.current.slice();
     next[i] = { ...next[i], lang, langUnsure: false };
     commit(next);
@@ -1696,6 +1745,7 @@ export default function SubtitlePreview({
           speed={speed}
           intro={watch.intro}
           helper={watch.helper}
+          said={watchSays(watch.log)}
           pendingNames={watch.names?.n}
           next={watch.next}
           onSpeed={() => setSpeed(nextSpeed(speed))}

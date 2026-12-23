@@ -12,6 +12,7 @@ import type { SavedWork } from "./work";
 import type { ScriptState } from "./script";
 import type { Episode } from "./pipeline/types";
 import { linesToSrt } from "./pipeline/lock";
+import type { WatchLog } from "./watchLog";
 
 export type Tool = "transcribe" | "translate" | "correct" | "timesync" | "resize";
 
@@ -93,6 +94,8 @@ export type HistoryEntry = {
   editedSrt?: string;
   /** 在 Premiere 剪完的定稿，使用者放進來的 */
   finalSrt?: string;
+  /** 「看一遍」花了多久、停下來有沒有改；舊紀錄、沒看過的沒有 */
+  watched?: WatchLog;
   /** 打開繼續改要用的資料 */
   data?: HistoryData;
 };
@@ -137,7 +140,7 @@ export const stripExt = (name: string) => name.replace(/\.[^./]+$/, "") || name;
 
 /** 換成新的一份時要留著的：AI 原稿、校對過的、使用者放的定稿 */
 const keptTexts = (old?: HistoryEntry): Partial<HistoryEntry> =>
-  old ? { ...(old.aiSrt ? { aiSrt: old.aiSrt } : {}), ...(old.editedSrt ? { editedSrt: old.editedSrt } : {}), ...(old.finalSrt ? { finalSrt: old.finalSrt } : {}) } : {};
+  old ? { ...(old.aiSrt ? { aiSrt: old.aiSrt } : {}), ...(old.editedSrt ? { editedSrt: old.editedSrt } : {}), ...(old.finalSrt ? { finalSrt: old.finalSrt } : {}), ...(old.watched ? { watched: old.watched } : {}) } : {};
 
 /** 存進紀錄：同一個編號已經有了就更新那一筆（保留使用者改過的名稱和建立時間） */
 export async function recordHistory(entry: NewEntry): Promise<HistoryEntry> {
@@ -199,6 +202,7 @@ export function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: 
     service: info?.service,
     lines: w.cues.length,
     ...(w.episode ? learnTexts(w.episode) : {}),
+    ...(w.watched ? { watched: w.watched } : {}),
     files: [{ label: "SRT 字幕", name: `${stripExt(w.fileName)}.srt`, content: srt }],
     data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.highlights?.length ? { highlights: w.highlights } : {}), ...(w.script ? { script: w.script } : {}), ...(w.episode ? { episode: lean(w.episode), ...(w.runMeta ? { runMeta: w.runMeta } : {}) } : {}), ...(w.output ? { output: w.output } : {}) },
   });
