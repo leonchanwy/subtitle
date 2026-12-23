@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { StreamResampler, findGaps, gapClock } from "../lib/audio";
-import { type Mark, type Session, backupJson, backupName, editPrompt, editorNotes, handout, hms, needsBackup, matched, newSession, notesText, place, placedMarks, readSession, readSheet, sheetWithMarks } from "../lib/live/notes";
+import { type Mark, type Session, backupJson, backupName, editPrompt, editorNotes, handout, handoutName, hms, needsBackup, matched, nameIt, newSession, notesText, place, placedMarks, readSession, readSheet, sheetWithMarks, shootName } from "../lib/live/notes";
 import { type SyncResult, audioFeatures, syncToFull, toFull } from "../lib/live/sync";
 
 const RATE = 16000;
@@ -291,6 +291,30 @@ it("影片 CODE：全形、小寫、橫線都收；檔名最後帶 CODE，和 Dr
   expect(editorNotes(s)).toContain("（RW_MY_0021，2026-12-08）");
   expect(newSession("a", "2026-12-08", "")).not.toHaveProperty("code");
   expect(readSession({ ...s, code: "../x" })!.code).toBe("X");
+});
+
+it("開場沒問名字：用日期時間叫它；檔名帶拍攝日期，有 CODE 用 CODE，沒有就加開始時間", () => {
+  const at = new Date(2026, 11, 23, 14, 5).getTime();
+  const s = newSession("", "2026-12-23", "", at);
+  expect(shootName(s)).toBe("12 月 23 日 14:05 的拍攝");
+  expect(backupName(s)).toBe("現場筆記_20261223_1405.zip");
+  const named = nameIt(s, "rw-my 0021");
+  expect([backupName(named), handoutName(named), shootName(named)]).toEqual(["現場筆記_20261223_RW_MY_0021.zip", "有星星的文字稿_20261223_RW_MY_0021.txt", "RW_MY_0021"]);
+  // 沒有 CODE 的節目打中文名字：不要悄悄丟掉
+  expect(backupName(nameIt(s, "華人 年餅"))).toBe("現場筆記_20261223_華人_年餅.zip");
+  expect(nameIt(named, "")).not.toHaveProperty("code");
+  // 以前填過集名的：填 CODE 不會把名字弄丟；一起打的分開
+  const old = newSession("華人年餅", "2026-12-12", "小明", at);
+  expect(nameIt(old, "RW_MY_0021")).toMatchObject({ title: "華人年餅", code: "RW_MY_0021", planner: "小明" });
+  expect(nameIt(s, "華人年餅 rw my 0021")).toMatchObject({ title: "華人年餅", code: "RW_MY_0021" });
+  // 拍完才開的場次：沒有人說哪一天拍的，不要把今天寫成拍攝日期
+  expect(editorNotes({ ...s, late: true })).toMatch(/^企劃的現場筆記\n/);
+  expect(editorNotes({ ...s, late: true, date: "2026-12-20" })).toContain("（2026-12-20）");
+  expect(backupName({ ...s, late: true, date: "2026-12-20" })).toBe("現場筆記_20261220.zip");
+  // 給 Claude 的不要出現空的《》
+  for (const t of [editorNotes(s), editPrompt(s, "0:00 你好"), notesText(s)]) expect(t).not.toContain("《》");
+  expect(editorNotes(named)).toContain("企劃的現場筆記（RW_MY_0021，2026-12-23）");
+  expect(readSession(JSON.parse(backupJson(s)))).toMatchObject({ title: "", date: "2026-12-23" });
 });
 
 it("時間寫法", () => expect([hms(0), hms(75.9), hms(3725)]).toEqual(["0:00:00", "0:01:15", "1:02:05"]));

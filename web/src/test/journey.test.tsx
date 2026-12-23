@@ -131,6 +131,94 @@ describe("看一遍之前，先請 Claude 找怪怪的句子", () => {
   }, 30000);
 });
 
+describe("連續做好幾集（2026-12-23 總彩排）", () => {
+  it("第二集不會帶著上一集的來賓名字；再放第一集進來，說做過了，接著那份不用再付錢，改過的字還在", async () => {
+    const c = begin();
+    const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await open();
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await names("小明, Amira");
+    await click("開始做字幕");
+    await wait(() => !!S.container.querySelector(".watch"), "看一遍", 15000);
+    await editAt(1, "A 手改過的字");
+    await step("準備");
+    await pickFile(".drop input[type=file]", vid("b.mp4"));
+    expect(S.container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!.value).toBe("");
+    await click("開始做字幕");
+    await wait(() => !!S.container.querySelector(".watch"), "第二集", 15000);
+    await nap(700);
+    await step("準備");
+    const paid = Object.values(c).flat().length;
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await wait(() => text().includes("這支影片做過了，要接著那一份嗎"), "認得做過的");
+    // 沒看到卡片直接按開始：先問，說不要就不會付錢
+    if (btn("開始做字幕")) {
+      await click("開始做字幕");
+      expect(ask.mock.calls.at(-1)![0]).toContain("這支影片做過了");
+    }
+    await click("接著那一份，不用再付錢");
+    await wait(() => !!S.container.querySelector(".watch"), "接回第一集");
+    await nap(700);
+    expect(loadWork()!.fileName).toBe("a.mp4");
+    expect(loadWork()!.cues[0].text).toBe("A 手改過的字");
+    expect(Object.values(c).flat().length).toBe(paid);
+    vi.restoreAllMocks();
+  }, 60000);
+  it("做完一集，先打下一集的來賓名字、再放影片：剛打好的留著", async () => {
+    begin();
+    await open();
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await names("小明");
+    await click("開始做字幕");
+    await wait(() => !!S.container.querySelector(".watch"), "看一遍", 15000);
+    await step("準備");
+    await names("下一集的來賓");
+    await pickFile(".drop input[type=file]", vid("b.mp4"));
+    expect(S.container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!.value).toBe("下一集的來賓");
+  }, 30000);
+  it("清單裡把一句刪光：切去別的地方再回來還能打字；去下載時才拿掉，不會冒出最早聽到的原話", async () => {
+    localStorage.setItem("atsub.proofView", "list");
+    begin();
+    await open();
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await click("開始做字幕");
+    await wait(() => !!S.container.querySelector(".cue-list"), "清單", 15000);
+    await act(async () => [...S.container.querySelectorAll<HTMLButtonElement>(".view-tab")].find((b) => b.textContent!.startsWith("全部"))!.click());
+    const rows = () => [...S.container.querySelectorAll<HTMLInputElement>(".cue-text")];
+    const n = rows().length;
+    await act(async () => rows()[1].focus());
+    await setVal(rows()[1], "");
+    await act(async () => rows()[1].blur());
+    expect(rows()).toHaveLength(n);
+    await act(async () => rows()[1].focus());
+    await setVal(rows()[1], "回來再打的");
+    await act(async () => rows()[1].blur());
+    expect(rows()[1].value).toBe("回來再打的");
+    await act(async () => rows()[1].focus());
+    await setVal(rows()[1], "");
+    await act(async () => rows()[1].blur());
+    await click(/^寫馬來文$/);
+    await wait(() => !!S.container.querySelector('section[aria-label="下載"]'), "下載");
+    await nap(700);
+    expect(loadWork()!.cues).toHaveLength(n - 1);
+    expect(loadWork()!.episode!.lines).toHaveLength(n - 1);
+    localStorage.removeItem("atsub.proofView");
+  }, 30000);
+  it("下載之後又改馬來文：說手上那份舊了，請再下載一次；紀錄裡換下一集之前是新的", async () => {
+    begin();
+    await open();
+    await make();
+    await download();
+    await wait(() => !!btn(/^下載雙語 SRT$/) && !btn(/^下載雙語 SRT$/)!.disabled, "馬來文寫好", 15000);
+    await click(/^下載雙語 SRT$/);
+    expect(text()).not.toContain("之後又改過");
+    await step("看一遍");
+    await editAt(1, "下載後才改");
+    await step("下載");
+    await wait(() => text().includes("剛才下載的那份之後又改過，請再下載一次"), "說舊了");
+  }, 60000);
+});
+
 describe("看一遍的自動紀錄", () => {
   it("改了哪句、停下來有沒有改，跟著下載存進紀錄；從紀錄打開再看，接著記，不會重來", async () => {
     begin();

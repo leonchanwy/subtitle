@@ -2,6 +2,7 @@
 // 只多「自動停下來」的地方，字不會自己改。
 // 2026-12-23 拿兩集沒考過的時間考（sweetice-research 的 022，考的就是這裡的指令）：真的錯的句子抓到 66%，網站自己標的 45%，合起來 76%；
 // 一集多停三十幾次，網站本來不會停的那些，大約四次有一次真的要改。它猜的改法十八句只對兩三句，所以只寫在說明裡，不做成一按就改。
+import { checkBox } from "./claudeBox";
 import type { ProofCue } from "../proofread";
 
 /** key 認的是句子編號和字：改過字就不再停，只移時間（貼齊鏡頭）還認得。text 是 Claude 猜應該是什麼 */
@@ -51,8 +52,7 @@ export function suspectAsk(cues: ProofCue[], names: string[]): string {
 
 /** 讀貼回來的回答。before 是請 Claude 看的那時候的字幕：中間改過字，編號照那一份對，改過的句子就不用再停 */
 export function readSuspects(text: string, cues: ProofCue[], before?: ProofCue[]): Suspect[] {
-  if (!text.trim()) throw new Error("還沒有複製到東西。到 Claude 按回答右上角的複製，再回來貼上。");
-  if (text.includes(HEAD)) throw new Error("這是要給 Claude 的指令，不是它的回答。先貼到 Claude 送出，等它答完再複製。");
+  checkBox(text, "look");
   const code = /"for"\s*:\s*"([^"]*)"/.exec(text)?.[1];
   const from = [cues, ...(before ? [before] : [])].find((c) => !code || codeOf(c) === code);
   if (!from) throw new Error("這是另一份字幕的回答（或中間字幕改過）。請重新請 Claude 看一次。");
@@ -82,6 +82,16 @@ export function renameSuspects(list: Suspect[], before: ProofCue[], after: Proof
     return s && !by.has(suspectKey(c)) ? [{ ...s, key: suspectKey(c) }] : [];
   });
   return more.length ? [...list, ...more] : list;
+}
+
+/** 請 Claude 之後字變了（改過名字，中間重新整理過也一樣）：用句子編號找回現在的那一句。自己改過、說過沒問題的本來就不會再停 */
+export function followSuspects(list: Suspect[], cues: ProofCue[]): Suspect[] {
+  const now = new Set(cues.map(suspectKey));
+  const byId = new Map(cues.filter((c) => c.id).map((c) => [c.id!, c]));
+  return list.map((s) => {
+    const c = now.has(s.key) ? undefined : byId.get(s.key.slice(0, s.key.indexOf("|")));
+    return c ? { ...s, key: suspectKey(c) } : s;
+  });
 }
 
 /** 停下來的時候怎麼說 */

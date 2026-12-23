@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { CopyButton, openApp } from "../components";
 import { IconPlay, IconSparkle } from "../icons";
 import { claudeLink, teaserPromptFor } from "../lib/claudeClips";
-import type { Cue, Highlight } from "../lib/pipeline/highlights";
+import { type Cue, type Highlight, timecode } from "../lib/pipeline/highlights";
 import { type TeaserClip, loadTeaser, readTeaser, saveTeaser, teaserAsk, teaserSeconds } from "../lib/pipeline/teaser";
 import { formatClock } from "../lib/ranges";
 import AskClaude from "./AskClaude";
@@ -32,10 +32,13 @@ export default function TeaserPanel({ id, file, cues, ccy, video, wait }: { id: 
     [next[k], next[to]] = [next[to], next[k]];
     change(next);
   };
-  const text = on.map((c, i) => `${i + 1}. ${formatClock(c.start)}–${formatClock(c.end)}　${c.text}`).join("\n");
+  // 挑好之後可能又改過字、改過名字：照時間拿現在的字
+  const say = (c: TeaserClip) => cues.filter((x) => (x.start + x.end) / 2 > c.start && (x.start + x.end) / 2 < c.end).map((x) => x.text.replace(/\s*\n\s*/g, " ")).join(" / ") || c.text;
+  // 開頭往前取整秒、結尾往後取：照著剪不會切掉第一個字（和挑短片的清單一樣，可以直接貼進 Premiere）
+  const text = on.map((c, i) => `${i + 1}. ${timecode(c.start)} – ${timecode(Math.ceil(c.end))}　${say(c)}`).join("\n");
 
   async function handOver() {
-    const prompt = teaserPromptFor(list ?? [], video);
+    const prompt = teaserPromptFor((list ?? []).map((c) => ({ ...c, text: say(c) })), video);
     const { href, filled } = claudeLink(prompt, /Windows/.test(navigator.userAgent));
     const copied = await Promise.resolve(navigator.clipboard?.writeText(prompt)).then(() => !!navigator.clipboard, () => false);
     openApp(href);
@@ -75,7 +78,7 @@ export default function TeaserPanel({ id, file, cues, ccy, video, wait }: { id: 
                 </label>
                 <div>
                   <strong>
-                    {c.text}
+                    {say(c)}
                     {c.rank <= 3 && <span className="guess hot">最看好</span>}
                   </strong>
                   <small>

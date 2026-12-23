@@ -1,5 +1,5 @@
 import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
-import { KeyDrawer, openKeys, useKeyCount, useLeaveWarning } from "./components";
+import { KeyDrawer, openKeys, useBadKeys, useKeyCount, useLeaveWarning } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
 import Home, { SLOGAN } from "./pages/Home";
 import { IconClapper, IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
@@ -70,6 +70,7 @@ export default function App() {
   const [path, setPath] = useState(currentPath());
   const [menuOpen, setMenuOpen] = useState(false);
   const keyCount = useKeyCount();
+  const badKeys = useBadKeys().length;
   const history = useHistoryStatus();
   const runState = useRunState();
   const recording = useRecording();
@@ -181,7 +182,7 @@ export default function App() {
           <button className="key-btn" onClick={() => openKeys()}>
             <IconKey size={18} />
             <span>API Key</span>
-            <span className={`pill ${keyCount ? "ok" : ""}`}>{keyCount ? `已填 ${keyCount}` : "未填"}</span>
+            <span className={`pill ${badKeys ? "warn" : keyCount ? "ok" : ""}`}>{badKeys ? `${badKeys} 把不能用` : keyCount ? `已填 ${keyCount}` : "未填"}</span>
           </button>
         </div>
       </aside>

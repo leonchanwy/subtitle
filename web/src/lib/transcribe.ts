@@ -477,6 +477,8 @@ export async function errorFromResponse(res: Response, label: string): Promise<T
   }
   detail = detail.slice(0, 300);
   const s = res.status;
+  // ElevenLabs 額度用完也回 401：不要叫人去檢查 key。429 多半只是短時間送太多，照下面原本的說法
+  if (s !== 429 && s < 500 && /quota|credits? (remaining|required)|insufficient (balance|funds|credit)/i.test(detail)) return new TranscribeError(`${label} 的額度用完了，key 沒有問題。請到 ${label} 加值，或換一家轉錄再試。\n${detail}`, s);
   if (s === 401 || s === 403) return new TranscribeError(`${label} 拒絕了這個 API key（${s}），請檢查 key 是否正確、有沒有開通這個功能。${detail ? `\n${detail}` : ""}`, s);
   if (s === 413) return new TranscribeError(`檔案太大，${label} 不收（413）。${detail}`, s);
   if (s === 429) return new TranscribeError(`${label} 回覆請求太多或額度不足（429）。${detail}`, s, false);

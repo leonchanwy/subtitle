@@ -1,6 +1,7 @@
 // 從長片挑短片：AI 看整集字幕，列出適合單獨剪成短片的片段、標題和理由。只給建議，剪輯自己決定；不碰畫面。
 // 2026-12-22 拿 10 集長片考過：剪輯實際剪的 75 支短片，AI 建議的（只佔片長 26%）找得到 64–71%；一樣多、一樣長的片段亂選是 36%。
 // 「中間要拿掉哪幾句」AI 還學不像：和剪輯留下的句子重疊 0.675，同一個範圍整段不剪是 0.689。所以網頁上一定要能預覽、能改。
+import { checkBox } from "./claudeBox";
 import { llmCost } from "../cost";
 import type { ApiProvider } from "../llm";
 import { formatClock } from "../ranges";
@@ -275,8 +276,7 @@ export function claudeAsk(all: Cue[], ccy: boolean): string {
 
 /** 讀貼回來的回答。before：請 Claude 挑的時候的字幕，中間改過字就照那一份的編號對 */
 export function readClaude(text: string, all: Cue[], before?: Cue[]): Highlight[] {
-  if (!text.trim()) throw new Error("還沒有複製到東西。到 Claude 按回答右上角的複製，再回來貼上。");
-  if (text.includes(HEAD)) throw new Error("這是要給 Claude 的指令，不是它的回答。先貼到 Claude 送出，等它答完再複製。");
+  checkBox(text, "clips");
   const code = /"for"\s*:\s*"([^"]*)"/.exec(text)?.[1];
   const cues = [all, ...(before ? [before] : [])].map(spoken).find((c) => !code || codeOf(c) === code);
   if (!cues) throw new Error("這是另一份字幕的回答（或中間字幕改過）。請重新請 Claude 挑一次。");

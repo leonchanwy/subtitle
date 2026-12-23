@@ -367,6 +367,8 @@ export type ComposeOptions = ComposeContext & {
   inOrder?: boolean;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
+  /** 送不出去、正在等著再試：讓畫面說原因；送出去了就是 null */
+  onTrouble?: (why: "offline" | "busy" | null) => void;
   ask?: ComposeAsk;
   sleep?: (ms: number) => Promise<void>;
 };
@@ -602,7 +604,12 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     try {
       for (let wait = 5000, total = 0; ; wait = Math.min(wait * 2, 60_000)) {
         const sent = await bg!.send(body);
-        if (sent.id !== undefined || !busy(sent.status) || /insufficient_quota|exceeded your current quota/i.test(sent.message) || total >= 900_000) return sent;
+        if (sent.id !== undefined || !busy(sent.status) || /insufficient_quota|exceeded your current quota/i.test(sent.message) || total >= 900_000) {
+          o.onTrouble?.(null);
+          return sent;
+        }
+        // 真的還會再試才說
+        o.onTrouble?.(sent.status === 0 ? "offline" : "busy");
         await bg!.pause(wait);
         total += wait;
       }
@@ -879,7 +886,7 @@ export type PipelineComposer = {
   run(lines: LineRecord[], o: Omit<ComposeOptions, "apiKey" | "model" | "sources" | "effort" | "flex" | "window" | "jobs" | "onJob" | "onParked" | "ask" | "sleep">): Promise<ComposeOutcome>;
 };
 
-export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; flex?: boolean; window?: ComposeWindow; jobs?: Record<string, SavedJob>; onJob?: ComposeOptions["onJob"]; onParked?: ComposeOptions["onParked"]; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
+export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; flex?: boolean; window?: ComposeWindow; jobs?: Record<string, SavedJob>; onJob?: ComposeOptions["onJob"]; onParked?: ComposeOptions["onParked"]; onTrouble?: ComposeOptions["onTrouble"]; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
   const { provider, model, label, sources, lean } = COMPOSE_PLANS[plan];
   return {
     provider,

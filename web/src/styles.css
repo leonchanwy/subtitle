@@ -4018,20 +4018,29 @@ button.watch-line:hover {
   font: inherit;
 }
 .live-new {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) 158px minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 12px;
-  align-items: end;
 }
-.live-new .field:first-child {
-  grid-column: 1 / -1;
+.live-ask {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 0.4);
 }
-.live-new .field {
-  margin: 0;
+.live-ask form {
+  width: min(460px, 100%);
+  padding: 20px;
+  border-radius: var(--radius);
+  background: var(--panel);
 }
-.live-new .live-late {
-  grid-column: 1 / -1;
-  justify-self: start;
+.live-ask .hint b {
+  color: var(--text);
+  word-break: break-all;
 }
 .live-list,
 .live-marks {
@@ -4341,9 +4350,6 @@ button.watch-line:hover {
   font: 14px/1.7 inherit;
 }
 @media (max-width: 720px) {
-  .live-new {
-    grid-template-columns: 1fr;
-  }
   .live-steps button {
     flex-direction: column;
     gap: 2px;

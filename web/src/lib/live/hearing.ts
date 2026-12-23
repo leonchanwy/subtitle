@@ -8,7 +8,7 @@ import { type Progress, listen } from "../sense/listen";
 import type { Manifest } from "../sense/store";
 import { kvDelete, kvGet, kvSet } from "../store";
 import { loadTranscriptTraditional } from "../zhConvert";
-import { type Session, hms } from "./notes";
+import { type Session, hms, shootName } from "./notes";
 import { dropAligning } from "./aligning";
 import { stopLaughing } from "./laughing";
 import { SHEET } from "./sessions";
@@ -80,7 +80,7 @@ export function stopHearing(id: string) {
 
 export async function startHearing(s: Session, file: File, model: Manifest): Promise<void> {
   if (now) return;
-  const me = { id: s.id, title: s.title, progress: { step: "open", value: 0 } as Progress, ear: new AbortController() };
+  const me = { id: s.id, title: shootName(s), progress: { step: "open", value: 0 } as Progress, ear: new AbortController() };
   now = me;
   errors.delete(s.id);
   tell();

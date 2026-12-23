@@ -17,21 +17,21 @@ import {
   importAll,
   listHistory,
   onHistoryChange,
-  recordTranscribe,
   removeEntry,
   renameEntry,
   searchHistory,
   setLimit,
-  setPendingOpen,
   stripExt,
 } from "../lib/history";
+import { openEntry } from "../lib/reopen";
 import { FinalButton, LearnSection } from "./LearnSection";
 import { downloadText, formatSrt } from "../lib/srt";
 import { type BackendKind, formatBytes } from "../lib/store";
 import { getRunState, setRunState, useRunState } from "../lib/busy";
 import { downloadFileName, downloadFormats } from "../lib/translator";
 import { watchSays } from "../lib/watchLog";
-import { formatTime, loadWork, saveWork, savedSrt, savedTime, workName, workSaved } from "../lib/work";
+import WorkAlert from "./WorkAlert";
+import { archiveWork, formatTime, loadWork, savedSrt, savedTime, workName, workSaved, workState } from "../lib/work";
 
 /** 這一筆可以下載的檔案（翻譯的各種格式從翻譯結果產生） */
 export function downloadsFor(e: HistoryEntry): HistoryFile[] {
@@ -50,30 +50,7 @@ export function downloadsFor(e: HistoryEntry): HistoryFile[] {
 
 const canOpen = (e: HistoryEntry) => !!e.data && (e.tool === "transcribe" || e.tool === "translate" || e.tool === "correct");
 
-/**
- * 打開繼續：
- * 影音轉字幕放回自動存檔，到影音轉字幕頁重新選同一支影片就回到校對步驟（同一個分頁裡影片還在就直接回去）；
- * 翻譯和錯字修正把結果帶到那一頁。
- */
-export async function openEntry(e: HistoryEntry): Promise<string> {
-  if (e.data?.kind === "transcribe") {
-    const d = e.data;
-    const workId = e.id.replace(/^transcribe-/, "");
-    const now = loadWork();
-    // 下載後紀錄比自動存檔晚寫不到一秒，內容一樣：自動存檔比較完整（有逐字時間），用自動存檔的
-    if (now && now.id === workId && now.savedAt + 5000 >= e.updatedAt) {
-      // 同一份工作，自動存檔比紀錄新：用自動存檔的，不要蓋掉後來改的
-    } else {
-      // 現在的自動存檔是別份工作：先存進紀錄，不會不見
-      if (now && now.id !== workId) await recordTranscribe(now).catch(() => {});
-      saveWork({ id: workId, fileName: d.fileName, fileSize: d.fileSize, fileModified: d.fileModified, step: 4, presetId: d.presetId, language: d.language, mode: d.mode, cues: d.cues, result: null, second: null, downloaded: true, ...(d.script ? { script: d.script } : {}), ...(d.highlights?.length ? { highlights: d.highlights } : {}), ...(d.episode ? { episode: d.episode } : {}), ...(d.runMeta ? { runMeta: d.runMeta } : {}), ...(d.output ? { output: d.output } : {}), ...(e.watched ? { watched: e.watched } : {}) });
-      await workSaved();
-    }
-    return "#/transcribe/4";
-  }
-  setPendingOpen(e);
-  return e.tool === "translate" ? "#/translate" : "#/correct";
-}
+export { openEntry };
 
 const KIND_NOTE: Record<BackendKind, string> = {
   indexeddb: "",
@@ -114,8 +91,13 @@ export default function History() {
   const shown = useMemo(() => searchHistory(entries ?? [], q), [entries, q]);
 
   async function doExport() {
+    // 正在做的那一集也要帶走：改到一半、還沒重新下載的都算
+    await workSaved();
+    const now = loadWork();
+    const left = now && (await archiveWork(now, { all: true, copy: workState().newer }).then(() => "", () => workName(now)));
     const data = await exportAll();
-    downloadText(JSON.stringify(data, null, 1), `Audit網頁版紀錄_${today()}.json`, "application/json");
+    downloadText(JSON.stringify(data), `Audit網頁版紀錄_${today()}.json`, "application/json");
+    if (left) return setMessage({ kind: "error", text: `匯出了 ${data.entries.length} 筆，但正在做的「${left}」放不進去（瀏覽器的空間滿了），請另外下載那一集的字幕。` });
     setMessage({ kind: "success", text: `已經匯出 ${data.entries.length} 筆紀錄。這個檔案可以放到雲端硬碟備份，之後在任何電腦的 Audit 網頁版按「匯入」就能拿回來。` });
   }
 
@@ -175,6 +157,7 @@ export default function History() {
         {message && <Alert kind={message.kind}>{message.text}</Alert>}
       </Section>
 
+      <WorkAlert />
       {work && (
         <Section title="還在做的影音轉字幕">
           <p>
@@ -256,11 +239,14 @@ function Item({ entry: e }: { entry: HistoryEntry }) {
   const [fileIdx, setFileIdx] = useState(0);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [peek, setPeek] = useState(false);
+  // 一集一兩 MB，搜尋每打一個字不要重算
+  const size = useMemo(() => formatBytes(entrySize(e)), [e]);
   const busy = useRunState() === "running" && e.tool === "transcribe";
   const file = files[Math.min(fileIdx, files.length - 1)];
 
   async function open() {
-    const hash = await openEntry(e);
+    const hash = await openEntry(e).catch((x: Error) => window.alert(x.message));
+    if (!hash) return;
     // 背景沒做完的那一頁先收掉，才會打開選的這一筆；付過錢的部分還在「接著做」卡片
     if (getRunState() !== "running") setRunState("off");
     window.location.hash = hash;
@@ -291,7 +277,7 @@ function Item({ entry: e }: { entry: HistoryEntry }) {
         <span className="pill accent">{TOOL_LABELS[e.tool]}</span>
       </div>
       <div className="history-meta">
-        {[formatTime(e.updatedAt), `${e.lines} 句`, e.service, e.sourceName !== e.title ? `來源：${e.sourceName}` : "", formatBytes(entrySize(e))].filter(Boolean).join("・")}
+        {[formatTime(e.updatedAt), `${e.lines} 句`, e.service, e.sourceName !== e.title ? `來源：${e.sourceName}` : "", size].filter(Boolean).join("・")}
         {watchSays(e.watched) && <div>看一遍：{watchSays(e.watched, true)}</div>}
       </div>
       <div className="actions">

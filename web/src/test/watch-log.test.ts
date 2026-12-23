@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { exportAll, getEntry, importAll, recordTranscribe } from "../lib/history";
 import { setBackend } from "../lib/store";
 import { stopFrom, stopsFor } from "../lib/watch";
-import { NO_WATCH, type WatchLog, addSeconds, countWatch, forgetLine, noteLine, watchSays } from "../lib/watchLog";
+import { NO_WATCH, type WatchLog, addSeconds, countWatch, noteLine, redoLines, undoLines, watchSays } from "../lib/watchLog";
 import type { SavedWork } from "../lib/work";
 
 beforeEach(() => setBackend(null));
@@ -19,10 +19,17 @@ describe("記一句", () => {
     expect(l.lines).toEqual([{ id: "a", t: 1, from: ["claude"], did: "edit", sec: 3 }]);
     expect(countWatch(l)).toEqual({ stops: 1, fixed: 1, own: 0, claude: { stops: 1, fixed: 1 } });
   });
-  it("按復原又停在同一句：上次的不算", () => {
-    const l = forgetLine(noteLine(NO_WATCH, line("a", ["site"], "edit")), "a");
-    expect(noteLine(l, line("a", ["site"], "ok")).lines[0].did).toBe("ok");
-    expect(forgetLine(NO_WATCH, "a")).toBe(NO_WATCH);
+  it("改錯了按復原、或打回原本的字：不算改；標過的還是算停過", () => {
+    const own = noteLine(NO_WATCH, { ...line("a", [], "edit"), was: "好", now: "壞" });
+    expect(countWatch(own).own).toBe(1);
+    expect(undoLines(own, [{ id: "a", start: 1, text: "好" }]).lines).toEqual([]);
+    expect(undoLines(own, [{ id: "a", start: 1, text: "壞" }])).toBe(own);
+    expect(noteLine(own, { ...line("a", [], "edit"), was: "壞", now: "好" }).lines).toEqual([]);
+    // 重做：放回來
+    expect(redoLines(NO_WATCH, own.lines, [{ id: "a", start: 1, text: "壞" }]).lines).toEqual(own.lines);
+    expect(redoLines(own, own.lines, [{ id: "a", start: 1, text: "壞" }])).toBe(own);
+    const flagged = noteLine(noteLine(NO_WATCH, { ...line("b", ["site"], "edit"), was: "好", now: "壞" }), { ...line("b", [], "edit"), was: "壞", now: "好" });
+    expect(countWatch(flagged)).toMatchObject({ stops: 1, fixed: 0, own: 0 });
     expect(addSeconds(NO_WATCH, 0)).toBe(NO_WATCH);
   });
   it("說法：看不到一分鐘不說；Claude 找的只在紀錄頁分開說", () => {

@@ -169,12 +169,7 @@ describe("讓電腦聽一遍", () => {
 describe("沒有現場錄音，只放 1A", () => {
   it("第一頁直接去放 1A；放好、找到笑聲，備份可以下載", async () => {
     await act(async () => void (window.location.hash = "#/live"));
-    await until(() => has("今天拍哪一場"));
-    const name = box.querySelector<HTMLInputElement>('input[placeholder^="例如"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "舊的一集");
-      name.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await until(() => has("今天的拍攝"));
     await act(async () => [...box.querySelectorAll("button")].find((b) => b.textContent!.includes("直接放 1A"))!.click());
     await until(() => has("沒有現場錄音也可以放"));
     await drop("舊的.mp3");
@@ -294,19 +289,14 @@ describe("笑聲不會無聲無息不見", () => {
   });
   it("連點兩下「直接放 1A」：只開一場；還沒放好就重新打開，停在放 1A 那一步", async () => {
     await to("#/live");
-    await until(() => has("今天拍哪一場"));
-    const name = box.querySelector<HTMLInputElement>('input[placeholder^="例如"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "連點");
-      name.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await until(() => has("今天的拍攝"));
     const b = button("直接放 1A");
     await act(async () => (b.click(), b.click()));
     await until(() => has("沒有現場錄音也可以放"));
-    const mine = (await loadSessions()).filter((s) => s.title === "連點");
+    const mine = (await loadSessions()).filter((s) => s.id !== "s1");
     expect(mine).toHaveLength(1);
     await to("#/live");
-    await until(() => has("今天拍哪一場"));
+    await until(() => has("今天的拍攝"));
     await to(`#/live/${mine[0].id}`);
     await until(() => box.querySelector('[aria-current="step"]')?.textContent?.includes("對 1A") ?? false);
   });

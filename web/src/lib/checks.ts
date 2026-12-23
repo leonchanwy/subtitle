@@ -147,13 +147,18 @@ export const ALSO_TRADITIONAL = new Set([..."台干里后准几余范丑斗冲�
 
 /** 把 OpenCC 的轉換包成檢查用的函式：只套用真正是簡體字的地方，其他維持原樣 */
 export function simplifiedFixer(convert: (s: string) => string): (s: string) => string {
+  // 改一句字，其他一千多句都沒變：轉過的記起來
+  const known = new Map<string, string>();
   return (s: string) => {
+    const hit = known.get(s);
+    if (hit !== undefined) return hit;
     const t = convert(s);
-    if (t === s) return s;
     const a = [...s];
     const b = [...t];
-    if (a.length !== b.length) return t;
-    return a.map((ch, i) => (ch !== b[i] && !ALSO_TRADITIONAL.has(ch) ? b[i] : ch)).join("");
+    const r = t === s ? s : a.length !== b.length ? t : a.map((ch, i) => (ch !== b[i] && !ALSO_TRADITIONAL.has(ch) ? b[i] : ch)).join("");
+    if (known.size > 20000) known.clear();
+    known.set(s, r);
+    return r;
   };
 }
 

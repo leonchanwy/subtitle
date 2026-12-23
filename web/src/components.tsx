@@ -129,6 +129,17 @@ export function useKeyCount() {
   return KEY_GROUPS.flatMap((g) => g.fields).filter((f) => !f.url && keys[f.id]).length;
 }
 
+let checked = 0;
+const checkListeners = new Set<() => void>();
+/** 查過、確定不能用的那幾把 */
+export function useBadKeys(): Provider[] {
+  const { keys } = useKeys();
+  useSyncExternalStore((cb) => (checkListeners.add(cb), () => void checkListeners.delete(cb)), () => checked);
+  return KEY_GROUPS.flatMap((g) => g.fields)
+    .filter((f) => !f.url && keys[f.id] && cachedCheck(f.id, keys[f.id].trim(), f.id === "azure" ? keys.azureEndpoint : undefined)?.state === "invalid")
+    .map((f) => f.id);
+}
+
 const CHECK_ICON: Record<string, string> = { checking: "…", valid: "✓", invalid: "✕", unknown: "?" };
 
 /** 輸入停下來 0.8 秒後檢查 key；同一把 key 檢查過就不再呼叫 */
@@ -152,6 +163,8 @@ function useKeyCheck(id: Provider, value: string, endpoint: string): CheckResult
       checkKey(id, key, { endpoint: ep, signal: ctrl.signal })
         .then((r) => {
           rememberCheck(id, key, ep, r);
+          checked++;
+          for (const l of checkListeners) l();
           setRes(r);
         })
         .catch(() => {});
@@ -213,6 +226,7 @@ function KeyInput({ f, value, endpoint, autoFocus }: { f: KeyField; value: strin
 export function KeyDrawer() {
   const { open, focus, need } = useDrawer();
   const { keys, remember } = useKeys();
+  const badKeys = useBadKeys();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeKeys();
     if (open) window.addEventListener("keydown", onKey);
@@ -225,6 +239,7 @@ export function KeyDrawer() {
   const rest = fields.filter((f) => !first.includes(f));
   const input = (f: KeyField) => <KeyInput key={f.id} f={f} value={keys[f.id]} endpoint={keys.azureEndpoint} autoFocus={focus === f.id} />;
   const left = first.filter((f) => !keys[f.id]).length;
+  const bad = first.filter((f) => badKeys.includes(f.id)).length;
   return (
     <div className="drawer-wrap" role="dialog" aria-modal="true" aria-label="API Key">
       <div className="backdrop" onClick={closeKeys} />
@@ -232,7 +247,7 @@ export function KeyDrawer() {
         <header className="drawer-head">
           <div>
             <h2>API Key</h2>
-            <p>{left ? `填這 ${left} 把就能開始。` : "都填好了，可以開始。"}只存在你的瀏覽器，不經過我們的伺服器。</p>
+            <p>{bad ? `有 ${bad} 把不能用，看下面紅色的說明。` : left ? `填這 ${left} 把就能開始。` : "都填好了，可以開始。"}只存在你的瀏覽器，不經過我們的伺服器。</p>
           </div>
           <button className="icon-btn" onClick={closeKeys} aria-label="關閉">
             ✕

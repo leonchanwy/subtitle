@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { hydrateCuts } from "./lib/cutCache";
-import { listHistory } from "./lib/history";
+import { countOf } from "./lib/store";
 import { hydrateWork, loadWork } from "./lib/work";
 import { hasSettings, settlePreset } from "./lib/presets";
 import "./styles.css";
@@ -12,8 +12,7 @@ const before = hasSettings();
 /** 以前用過嗎（有存檔或紀錄）；還沒讀到就是 null */
 let used: boolean | null = null;
 const readUsed = async () => {
-  const entries = await listHistory();
-  used = !!loadWork() || entries.length > 0;
+  used = !!loadWork() || (await countOf("history")) > 0;
 };
 const reading = hydrateWork().catch(() => {}).then(readUsed).catch(() => {});
 Promise.race([Promise.all([reading, hydrateCuts().catch(() => {})]), new Promise((r) => setTimeout(r, 1500))]).finally(() => {

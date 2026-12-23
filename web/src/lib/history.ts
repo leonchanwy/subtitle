@@ -6,13 +6,15 @@ import type { Highlight } from "./pipeline/highlights";
 import type { CorrectedCue } from "./corrector";
 import type { ReviewedCue } from "./review";
 import type { Subtitle, Translation } from "./srt";
-import { clear, estimateUsage, get, kvGet, kvSet, list, put, remove, sizeOf, type StorageUsage } from "./store";
+import { clear, countOf, estimateUsage, get, kvGet, kvSet, list, put, remove, sizeOf, type StorageUsage } from "./store";
 import { cuesToSrt } from "./transcribe";
 import type { SavedWork } from "./work";
+import { savedSrt, textOf } from "./workSrt";
 import type { ScriptState } from "./script";
 import type { Episode } from "./pipeline/types";
 import { linesToSrt } from "./pipeline/lock";
 import type { WatchLog } from "./watchLog";
+import { type TeaserClip, loadTeaser } from "./pipeline/teaser";
 
 export type Tool = "transcribe" | "translate" | "correct" | "timesync" | "resize";
 
@@ -44,6 +46,17 @@ export type TranscribeData = {
   episode?: Episode;
   runMeta?: SavedWork["runMeta"];
   output?: SavedWork["output"];
+  /** 看到第幾秒、說過沒問題的、貼齊過鏡頭沒：打開接著做，不用從頭再看一遍（2026-12-23 以前的沒有） */
+  seen?: number;
+  okCues?: string[];
+  cutAligned?: boolean;
+  /** 還沒下載過的 */
+  downloaded?: boolean;
+  /** 轉錄的原始結果：還沒下載過的才留，補名字可以只重寫字幕，不用重新轉錄 */
+  result?: SavedWork["result"];
+  second?: SavedWork["second"];
+  /** 片頭預告排好的 */
+  teaser?: TeaserClip[];
 };
 /** 各家聽到的不留（句子裡已經有一份），省一半空間 */
 const lean = (ep: Episode): Episode => ({ ...ep, lines: ep.lines.map((l) => ({ ...l, candidates: [] })) });
@@ -94,6 +107,8 @@ export type HistoryEntry = {
   editedSrt?: string;
   /** 在 Premiere 剪完的定稿，使用者放進來的 */
   finalSrt?: string;
+  /** 這筆是自動存檔幾點的那一版（updatedAt 會因為放定稿、挑短片往後跳，不能拿來比新舊）。2026-12-23 以前的沒有 */
+  workAt?: number;
   /** 「看一遍」花了多久、停下來有沒有改；舊紀錄、沒看過的沒有 */
   watched?: WatchLog;
   /** 打開繼續改要用的資料 */
@@ -172,6 +187,13 @@ export function learnTexts(ep: Episode): { aiSrt: string; editedSrt?: string } {
   return { aiSrt, ...(editedSrt !== aiSrt ? { editedSrt } : {}) };
 }
 
+/** 原樣另外放一筆（兩個分頁改了同一集，兩份都要留） */
+export async function copyEntry(e: HistoryEntry, workId: string): Promise<void> {
+  const id = `transcribe-${workId}`;
+  await put("history", id, { ...e, id });
+  changed();
+}
+
 /** 挑短片的結果補進已經有的紀錄；還沒有這一筆就不用管，之後記的時候會一起記 */
 export async function setEntryHighlights(workId: string, highlights: Highlight[], savedAt = 0): Promise<void> {
   const id = `transcribe-${workId}`;
@@ -192,19 +214,25 @@ export async function setFinalSrt(id: string, srt: string | null): Promise<void>
 }
 
 /** 影音轉字幕下載時（work.ts 的 markDownloaded 會呼叫） */
-export function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: string }): Promise<HistoryEntry> {
-  const srt = info?.srt ?? cuesToSrt(w.cues);
+export const historyId = (w: Pick<SavedWork, "id" | "fileName" | "fileSize" | "fileModified">) => `transcribe-${w.id ?? hashId("w", w.fileName, String(w.fileSize), String(w.fileModified))}`;
+export async function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: string }): Promise<HistoryEntry> {
+  const old = info?.srt === undefined ? await getEntry(historyId(w)).catch(() => undefined) : undefined;
+  // 字幕沒變：下載過的那個檔案和用的服務原樣留著
+  const kept = old?.data?.kind === "transcribe" && old.files.length && textOf(old.data) === textOf(w) ? old.files[0].content : undefined;
+  const srt = info?.srt ?? kept ?? savedSrt(w);
+  const teaser = loadTeaser(`${w.fileName}|${w.fileSize}|${w.fileModified}`);
   return recordHistory({
-    id: `transcribe-${w.id ?? hashId("w", w.fileName, String(w.fileSize), String(w.fileModified))}`,
+    id: historyId(w),
+    workAt: w.savedAt,
     tool: "transcribe",
     sourceName: w.fileName,
     preset: w.presetId,
-    service: info?.service,
+    service: info?.service ?? old?.service,
     lines: w.cues.length,
     ...(w.episode ? learnTexts(w.episode) : {}),
     ...(w.watched ? { watched: w.watched } : {}),
     files: [{ label: "SRT 字幕", name: `${stripExt(w.fileName)}.srt`, content: srt }],
-    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.highlights?.length ? { highlights: w.highlights } : {}), ...(w.script ? { script: w.script } : {}), ...(w.episode ? { episode: lean(w.episode), ...(w.runMeta ? { runMeta: w.runMeta } : {}) } : {}), ...(w.output ? { output: w.output } : {}) },
+    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.highlights?.length ? { highlights: w.highlights } : {}), ...(w.script ? { script: w.script } : {}), ...(w.episode ? { episode: lean(w.episode), ...(w.runMeta ? { runMeta: w.runMeta } : {}) } : {}), ...(w.output ? { output: w.output } : {}), ...(w.seen ? { seen: w.seen } : {}), ...(w.okCues?.length ? { okCues: w.okCues } : {}), ...(w.cutAligned ? { cutAligned: true } : {}), ...(w.downloaded ? {} : { downloaded: false, result: w.result, second: w.second }), ...(teaser?.length ? { teaser } : {}) },
   });
 }
 
@@ -353,9 +381,9 @@ export type HistoryStatus = {
   diskNear: boolean;
 };
 
-export async function historyStatus(): Promise<HistoryStatus> {
-  const [entries, limit, usage] = await Promise.all([list("history"), getLimit(), estimateUsage()]);
-  const count = entries.length;
+/** quick：左邊選單每一頁都會問，不要把每一集都讀出來（五十集要卡三秒） */
+export async function historyStatus(quick = false): Promise<HistoryStatus> {
+  const [count, limit, usage] = await Promise.all([countOf("history"), getLimit(), estimateUsage(quick)]);
   const used = usage.usage ?? usage.bytes;
   return {
     count,
@@ -373,7 +401,7 @@ export function useHistoryStatus(): HistoryStatus | null {
   useEffect(() => {
     let alive = true;
     const load = () =>
-      historyStatus().then(
+      historyStatus(true).then(
         (v) => alive && setS(v),
         () => {},
       );

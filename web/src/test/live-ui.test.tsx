@@ -74,8 +74,9 @@ beforeEach(async () => {
   window.location.hash = "#/live";
   await act(async () => root.render(<App />));
   await until(() => !!box.querySelector(".live-new"));
-  await type(box.querySelector<HTMLInputElement>(".live-new input")!, "華人年餅");
-  await click("開這一場");
+  // 什麼都不用填就能開始
+  expect(box.querySelector(".live-new input")).toBeNull();
+  await click("開始現場筆記");
   await until(() => !!button("開始錄音"));
 });
 afterEach(async () => {
@@ -122,6 +123,55 @@ describe("現場筆記：錄音", () => {
     expect(await (await readTake(s.id, 1, "audio/webm"))!.text()).toBe("第一塊尾巴");
   });
 
+  it("下載的時候才問影片 CODE：看得到檔名，填過就記住；沒有 CODE 也能下載", async () => {
+    const names: string[] = [];
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      if (this.download) names.push(this.download);
+    });
+    const ask = () => box.querySelector<HTMLElement>('[role="dialog"]');
+    const send = async () => {
+      await act(async () => ask()!.querySelector("form")!.requestSubmit());
+      await settle(60);
+    };
+    await click("開始錄音");
+    await until(() => recorderState().phase === "on");
+    await key("Space");
+    await click("停");
+    await until(() => !!button("拍完了"));
+    await until(() => !!button("下載備份") && !button("下載備份").disabled);
+    const day = getSession([...(await loadSessions())][0].id)!.date.replace(/-/g, "");
+    await click("下載備份");
+    expect(names).toEqual([]);
+    expect(ask()!.textContent).toMatch(new RegExp(`現場筆記_${day}_\\d{4}\\.zip`));
+    // 按 Esc 不下載；視窗開著的時候按空白鍵、X 都不會多記
+    await key("Space");
+    await key("KeyX");
+    expect(getSession((await loadSessions())[0].id)!.marks).toHaveLength(1);
+    await key("Escape", ask()!.querySelector("input")!, { key: "Escape" });
+    expect(ask()).toBeNull();
+    await click("下載備份");
+    await send();
+    expect(names[0]).toMatch(new RegExp(`^現場筆記_${day}_\\d{4}\\.zip$`));
+    await click("下載備份");
+    await type(ask()!.querySelector("input")!, "rw_my_0021");
+    expect(ask()!.textContent).toContain(`現場筆記_${day}_RW_MY_0021.zip`);
+    await send();
+    expect(names[1]).toBe(`現場筆記_${day}_RW_MY_0021.zip`);
+    // 記住了：直接下載，不再問
+    await click("下載備份");
+    await until(() => names.length === 3);
+    expect(ask()).toBeNull();
+    expect(names[2]).toBe(names[1]);
+    expect(box.querySelector(".live-head")!.textContent).toContain("RW_MY_0021");
+    // 打錯了可以改
+    await click("改檔名");
+    await type(ask()!.querySelector("input")!, "RW_MY_0022");
+    await send();
+    await until(() => names.length === 4);
+    expect(names[3]).toBe(`現場筆記_${day}_RW_MY_0022.zip`);
+    vi.restoreAllMocks();
+  });
   it("麥克風斷了馬上說，星星照樣記；接著錄是新的一段", async () => {
     await click("開始錄音");
     await until(() => recorderState().phase === "on");
