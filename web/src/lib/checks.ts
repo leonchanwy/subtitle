@@ -8,9 +8,18 @@ import { introPairs } from "./similar";
  * 「中文歌、中文版、寫中文」照舊，只有講、聽、學的那個語言才寫「華語」；4K、8K 是畫質，10k 路跑是距離。
  */
 const CCY_ASK: [RegExp, string][] = [
-  [/[講說會懂聽學]\S?中文(?![歌版字名書報])/u, "講的語言寫「華語」，不寫「中文」"],
+  [/[講說會懂聽學]\S?中文(?![歌版字名書報])|[講說聽]\S?華文(?![歌版字名書報])/u, "講的語言寫「華語」，不寫「中文」「華文」"],
+  [/[是信]伊斯蘭教(?![的徒裡規法文堂女婚義有不])/u, "「伊斯蘭教」是宗教；講人的話寫「穆斯林」"],
   [/(?<![\d.])(?![48]\s?k)\d+(?:\.\d+)?\s?k(?![a-z])(?!\s*(?:路跑|跑|公里|畫質|影片))/iu, "數字寫「萬」，不寫「k」（10k 寫 1 萬）"],
 ];
+/** 《SRT SOP》（2026-12-22 版）寫明不上字幕的。「本集是由」審片的人說要上、SOP 說不上，兩邊不一樣，不提醒 */
+const CCY_NO_SUB: [RegExp, string, boolean][] = [
+  [/歡迎(?:大家)?回到/u, "開場「歡迎回到種族奇事」不上字幕", true],
+  [/冠名|贊助播出/u, "開頭的業配台詞不上字幕", true],
+  [/^[哈呵嘿嘻\s]{2,}$/u, "只有笑聲，不用上字幕", false],
+];
+/** 開場、開頭的業配只看前幾分鐘（前面有片頭預告） */
+const OPENING = 180;
 
 export type CheckCue = {
   start: number;
@@ -34,6 +43,7 @@ export type IssueKind =
   | "halfQ"
   | "space"
   | "filler"
+  | "noSub"
   | "money"
   | "glossary"
   | "lines"
@@ -55,6 +65,7 @@ export const KIND_LABEL: Record<IssueKind, string> = {
   halfQ: "半形問號",
   space: "多餘空格",
   filler: "只有語助詞",
+  noSub: "照規定不上字幕",
   money: "金額寫法",
   glossary: "對照表",
   lines: "行數",
@@ -109,6 +120,7 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       const bare = zhLine.replace(/[\s\p{P}]/gu, "");
       if (bare && [...bare].every((ch) => fillers.has(ch))) add(i, "filler", "只有語助詞，沒有反應作用就刪掉");
       if (p.writing === "ccy") for (const [re, msg] of CCY_ASK) if (re.test(zhLine)) add(i, "variant", msg);
+      if (p.writing === "ccy") for (const [re, msg, opening] of CCY_NO_SUB) if ((!opening || c.start < OPENING) && re.test(zhLine.trim())) add(i, "noSub", msg);
       if (/RM\s+\d/.test(zhLine)) add(i, "money", "RM 和數字之間不加空格");
     }
     if (msLine != null && msLine !== "" && m) {

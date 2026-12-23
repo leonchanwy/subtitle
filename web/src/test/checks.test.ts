@@ -38,12 +38,22 @@ describe("中文行的檢查", () => {
 
   it("審片的人常要求改的寫法：講的語言寫華語、數字寫萬，只在 CCY 風格提醒；中文歌、4K 照舊", () => {
     const msg = (t: string, p = ccy) => runChecks([cue(t)], p).filter((x) => x.kind === "variant").map((x) => x.msg);
-    expect(msg("他會講中文嗎？")).toEqual(["講的語言寫「華語」，不寫「中文」"]);
+    expect(msg("他會講中文嗎？")).toEqual(["講的語言寫「華語」，不寫「中文」「華文」"]);
     expect(msg("你會中文嗎？")).toHaveLength(1);
     expect(msg("差不多 10K 追蹤者")).toEqual(["數字寫「萬」，不寫「k」（10k 寫 1 萬）"]);
     for (const t of ["我會唱中文歌", "他會講中文版的", "用 4K 拍的", "跑了 10k 路跑", "買了 iPhone 15", "我會講華語", "3kg 的米"]) expect(msg(t), t).toEqual([]);
     expect(msg("他會講中文嗎？", basePreset("long"))).toEqual([]);
     expect(msg("您和妳")).toEqual(["「您」要寫「你」", "「妳」要寫「你」"]);
+  });
+  it("SRT SOP 寫明不上字幕的：開場、開頭的業配、只有笑聲；「本集是由」兩邊說法不一樣，不提醒", () => {
+    const no = (t: string, start = 20, p = ccy) => runChecks([{ start, end: start + 1.5, text: t }], p).filter((x) => x.kind === "noSub").map((x) => x.msg);
+    expect(no("歡迎大家回到種族奇事")).toEqual(["開場「歡迎回到種族奇事」不上字幕"]);
+    expect(no("某某牌冠名贊助播出")).toEqual(["開頭的業配台詞不上字幕"]);
+    expect(no("哈哈哈哈", 900)).toEqual(["只有笑聲，不用上字幕"]);
+    for (const [t, at] of [["本集是由", 20], ["歡迎回到我家", 900], ["哈哈你很好笑", 20], ["他們是我們的冠名贊助商", 900]] as const) expect(no(t, at), t).toEqual([]);
+    expect(no("哈哈哈哈", 900, basePreset("long"))).toEqual([]);
+    const word = (t: string) => runChecks([cue(t)], ccy).filter((x) => x.kind === "variant").length;
+    expect(["他是伊斯蘭教", "我們也會講華文啊", "這是伊斯蘭教的規定", "他是穆斯林", "我的華文老師"].map(word)).toEqual([1, 1, 0, 0, 0]);
   });
   it("用字表：什麽、那麽、禮劵、无聊要改", () => {
     // 「喔、它」這種習慣寫法只自動套用，人自己打的不列出來
