@@ -404,7 +404,7 @@ export function editorNotes(s: Session): string {
   const late = placed.filter((p) => p.full === null && s.sync?.at && p.mark.at > s.sync.at);
   const missing = placed.filter((p) => p.full === null && !late.includes(p));
   return [
-    `${s.title && `《${s.title}》`}企劃的現場筆記（${s.code ? `${s.code}，` : ""}${s.date}${s.planner ? `，${s.planner}` : ""}）`,
+    `${s.title && `《${s.title}》`}企劃的現場筆記${((x) => (x ? `（${x}）` : ""))([s.code, !(s.late && s.date === opened(s)) && s.date, s.planner].filter(Boolean).join("，"))}`,
     ...(s.marks.length
       ? ["這是企劃拍攝時在現場按的，不是 AI 猜的。時間是整場那條時間軸（1A）的時間，從 0:00:00 開始。人通常晚幾秒才按，講的多半是那個時間前面那幾句。"]
       : ["這一場企劃沒有在現場按記號。時間是整場那條時間軸（1A）的時間，從 0:00:00 開始。"]),
@@ -472,15 +472,22 @@ export const NOTES_FILE = "現場筆記.json";
 export const audioName = (t: Pick<Take, "n" | "mime">) => `錄音-${t.n}.${/mp4/.test(t.mime) ? "m4a" : "webm"}`;
 const safeName = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40);
 /** 檔名：是什麼、拍攝日期、CODE（最後面，和 Drive 的資料夾一樣）。都沒有就加開始的時間，同一天拍兩場才不會一樣 */
-const fileName = (what: string, s: Session, ext: string) => `${[what, s.date.replace(/-/g, ""), safeName(s.title), s.code, !s.title && !s.code && clockOf(s).join("")].filter(Boolean).join("_")}.${ext}`;
+const fileName = (what: string, s: Session, ext: string) => `${[what, s.date.replace(/-/g, ""), safeName(s.title), s.code, !s.title && !s.code && s.date === opened(s) && clockOf(s).join("")].filter(Boolean).join("_")}.${ext}`;
 export const backupName = (s: Session) => fileName("現場筆記", s, "zip");
 export const handoutName = (s: Session) => fileName("有星星的文字稿", s, "txt");
-/** 下載時填的：是 CODE 就當 CODE；打中文的（沒有 CODE 的節目）當名字，不要悄悄丟掉 */
+/** 下載時填的：是 CODE 就當 CODE，以前填過的集名留著；打中文的（沒有 CODE 的節目）當名字，不要悄悄丟掉；兩個一起打就分開 */
 export function nameIt(s: Session, typed: string): Session {
   const { code: _, ...rest } = s;
-  const code = cleanCode(typed);
-  return /[^\x00-\x7f]/.test(typed.normalize("NFKC")) ? { ...rest, title: typed.trim() } : { ...rest, ...(code && { code }) };
+  const t = typed.normalize("NFKC").trim();
+  if (!/[^\x00-\x7f]/.test(t)) return { ...rest, ...(cleanCode(t) && { code: cleanCode(t) }) };
+  const inside = /[A-Za-z]{2,}[_\s-][A-Za-z]{2}[_\s-]\d+(?:[_\s-]S[_\s-]\d+)?/.exec(t)?.[0];
+  return { ...rest, title: (inside ? t.replace(inside, "") : t).trim() || s.title, ...(inside && { code: cleanCode(inside) }) };
 }
+/** 拍完才開的場次，開的那天不一定是拍攝那天：沒有人改過日期就不要當成拍攝日期講出去 */
+const opened = (s: Session) => {
+  const d = new Date(s.createdAt);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 
 /** 備份裡的筆記。對好 1A 的話附上每個記號的 1A 時間：之後拿成片對，就知道星星準不準（研究 011 的 stars.py 讀這個） */
 export function backupJson(s: Session): string {

@@ -4,6 +4,7 @@
 //
 // 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
+import { textOf } from "./workSrt";
 import { getEntry, historyId, recordTranscribe, setEntryHighlights } from "./history";
 import type { Output } from "./output";
 import type { Highlight } from "./pipeline/highlights";
@@ -98,8 +99,13 @@ export const videoKey = (w: Pick<SavedWork, "fileName" | "fileSize" | "fileModif
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 let cache: SavedWork | null = null;
-/** 這一頁讀過、存過的那一版是幾點的。資料庫裡的比這個新，就是別的分頁改過 */
-const known = new Map<string | undefined, number>();
+/** 這一頁讀過、存過的那一版：幾點、寫了什麼。資料庫裡的比這個新、字也不一樣，就是別的分頁改過（只是打開看也會存一次，不能只比時間） */
+const known = new Map<string | undefined, { at: number; text: string }>();
+const remember = (w: SavedWork) => known.set(w.id, { at: w.savedAt, text: textOf(w) });
+const changedElsewhere = (db: SavedWork, w: SavedWork) => {
+  const k = known.get(w.id);
+  return db.id === w.id && db.savedAt > (k?.at ?? 0) && textOf(db) !== k?.text && textOf(db) !== textOf(w);
+};
 
 /** 存檔出事要讓畫面知道：failed 存不進去（空間滿了）；newer 同一集在另一個分頁改過，這一頁先不存，不然會蓋掉 */
 export type WorkState = { failed: boolean; newer: boolean };
@@ -177,7 +183,7 @@ export async function hydrateWork(): Promise<void> {
     }
   }
   cache = best;
-  if (best) known.set(best.id, best.savedAt);
+  if (best) remember(best);
   setState({ newer: false });
 }
 
@@ -206,11 +212,11 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
       await archiveWork(other).catch(() => {});
     }
     // 同一集在另一個分頁改過（這一頁是舊的）：先不要存，讓人選要哪一份
-    if (valid(other) && other.id === full.id && other.savedAt > (known.get(full.id) ?? 0)) return setState({ newer: true });
+    if (valid(other) && changedElsewhere(other, full)) return setState({ newer: true });
     mine.add(full.id);
     try {
       await kvSet(WORK_KEY, full).catch(() => kvSet(WORK_KEY, strip(full))); // 空間不夠就少存一點：先拿掉原始結果，字幕一定要在
-      known.set(full.id, full.savedAt);
+      remember(full);
       setState({ failed: false, newer: false });
     } catch {
       setState({ failed: true });
@@ -225,8 +231,9 @@ export async function keepMine(): Promise<void> {
   if (!now) return;
   await queue(async () => {
     const other = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
-    if (valid(other) && other.id === now.id && other.savedAt > (known.get(now.id) ?? 0)) await recordTranscribe({ ...other, id: newId(), fileName: other.fileName }).catch(() => {});
-    if (valid(other)) known.set(now.id, other.savedAt);
+    if (!valid(other) || other.id !== now.id) return;
+    if (changedElsewhere(other, now)) await recordTranscribe({ ...other, id: newId() }).catch(() => {});
+    remember(other);
   });
   saveWork(now);
   await workSaved();

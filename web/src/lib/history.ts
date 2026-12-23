@@ -9,7 +9,7 @@ import type { Subtitle, Translation } from "./srt";
 import { clear, countOf, estimateUsage, get, kvGet, kvSet, list, put, remove, sizeOf, type StorageUsage } from "./store";
 import { cuesToSrt } from "./transcribe";
 import type { SavedWork } from "./work";
-import { savedSrt } from "./workSrt";
+import { savedSrt, textOf } from "./workSrt";
 import type { ScriptState } from "./script";
 import type { Episode } from "./pipeline/types";
 import { linesToSrt } from "./pipeline/lock";
@@ -208,9 +208,8 @@ export async function setFinalSrt(id: string, srt: string | null): Promise<void>
 export const historyId = (w: Pick<SavedWork, "id" | "fileName" | "fileSize" | "fileModified">) => `transcribe-${w.id ?? hashId("w", w.fileName, String(w.fileSize), String(w.fileModified))}`;
 export async function recordTranscribe(w: SavedWork, info?: { srt?: string; service?: string }): Promise<HistoryEntry> {
   const old = info?.srt === undefined ? await getEntry(historyId(w)).catch(() => undefined) : undefined;
-  const lines = (ep?: Episode) => JSON.stringify(ep?.lines.map((l) => [l.start, l.end, l.source, l.zh?.text, l.ms?.text]));
   // 字幕沒變：下載過的那個檔案和用的服務原樣留著
-  const kept = old?.data?.kind === "transcribe" && old.files.length && lines(old.data.episode) === lines(w.episode) && cuesToSrt(old.data.cues) === cuesToSrt(w.cues) ? old.files[0].content : undefined;
+  const kept = old?.data?.kind === "transcribe" && old.files.length && textOf(old.data) === textOf(w) ? old.files[0].content : undefined;
   const srt = info?.srt ?? kept ?? savedSrt(w);
   const teaser = loadTeaser(`${w.fileName}|${w.fileSize}|${w.fileModified}`);
   return recordHistory({

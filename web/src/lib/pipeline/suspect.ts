@@ -84,6 +84,16 @@ export function renameSuspects(list: Suspect[], before: ProofCue[], after: Proof
   return more.length ? [...list, ...more] : list;
 }
 
+/** 請 Claude 之後字變了（改過名字，中間重新整理過也一樣）：用句子編號找回現在的那一句。自己改過、說過沒問題的本來就不會再停 */
+export function followSuspects(list: Suspect[], cues: ProofCue[]): Suspect[] {
+  const now = new Set(cues.map(suspectKey));
+  const byId = new Map(cues.filter((c) => c.id).map((c) => [c.id!, c]));
+  return list.map((s) => {
+    const c = now.has(s.key) ? undefined : byId.get(s.key.slice(0, s.key.indexOf("|")));
+    return c ? { ...s, key: suspectKey(c) } : s;
+  });
+}
+
 /** 停下來的時候怎麼說 */
 export const suspectSays = (s: Suspect): string => `Claude 覺得怪${s.why ? `：${s.why}` : ""}${s.text ? `（猜是「${s.text}」，聽了再決定）` : ""}`;
 

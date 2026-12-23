@@ -604,8 +604,12 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
     try {
       for (let wait = 5000, total = 0; ; wait = Math.min(wait * 2, 60_000)) {
         const sent = await bg!.send(body);
-        o.onTrouble?.(sent.id !== undefined || !busy(sent.status) ? null : sent.status === 0 ? "offline" : "busy");
-        if (sent.id !== undefined || !busy(sent.status) || /insufficient_quota|exceeded your current quota/i.test(sent.message) || total >= 900_000) return sent;
+        if (sent.id !== undefined || !busy(sent.status) || /insufficient_quota|exceeded your current quota/i.test(sent.message) || total >= 900_000) {
+          o.onTrouble?.(null);
+          return sent;
+        }
+        // 真的還會再試才說
+        o.onTrouble?.(sent.status === 0 ? "offline" : "busy");
         await bg!.pause(wait);
         total += wait;
       }

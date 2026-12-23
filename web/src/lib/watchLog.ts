@@ -29,6 +29,13 @@ export function undoLines(log: WatchLog, cues: { id?: string; start: number; tex
   const back = log.lines.filter((l) => l.did === "edit" && l.was !== undefined && now.get(l.id) === l.was);
   return back.length ? { ...log, lines: log.lines.filter((l) => !back.includes(l)) } : log;
 }
+/** 按了重做：字又變成改過的，復原時拿掉的那幾筆放回來 */
+export function redoLines(log: WatchLog, undone: WatchedLine[], cues: { id?: string; start: number; text: string }[]): WatchLog {
+  const now = new Map(cues.map((c) => [c.id ?? c.start.toFixed(2), c.text]));
+  const last = [...new Map(undone.map((l) => [l.id, l])).values()];
+  const back = last.filter((l) => l.was !== undefined && now.has(l.id) && now.get(l.id) !== l.was && !log.lines.some((x) => x.id === l.id));
+  return back.length ? { ...log, lines: [...log.lines, ...back] } : log;
+}
 export const addSeconds = (log: WatchLog, sec: number): WatchLog => (sec > 0 ? { ...log, sec: Math.round(log.sec + sec) } : log);
 
 export type WatchCount = { stops: number; fixed: number; own: number; claude: { stops: number; fixed: number } };

@@ -60,6 +60,15 @@ describe("舊的分頁不會蓋掉改好的", () => {
     expect((await kvGet<SavedWork>(WORK_KEY))!.seen).toBe(30);
     expect((await srtOf()).join()).toContain("另一頁改的");
   });
+  it("另一個分頁只是打開看過（沒改字）：不要亂跳警告", async () => {
+    saveWork(work());
+    await workSaved();
+    await kvSet(WORK_KEY, { ...loadWork()!, seen: 12, savedAt: Date.now() + 5000 });
+    saveWork(work({ episode: ep(line(1, "這一頁改的"), line(2, "吃飯")) }));
+    await workSaved();
+    expect(workState().newer).toBe(false);
+    expect((await kvGet<SavedWork>(WORK_KEY))!.cues[0].text).toBe("這一頁改的");
+  });
   it("自己連續存很多次、重新整理之後再存：不會誤會是別的分頁", async () => {
     for (let i = 0; i < 5; i++) saveWork(work({ seen: i }));
     await workSaved();
@@ -120,6 +129,21 @@ describe("從紀錄打開", () => {
     expect(half).not.toContain("Hai");
     expect(savedSrt(work({ episode: both, output: { kind: "zh" } }))).not.toContain("Hai");
   });
+  it("清單裡刪光的那句：自動存的字幕不會冒出最早聽到的原話", () => {
+    const e = ep(line(1, "大家好", "Hai semua"), { ...line(2, "", "Makan"), source: "最早聽到的" });
+    const w = work({ episode: e, cues: [{ id: "l0001", start: 1, end: 2, text: "大家好" }, { id: "l0002", start: 2, end: 3, text: "" }] });
+    expect(savedSrt(w)).toContain("Hai semua");
+    expect(savedSrt(w)).not.toContain("最早聽到的");
+    expect(savedSrt({ ...w, output: { kind: "zh" } })).not.toContain("\n2\n");
+  });
+  it("匯出之後再從紀錄打開正在做的那集：用自動存檔的那份，轉錄結果還在", async () => {
+    saveWork(work({ downloaded: true, result: { text: "x", words: [], segments: [] } }));
+    await workSaved();
+    await recordTranscribe({ ...loadWork()!, savedAt: 1 }, { srt: "一" });
+    const e = { ...(await listHistory())[0], updatedAt: Date.now() + 60_000 };
+    await openEntry(e);
+    expect(loadWork()!.result).toMatchObject({ text: "x" });
+  });
   it("匯出之前把正在改的記進去：下載過、後來又改的也算；沒有比較新就不動", async () => {
     const w = { ...work({ downloaded: true }), id: "a", v: 1, savedAt: Date.now() - 1000 } as SavedWork;
     const first = await recordTranscribe(w, { srt: "一" });
@@ -144,6 +168,7 @@ describe("貼回 Claude 的回答", () => {
 });
 
 it("一次改了兩個地方：不要建議把整段話當人名加進名詞表", () => {
-  expect(suggestGlossary("我和Amera去吃飯了", "我和Amira去喝茶了")).toBeNull();
+  expect(suggestGlossary("我和Amera去Mamak吃飯了", "我和Amira去Kopitiam喝茶了")).toBeNull();
+  expect(suggestGlossary("我和Amera去吃飯了", "我和Amira去喝茶了")).toMatchObject({ wrong: "Amera", right: "Amira" });
   expect(suggestGlossary("我和Amera去吃飯", "我和Amira去吃飯")).toMatchObject({ wrong: "Amera", right: "Amira" });
 });

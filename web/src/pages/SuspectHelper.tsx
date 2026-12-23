@@ -1,20 +1,18 @@
 // 「看一遍」：請訂閱的 Claude 先看過整份字幕，覺得怪的句子播到會自動停下來。
 // 開始之前先請；Claude 還在想就開始看也沒關係，貼上的按鈕會一直在（later）。
 import { IconCheck } from "../icons";
-import { type Suspect, readSuspects, suspectAsk, suspectKey } from "../lib/pipeline/suspect";
+import { type Suspect, followSuspects, readSuspects, suspectAsk, suspectKey } from "../lib/pipeline/suspect";
 import type { ProofCue } from "../lib/proofread";
 import { stopKey } from "../lib/watch";
 import AskClaude, { hasAsked } from "./AskClaude";
 
-export default function SuspectHelper({ id, cues, names, list, ok, follow, onList, later }: {
+export default function SuspectHelper({ id, cues, names, list, ok, onList, later }: {
   id: string;
   cues: ProofCue[];
   names: string[];
   list: Suspect[];
   /** 說過沒問題的 */
   ok: ReadonlySet<string>;
-  /** 請 Claude 之後改過名字的：跟著換 */
-  follow: (list: Suspect[]) => Suspect[];
   onList: (list: Suspect[]) => void;
   /** 已經開始看了：只有還在等回答的時候才出現 */
   later?: boolean;
@@ -42,9 +40,9 @@ export default function SuspectHelper({ id, cues, names, list, ok, follow, onLis
       label="先請 Claude 找怪怪的句子"
       prompt={() => suspectAsk(cues, names)}
       take={(text, before) => {
-        const next = follow(readSuspects(text, cues, before));
+        const next = followSuspects(readSuspects(text, cues, before), cues);
         const now = new Set(cues.map(suspectKey));
-        if (!next.some((s) => now.has(s.key))) throw new Error("它列的句子後來都改過了，不用再停。");
+        if (!next.some((s) => now.has(s.key))) throw new Error("它列的句子都找不到了，字幕可能重新做過。請重新請 Claude 看一次。");
         onList(next);
         return true;
       }}

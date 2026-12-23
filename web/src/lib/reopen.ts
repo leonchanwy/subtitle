@@ -2,6 +2,7 @@
 import { type HistoryEntry, listHistory, setPendingOpen } from "./history";
 import { saveSuspects } from "./pipeline/suspect";
 import { loadTeaser, saveTeaser } from "./pipeline/teaser";
+import { textOf } from "./workSrt";
 import { type SavedWork, archiveWork, loadWork, sameFile, saveWork, videoKey, workSaved } from "./work";
 
 /**
@@ -17,7 +18,8 @@ export async function openEntry(e: HistoryEntry): Promise<string> {
   const id = e.id.replace(/^transcribe-/, "");
   const now = loadWork();
   // 下載後紀錄比自動存檔晚寫不到一秒，內容一樣：自動存檔比較完整（有逐字時間），用自動存檔的，不要蓋掉後來改的
-  if (now && now.id === id && now.savedAt + 5000 >= e.updatedAt) return "#/transcribe/4";
+  // （匯出時會把它記進紀錄，時間比較新但內容一樣，也用自動存檔的）
+  if (now && now.id === id && (now.savedAt + 5000 >= e.updatedAt || textOf(now) === textOf(d))) return "#/transcribe/4";
   // 現在的自動存檔是別份工作：先放進紀錄，不會不見
   if (now && now.id !== id) await archiveWork(now, true).catch(() => {});
   const { kind: _, teaser, ...rest } = d;

@@ -144,7 +144,10 @@ describe("現場筆記：錄音", () => {
     await click("下載備份");
     expect(names).toEqual([]);
     expect(ask()!.textContent).toMatch(new RegExp(`現場筆記_${day}_\\d{4}\\.zip`));
-    // 按 Esc 不下載，也不會多按到星星
+    // 按 Esc 不下載；視窗開著的時候按空白鍵、X 都不會多記
+    await key("Space");
+    await key("KeyX");
+    expect(getSession((await loadSessions())[0].id)!.marks).toHaveLength(1);
     await key("Escape", ask()!.querySelector("input")!, { key: "Escape" });
     expect(ask()).toBeNull();
     await click("下載備份");

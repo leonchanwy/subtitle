@@ -79,17 +79,19 @@ export default function AskClaude<C extends Cue>({ id, cues, label, prompt, take
   }
 
   const typeBox = typing && <textarea autoFocus rows={2} value="" placeholder="在這裡按 Ctrl+V（Mac 按 ⌘V）" aria-label="Claude 的回答" onChange={(e) => answer(e.target.value)} />;
+  // 看一遍的時候空白鍵、Enter 是給播放用的：按完不要把焦點留在這裡
+  const stay = (e: { preventDefault(): void }) => e.preventDefault();
   if (compact)
     return (
       <div className="ask-claude compact">
-        <button type="button" className="btn" onClick={() => void (askedNow ? paste() : ask())} disabled={busy}>
+        <button type="button" className="btn" onMouseDown={stay} onClick={() => void (askedNow ? paste() : ask())} disabled={busy}>
           {askedNow ? <IconDownload size={18} /> : <IconSparkle size={18} />}
           {askedNow ? "貼上 Claude 的回答" : label}
         </button>
         <small>
           {askedNow ? "在 Claude 貼上、送出，等它答完，按複製再回來。" : children}
           {askedNow && (
-            <button type="button" className="link-btn" onClick={() => void ask()}>
+            <button type="button" className="link-btn" onMouseDown={stay} onClick={() => void ask()}>
               再複製一次
             </button>
           )}

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { Issue } from "../lib/checks";
 import type { ProofCue } from "../lib/proofread";
-import { readSuspects, renameSuspects, suspectAsk, suspectCount } from "../lib/pipeline/suspect";
+import { followSuspects, readSuspects, renameSuspects, suspectAsk, suspectCount } from "../lib/pipeline/suspect";
 import { lineAt, moveOk, nextSpeed, stopCrossed, stopKey, stopsFor } from "../lib/watch";
 
 const c = (start: number, end: number, text: string, o: Partial<ProofCue> = {}): ProofCue => ({ start, end, text, ...o });
@@ -65,6 +65,8 @@ describe("請訂閱的 Claude 先找怪怪的句子", () => {
     expect([...stopsFor(after, [], new Set(), true, moved).keys()]).toEqual([1]);
     expect([...stopsFor(list, [], new Set(), true, moved).keys()]).toEqual([1]);
     expect(renameSuspects(got, list, list)).toBe(got);
+    // 等回答的時候改的，中間重新整理過也一樣：用編號找回來
+    expect([...stopsFor(after, [], new Set(), true, followSuspects(got, after)).keys()]).toEqual([1]);
   });
   it("貼錯了說清楚；請它看的時候和現在的字幕不一樣，照那一份的編號對", () => {
     expect(() => readSuspects("", list)).toThrow("還沒有複製到東西");

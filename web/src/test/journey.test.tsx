@@ -164,6 +164,46 @@ describe("連續做好幾集（2026-12-23 總彩排）", () => {
     expect(Object.values(c).flat().length).toBe(paid);
     vi.restoreAllMocks();
   }, 60000);
+  it("做完一集，先打下一集的來賓名字、再放影片：剛打好的留著", async () => {
+    begin();
+    await open();
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await names("小明");
+    await click("開始做字幕");
+    await wait(() => !!S.container.querySelector(".watch"), "看一遍", 15000);
+    await step("準備");
+    await names("下一集的來賓");
+    await pickFile(".drop input[type=file]", vid("b.mp4"));
+    expect(S.container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!.value).toBe("下一集的來賓");
+  }, 30000);
+  it("清單裡把一句刪光：切去別的地方再回來還能打字；去下載時才拿掉，不會冒出最早聽到的原話", async () => {
+    localStorage.setItem("atsub.proofView", "list");
+    begin();
+    await open();
+    await pickFile(".drop input[type=file]", vid("a.mp4"));
+    await click("開始做字幕");
+    await wait(() => !!S.container.querySelector(".cue-list"), "清單", 15000);
+    await act(async () => [...S.container.querySelectorAll<HTMLButtonElement>(".view-tab")].find((b) => b.textContent!.startsWith("全部"))!.click());
+    const rows = () => [...S.container.querySelectorAll<HTMLInputElement>(".cue-text")];
+    const n = rows().length;
+    await act(async () => rows()[1].focus());
+    await setVal(rows()[1], "");
+    await act(async () => rows()[1].blur());
+    expect(rows()).toHaveLength(n);
+    await act(async () => rows()[1].focus());
+    await setVal(rows()[1], "回來再打的");
+    await act(async () => rows()[1].blur());
+    expect(rows()[1].value).toBe("回來再打的");
+    await act(async () => rows()[1].focus());
+    await setVal(rows()[1], "");
+    await act(async () => rows()[1].blur());
+    await click(/^寫馬來文$/);
+    await wait(() => !!S.container.querySelector('section[aria-label="下載"]'), "下載");
+    await nap(700);
+    expect(loadWork()!.cues).toHaveLength(n - 1);
+    expect(loadWork()!.episode!.lines).toHaveLength(n - 1);
+    localStorage.removeItem("atsub.proofView");
+  }, 30000);
   it("下載之後又改馬來文：說手上那份舊了，請再下載一次；紀錄裡換下一集之前是新的", async () => {
     begin();
     await open();

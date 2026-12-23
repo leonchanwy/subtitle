@@ -7,7 +7,14 @@ import { cuesToSrt } from "./transcribe";
 import { CCY_COLOR } from "./translator";
 import type { SavedWork } from "./work";
 
-export function savedSrt(w: Pick<SavedWork, "cues" | "episode" | "output" | "presetId">): string {
+/** 這份字幕寫了什麼（時間、字、翻譯）。只是打開看過、看到哪裡不一樣不算 */
+export const textOf = (w: Pick<SavedWork, "cues" | "episode">): string =>
+  JSON.stringify([w.cues.map((c) => [c.start, c.end, c.text]), w.episode?.lines.map((l) => [l.start, l.end, l.source, l.zh?.text, l.ms?.text])]);
+
+export function savedSrt(work: Pick<SavedWork, "cues" | "episode" | "output" | "presetId">): string {
+  // 清單裡刪光字的那幾句就是不要的，不要拿最早聽到的原話補回來
+  const gone = new Set(work.cues.filter((c) => !c.text.trim()).map((c) => c.id));
+  const w = { ...work, cues: work.cues.filter((c) => c.text.trim()), ...(work.episode ? { episode: { ...work.episode, lines: work.episode.lines.filter((l) => !gone.has(l.id)) } } : {}) };
   const preset = normalizePresetId(w.presetId);
   const out = isOutput(w.output) ? w.output : preset ? defaultOutput(preset) : null;
   if (!w.episode || out?.kind !== "to") return cuesToSrt(w.cues);

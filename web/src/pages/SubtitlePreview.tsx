@@ -7,7 +7,7 @@ import { IconPlay } from "../icons";
 import type { Issue } from "../lib/checks";
 import type { Suspect } from "../lib/pipeline/suspect";
 import { lineAt, loadWatchSpeed, nextSpeed, saveWatchSpeed, stopCrossed, stopFrom, stopKey, stopsFor } from "../lib/watch";
-import { IDLE, type WatchLog, addSeconds, noteLine, undoLines, watchSays } from "../lib/watchLog";
+import { IDLE, type WatchLog, addSeconds, noteLine, redoLines, undoLines, watchSays } from "../lib/watchLog";
 import { saveWatched } from "../lib/work";
 import type { Card } from "../lib/cards";
 import type { ShortLook } from "../lib/shortStyle";
@@ -687,8 +687,6 @@ export default function SubtitlePreview({
     focusText.current = null;
     const now = cuesRef.current;
     if (!f || f.i !== i || now.length !== f.count || !now[i] || now[i].start !== f.start || now[i].text === f.text) return;
-    // 刪光就是不要這一句（和看一遍清空按 Enter 一樣，可以復原）。留一句空的，輸出時會冒出最早聽到的原話
-    if (!now[i].text.trim() && now.length > 1) return remove(i);
     noteCorrection(i, f.text, now[i].text);
     if (!needsCheck(now[i]) && !now[i].confidence) return;
     const next = now.slice();
@@ -809,6 +807,7 @@ export default function SubtitlePreview({
     }
     if (e.key === "Delete" && start === end && pos === len && i + 1 < cues.length) {
       e.preventDefault();
+      if (e.repeat) return;
       joinWithPrev(i + 1);
       return;
     }
@@ -1026,7 +1025,11 @@ export default function SubtitlePreview({
           history.current.redo.push(cuesRef.current);
           keepStop(prev);
           onChange(prev);
-          watch?.onLog((l) => undoLines(l, prev));
+          watch?.onLog((l) => {
+            const next = undoLines(l, prev);
+            undone.current.push(...l.lines.filter((x) => !next.lines.includes(x)));
+            return next;
+          });
           if (auto?.before && prev === auto.before) onAligned?.(0);
         }
         break;
@@ -1037,6 +1040,7 @@ export default function SubtitlePreview({
           history.current.undo.push(cuesRef.current);
           keepStop(nxt);
           onChange(nxt);
+          watch?.onLog((l) => redoLines(l, undone.current, nxt));
           if (auto?.after && nxt === auto.after) onAligned?.(auto.n ?? 0);
         }
         break;
@@ -1104,14 +1108,18 @@ export default function SubtitlePreview({
     };
   }, [watching, begun, ended]); // eslint-disable-line react-hooks/exhaustive-deps
   const stoppedBy = useRef<ReturnType<typeof stopFrom>>([]);
+  /** 復原時拿掉的，重做要放回來 */
+  const undone = useRef<WatchLog["lines"]>([]);
   const lineId = (c: ProofCue) => c.id ?? c.start.toFixed(2);
   /** 這句是誰標的。要在改字之前問：改過就算確認過了 */
   const flaggedBy = (i: number) => (watch ? stopFrom(i, cuesRef.current, watch.issues, watch.ok, watch.askLang, watch.suspects) : []);
   /** 記這句最後怎麼了。有人標、沒等到自動停就先改的，功勞還是標的人的；沒有人標的才是自己聽到。先算好再交出去：畫面晚一點才更新，那時候可能已經停在下一句 */
   function logLine(i: number, c: ProofCue, did: "ok" | "edit", now?: string) {
     const here = stopAt === i;
-    if (did === "ok" && !here) return;
-    const x = { id: lineId(c), t: c.start, did, from: here ? stoppedBy.current : flaggedBy(i), ...(here ? { sec: (Date.now() - stoppedAt.current) / 1000 } : {}), ...(did === "edit" ? { was: c.text } : {}), now };
+    const from = here ? stoppedBy.current : flaggedBy(i);
+    // 沒有人標、也沒改：不用記。標過、沒等停就先看過說沒問題的要算
+    if (did === "ok" && !from.length && !here) return;
+    const x = { id: lineId(c), t: c.start, did, from, ...(here ? { sec: (Date.now() - stoppedAt.current) / 1000 } : {}), ...(now !== undefined ? { was: c.text } : {}), now };
     watch?.onLog((l) => noteLine(l, x));
   }
   /** by：誰標的。剛刪掉或切開一句的時候編號會差一，要用原本的編號先算好 */
@@ -1266,7 +1274,7 @@ export default function SubtitlePreview({
     // 清空要按 Enter 或「改好了」才算刪掉；只是點到別的地方就留著原本的字
     if (!t && !go) return;
     if (!t && cuesRef.current.length > 1) {
-      logLine(i, c, "edit");
+      logLine(i, c, "edit", "");
       remove(i);
       cuesRef.current = cuesRef.current.filter((_, k) => k !== i);
       setStopAt(null);

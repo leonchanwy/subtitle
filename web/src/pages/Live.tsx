@@ -254,7 +254,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       {packed && (
         <Alert kind={packed.ok ? "success" : "error"}>
           {packed.text}
-          {packed.ok && (
+          {packed.ok && !recording && (
             <button type="button" className="link-btn" onClick={() => setAsk({ name: backupName, go: (x) => void backup(x) })}>
               改檔名
             </button>
@@ -298,12 +298,16 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
 
 /** 下載之前問影片 CODE，直接看得到檔名。沒有 CODE 也能下載 */
 function AskName({ s, name, onOk, onClose }: { s: Session; name: (s: Session) => string; onOk: (s: Session) => void; onClose: () => void }) {
-  const [typed, setTyped] = useState(s.code || s.title);
+  const [typed, setTyped] = useState(s.code ?? "");
   const [date, setDate] = useState(s.date);
-  // 以前的場次兩個都有填：改 CODE 的時候名字留著
-  const next = nameIt({ ...s, title: s.code ? s.title : "", date: date || s.date }, typed);
+  const next = nameIt({ ...s, date: date || s.date }, typed);
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, [onClose]);
   return (
-    <div className="live-ask" role="dialog" aria-modal="true" aria-label="檔案名稱" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+    <div className="live-ask" role="dialog" aria-modal="true" aria-label="檔案名稱">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -385,7 +389,8 @@ function Record({ s }: { s: Session }) {
   useEffect(() => {
     if (!canMark) return;
     const on = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+      // 下載視窗、API Key 開著的時候，按鍵都是給它的
+      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector('[aria-modal="true"]')) return;
       // 看按鍵位置，不看字：開著中文輸入法也能按
       const enter = e.code === "Enter" || e.code === "NumpadEnter";
       const kind = e.code === "Space" ? "star" : e.code === "KeyX" ? "cut" : null;

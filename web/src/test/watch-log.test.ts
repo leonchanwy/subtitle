@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { exportAll, getEntry, importAll, recordTranscribe } from "../lib/history";
 import { setBackend } from "../lib/store";
 import { stopFrom, stopsFor } from "../lib/watch";
-import { NO_WATCH, type WatchLog, addSeconds, countWatch, noteLine, undoLines, watchSays } from "../lib/watchLog";
+import { NO_WATCH, type WatchLog, addSeconds, countWatch, noteLine, redoLines, undoLines, watchSays } from "../lib/watchLog";
 import type { SavedWork } from "../lib/work";
 
 beforeEach(() => setBackend(null));
@@ -25,6 +25,9 @@ describe("記一句", () => {
     expect(undoLines(own, [{ id: "a", start: 1, text: "好" }]).lines).toEqual([]);
     expect(undoLines(own, [{ id: "a", start: 1, text: "壞" }])).toBe(own);
     expect(noteLine(own, { ...line("a", [], "edit"), was: "壞", now: "好" }).lines).toEqual([]);
+    // 重做：放回來
+    expect(redoLines(NO_WATCH, own.lines, [{ id: "a", start: 1, text: "壞" }]).lines).toEqual(own.lines);
+    expect(redoLines(own, own.lines, [{ id: "a", start: 1, text: "壞" }])).toBe(own);
     const flagged = noteLine(noteLine(NO_WATCH, { ...line("b", ["site"], "edit"), was: "好", now: "壞" }), { ...line("b", [], "edit"), was: "壞", now: "好" });
     expect(countWatch(flagged)).toMatchObject({ stops: 1, fixed: 0, own: 0 });
     expect(addSeconds(NO_WATCH, 0)).toBe(NO_WATCH);

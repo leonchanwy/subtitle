@@ -94,6 +94,7 @@ import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highli
 import { speechTimes } from "../lib/pipeline/speechTimes";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
+import { forgetAsked } from "./AskClaude";
 import SuspectHelper from "./SuspectHelper";
 import { type Suspect, loadSuspects, renameSuspects, saveSuspects } from "../lib/pipeline/suspect";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
@@ -404,6 +405,8 @@ export default function Transcribe() {
     return v as Fps;
   });
   const abort = useRef<AbortController | null>(null);
+  /** 上次開始做的時候用的影片、名字、主題、腳本 */
+  const usedFor = useRef<{ file: File; names: string; topic: string; script: ScriptState | null } | null>(null);
   /** 接著做的是舊版存的 Claude 校對結果（沒有各家版本的資料） */
   const oldSave = useRef(false);
   const samples = useRef<Float32Array | null>(null);
@@ -584,6 +587,8 @@ export default function Transcribe() {
 
   // 每一步有自己的網址，瀏覽器的上一頁、下一頁就是流程的上一步、下一步
   function go(n: number) {
+    // 清單裡刪光字的句子：離開這一步才真的拿掉（可以復原）。留著空的，輸出時會冒出最早聽到的原話
+    if (step === PROOF && n > PROOF && cues.some((c) => !c.text.trim()) && cues.some((c) => c.text.trim())) onCues(cues.filter((c) => c.text.trim()));
     // 程式自己往前走（例如轉錄完到校對），這一步一定可以去
     reachableRef.current = Math.max(reachableRef.current, n);
     setStep(n);
@@ -1177,6 +1182,8 @@ export default function Transcribe() {
   async function start(f: File, s: RunSetup | null, prior: Prior | null) {
     setMade(null);
     setGotFile(false);
+    usedFor.current = { file: f, names, topic, script };
+    forgetAsked(`suspect:${fileKey(f)}`);
     setPaidNote(false);
     setDownloaded(false);
     setError(null);
@@ -1301,6 +1308,7 @@ export default function Transcribe() {
       if (ok) {
         setSeen(0);
         setOkCues(new Set());
+        if (file) forgetAsked(`suspect:${fileKey(file)}`);
         // 字幕是新的一份，句子重新記；花掉的時間還是花掉了
         setWatched((l) => ({ ...l, lines: [] }));
         setCutAligned(null);
@@ -1327,10 +1335,8 @@ export default function Transcribe() {
   // 只拿 CCY 長片的中文字幕考過；要有各家聽到的原話可以比
   const canAskSuspects = ccyStyle && kind === "long" && zhMain && !!file && cues.some((c) => c.candidates?.length);
   useEffect(() => setSuspects(file ? loadSuspects(fileKey(file)) : []), [file]);
-  /** 請 Claude 之後改過名字：照改的順序跟著換，該停的還是會停 */
-  const followNames = (list: Suspect[]) => renames.current.reduce((l, r) => renameSuspects(l, r.before.cues, r.after.cues), list);
   const suspectBox = (later: boolean) =>
-    file && <SuspectHelper id={fileKey(file)} cues={cues} names={flagNames.filter((n) => !rules.replacements.some(([wrong]) => wrong === n))} list={suspects} ok={okCues} follow={followNames} onList={keepSuspects} later={later} />;
+    file && <SuspectHelper id={fileKey(file)} cues={cues} names={flagNames.filter((n) => !rules.replacements.some(([wrong]) => wrong === n))} list={suspects} ok={okCues} onList={keepSuspects} later={later} />;
   function keepSuspects(list: Suspect[]) {
     setSuspects(list);
     if (file) saveSuspects(fileKey(file), list);
@@ -1858,11 +1864,12 @@ export default function Transcribe() {
                   setResume(f && w && sameFile(f, w) ? w : resume);
                   setMade(null);
                   if (f && !(w && sameFile(f, w))) void madeBefore(f).then(setMade);
-                  // 換成下一集：上一集的來賓名字、主題、腳本不能當成這一集的送給 AI。還沒做就換檔（剛才選錯）的留著
-                  if (file && f && (f.name !== file.name || f.size !== file.size) && (result || episode)) {
-                    setNames("");
-                    setTopic("");
-                    setScript(null);
+                  // 換成下一集：上一集送出去用的來賓名字、主題、腳本不能又當成這一集的。改過的是替下一集打的，留著
+                  const last = usedFor.current;
+                  if (f && last && !(f.name === last.file.name && f.size === last.file.size)) {
+                    if (names === last.names) setNames("");
+                    if (topic === last.topic) setTopic("");
+                    if (script === last.script) setScript(null);
                   }
                   setFile(f);
                   // 換了影片：後面的步驟要重新做
@@ -1944,7 +1951,7 @@ export default function Transcribe() {
                 </span>
               )}
               {/* 還沒填 key 的時候照填好之後的算，不要先寫便宜的再漲價 */}
-              {cost && <strong>{mode === "opus" && !keys.openai && (shownPlan === "best" || shownPlan === "saver") ? planPrice(shownPlan).trim() : aboutUsd(cost.total).trim()}</strong>}
+              {cost && <strong>{!canTranscribe && !keys.openai && mode === "opus" && (shownPlan === "best" || shownPlan === "saver") ? planPrice(shownPlan).trim() : aboutUsd(cost.total).trim()}</strong>}
               <span className="setup-more">
                 <IconGear size={18} />
                 {setupOpen ? "收起" : "改設定"}
