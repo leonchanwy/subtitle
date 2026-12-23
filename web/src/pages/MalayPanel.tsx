@@ -13,7 +13,7 @@ import { notify } from "../lib/notify";
 import { exportIssues, lineText, lockNew, setTranslation } from "../lib/pipeline/lock";
 import { type ZhRowChoice, keepWords, msWritten, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import { translationSetup } from "../lib/pipeline/translateSetup";
-import type { Episode, LineRecord } from "../lib/pipeline/types";
+import type { LineRecord } from "../lib/pipeline/types";
 import { type OutLang, outLang } from "../lib/output";
 import { lacksZh, otherSystemPrompt, translateOther } from "../lib/pipeline/translateOther";
 import { type PresetId, getPreset, isCcy } from "../lib/presets";
@@ -48,32 +48,6 @@ export function malayStatus(lines: LineRecord[], fromZh = false, needZh = false)
   return { missing: lines.filter((l) => l.source.trim() && !l.ms?.stale && !(msWritten(l) && l.ms?.text?.trim() && !(needZh && lacksZh(l)))).length, stale };
 }
 
-type Stored = Pick<Episode, "lines" | "to" | "other" | "zhMain">;
-const seenText = (l: LineRecord) => l.zh?.text?.trim() || l.source;
-/** 第二行換成這種語言：以前翻過的拿回來（之後文字改過的標成要更新），沒翻過就是空的 */
-export function linesFor(ep: Stored, to: OutLang): LineRecord[] {
-  if ((ep.to ?? "ms") === to) return ep.lines;
-  const kept = ep.other?.[to];
-  return ep.lines.map((l) => {
-    const k = kept?.[l.id];
-    if (!k) return l.ms ? { ...l, ms: undefined } : l;
-    const { from, ...t } = k;
-    // 中文行不是定稿的字幕：後來只是補了中文意思，原話沒變就不用重翻
-    const same = from === seenText(l) || (!ep.zhMain && from !== "" && from === l.source);
-    return { ...l, ms: same ? t : { ...t, stale: true } };
-  });
-}
-/** 這種語言寫好的放回去；原本那種語言的收起來。一句都沒寫成（key 不對、按了停止）就什麼都不動 */
-export function withLines<T extends Stored>(ep: T, to: OutLang, lines: LineRecord[]): T {
-  const old = ep.to ?? "ms";
-  if (old === to) return { ...ep, lines };
-  if (!lines.some((l) => l.ms?.text?.trim())) return ep;
-  const keep = Object.fromEntries(ep.lines.filter((l) => l.ms?.text?.trim()).map((l) => [l.id, { ...l.ms!, from: l.ms!.stale ? "" : seenText(l) }]));
-  const other = { ...ep.other, ...(Object.keys(keep).length ? { [old]: keep } : {}) };
-  delete other[to];
-  return { ...ep, to: to === "ms" ? undefined : to, other, lines };
-}
-
 /** 接下來寫馬來文大約多少錢；不用寫就 0，沒有公布價格就 null */
 export function malayCost(lines: LineRecord[], o: { presetId: PresetId; glossary: Glossary; people: string[]; keys: Keys; model?: string; fromZh?: boolean; to?: OutLang }): number | null {
   const model = o.model ?? DEFAULT_MODEL[providerFor(o.keys)];
@@ -81,6 +55,8 @@ export function malayCost(lines: LineRecord[], o: { presetId: PresetId; glossary
   const plan = planTranslation(lockNew(lines), { target: "bilingual", zhRow: zhRowOf(o.presetId, o.fromZh), keep: keepWords(setup), fromZh: o.fromZh });
   return translateLinesCost(model, plan, (o.to && o.to !== "ms" ? otherSystemPrompt(o.to) : lockedSystemPrompt({ ...setup, fromZh: o.fromZh })).length, NO_THINKING.has(model) ? 0 : undefined);
 }
+
+export { linesFor, withLines } from "../lib/pipeline/otherLang";
 
 export default function MalayPanel({
   lines,

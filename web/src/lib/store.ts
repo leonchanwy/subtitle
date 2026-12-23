@@ -15,6 +15,8 @@ export interface Backend {
   clear(store: StoreName): Promise<void>;
   /** 列出某個存放區的所有資料；prefix 只留 key 開頭相同的 */
   entries(store: StoreName, prefix?: string): Promise<[string, unknown][]>;
+  /** 有幾筆：不用把內容都讀出來 */
+  count(store: StoreName): Promise<number>;
 }
 
 const DB_NAME = "atsub";
@@ -43,6 +45,7 @@ export function memoryBackend(): Backend {
     async entries(s, prefix = "") {
       return [...data[s]].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, copy(v)]);
     },
+    count: async (s) => data[s].size,
   };
 }
 
@@ -74,6 +77,7 @@ export function localStorageBackend(ls: Storage = localStorage): Backend {
     async clear(s) {
       for (const k of keys(s)) ls.removeItem(k);
     },
+    count: async (s) => keys(s).length,
     async entries(s, prefix = "") {
       const out: [string, unknown][] = [];
       for (const k of keys(s, prefix)) {
@@ -135,6 +139,7 @@ export async function indexedDbBackend(idb: IDBFactory = indexedDB): Promise<Bac
     put: (s, k, v) => write(s, (os) => os.put(v, k)),
     delete: (s, k) => write(s, (os) => os.delete(k)),
     clear: (s) => write(s, (os) => os.clear()),
+    count: async (s) => req((await tx(s, "readonly")).count()),
     async entries(s, prefix = "") {
       const os = await tx(s, "readonly");
       const range = prefix ? IDBKeyRange.bound(prefix, prefix + "\uffff") : undefined;
@@ -231,10 +236,13 @@ export type StorageUsage = {
   usage?: number;
 };
 
-export async function estimateUsage(): Promise<StorageUsage> {
+export const countOf = async (store: StoreName): Promise<number> => (await backend()).count(store);
+
+/** quick：不逐筆算大小（紀錄多的時候要好幾秒），用瀏覽器自己說的用量 */
+export async function estimateUsage(quick = false): Promise<StorageUsage> {
   const b = await backend();
   let bytes = 0;
-  for (const s of STORES) for (const [k, v] of await b.entries(s)) bytes += k.length + sizeOf(v);
+  if (!quick || b.kind !== "indexeddb") for (const s of STORES) for (const [k, v] of await b.entries(s)) bytes += k.length + sizeOf(v);
   let quota: number | undefined;
   let usage: number | undefined;
   try {

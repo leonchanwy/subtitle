@@ -33,12 +33,13 @@ export type SyncInfo = {
 export type Session = {
   v: 1;
   id: string;
-  /** 哪一集 */
+  /** 開場不問（Leon 2026-12-23）：空的就用日期和時間當名字，見 shootName。以前的場次有填的照樣留著 */
   title: string;
-  /** 影片 CODE（例 RW_MY_0021），拍攝前就給；Drive 資料夾、Notion 都靠它對。還沒給就是空的 */
+  /** 影片 CODE（例 RW_MY_0021）：下載檔案的時候才問，拿來命名。沒填就是空的 */
   code?: string;
   /** 拍攝日期 YYYY-MM-DD */
   date: string;
+  /** 開場不問了；以前填過的留著 */
   planner: string;
   createdAt: number;
   updatedAt: number;
@@ -64,6 +65,16 @@ export const cleanCode = (s: string) => s.normalize("NFKC").toUpperCase().trim()
 
 export function newSession(title: string, date: string, planner: string, now = Date.now(), code = ""): Session {
   return { v: 1, id: uid(), title: title.trim(), ...(cleanCode(code) && { code: cleanCode(code) }), date, planner: planner.trim(), createdAt: now, updatedAt: now, takes: [], marks: [], wrap: { peak: "", memory: "", careful: "" } };
+}
+
+const clockOf = (s: Session) => {
+  const d = new Date(s.createdAt);
+  return [d.getHours(), d.getMinutes()].map((n) => String(n).padStart(2, "0"));
+};
+/** 畫面上怎麼叫這一場：有名字、有 CODE 就用，沒有就說幾月幾日幾點開始的 */
+export function shootName(s: Session): string {
+  const [, m, d] = s.date.split("-").map(Number);
+  return s.title || s.code || `${m} 月 ${d} 日 ${clockOf(s).join(":")} 的拍攝`;
 }
 
 /** 1:02:03 */
@@ -359,7 +370,7 @@ export const summary = (s: Session) => `★ ${count(s, "star")}　✗ ${count(s,
 export function notesText(s: Session): string {
   const marks = s.sync ? placedMarks(s).map(markLine) : [...s.marks].sort((a, b) => a.at - b.at).map((m) => `${SIGN[m.kind]} ${KIND_LABEL[m.kind]}〔錄音 ${hms(sceneTime(s, m))}〕${m.text.trim() ? `：${m.text.trim()}` : ""}`);
   return [
-    `${s.title}　現場筆記`,
+    `${shootName(s)}　現場筆記`,
     `${s.code ? `影片 CODE：${s.code}　` : ""}拍攝日期：${s.date}${s.planner ? `　企劃：${s.planner}` : ""}`,
     s.sync ? `時間是 1A 的時間（${s.sync.fullName}）` : "還沒對 1A，時間是現場錄音的時間",
     "",
@@ -374,7 +385,7 @@ export function notesText(s: Session): string {
 /** 給人看的「有星星的文字稿」：總結放最前面，1A 裡找不到的也要說 */
 export function handout(s: Session, merged: string): string {
   const missing = placedMarks(s).filter((p) => p.full === null);
-  return [`${s.title}　有星星的文字稿`, wrapText(s.wrap), merged, missing.length ? `1A 裡找不到的記號（${missing.length} 顆）\n${missing.map(markLine).join("\n")}` : ""].filter(Boolean).join("\n\n") + "\n";
+  return [`${shootName(s)}　有星星的文字稿`, wrapText(s.wrap), merged, missing.length ? `1A 裡找不到的記號（${missing.length} 顆）\n${missing.map(markLine).join("\n")}` : ""].filter(Boolean).join("\n\n") + "\n";
 }
 
 /**
@@ -393,7 +404,7 @@ export function editorNotes(s: Session): string {
   const late = placed.filter((p) => p.full === null && s.sync?.at && p.mark.at > s.sync.at);
   const missing = placed.filter((p) => p.full === null && !late.includes(p));
   return [
-    `《${s.title}》企劃的現場筆記（${s.code ? `${s.code}，` : ""}${s.date}${s.planner ? `，${s.planner}` : ""}）`,
+    `${s.title && `《${s.title}》`}企劃的現場筆記（${s.code ? `${s.code}，` : ""}${s.date}${s.planner ? `，${s.planner}` : ""}）`,
     ...(s.marks.length
       ? ["這是企劃拍攝時在現場按的，不是 AI 猜的。時間是整場那條時間軸（1A）的時間，從 0:00:00 開始。人通常晚幾秒才按，講的多半是那個時間前面那幾句。"]
       : ["這一場企劃沒有在現場按記號。時間是整場那條時間軸（1A）的時間，從 0:00:00 開始。"]),
@@ -420,7 +431,7 @@ export function editPrompt(s: Session, sheet: string, timed = true, heard = fals
   const missing = placed.filter((p) => p.full === null);
   const guessed = placed.some((p) => p.guess);
   const laughs = timed && !!s.sync?.laughs?.length;
-  return `你是節目《${s.title}》的企劃助手。請照下面的文字稿寫「剪輯腳本」初稿，給企劃改。
+  return `你是節目${s.title && `《${s.title}》`}的企劃助手。請照下面的文字稿寫「剪輯腳本」初稿，給企劃改。
 
 ${s.marks.length ? "企劃拍攝時就在現場，當場按了記號：" : "這一場企劃沒有在現場按記號。如果之後有補，記號的意思是："}
 ★ 要留：現場覺得好、好笑或有記憶點。
@@ -459,9 +470,17 @@ ${sheet}
 
 export const NOTES_FILE = "現場筆記.json";
 export const audioName = (t: Pick<Take, "n" | "mime">) => `錄音-${t.n}.${/mp4/.test(t.mime) ? "m4a" : "webm"}`;
-/** 備份的檔名：日期、集名、CODE（最後面，和 Drive 的資料夾一樣） */
-export const backupName = (s: Session) => `現場筆記_${s.date.replace(/-/g, "")}_${safeName(s.title)}${s.code ? `_${s.code}` : ""}.zip`;
-export const safeName = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40) || "現場筆記";
+const safeName = (s: string) => s.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40);
+/** 檔名：是什麼、拍攝日期、CODE（最後面，和 Drive 的資料夾一樣）。都沒有就加開始的時間，同一天拍兩場才不會一樣 */
+const fileName = (what: string, s: Session, ext: string) => `${[what, s.date.replace(/-/g, ""), safeName(s.title), s.code, !s.title && !s.code && clockOf(s).join("")].filter(Boolean).join("_")}.${ext}`;
+export const backupName = (s: Session) => fileName("現場筆記", s, "zip");
+export const handoutName = (s: Session) => fileName("有星星的文字稿", s, "txt");
+/** 下載時填的：是 CODE 就當 CODE；打中文的（沒有 CODE 的節目）當名字，不要悄悄丟掉 */
+export function nameIt(s: Session, typed: string): Session {
+  const { code: _, ...rest } = s;
+  const code = cleanCode(typed);
+  return /[^\x00-\x7f]/.test(typed.normalize("NFKC")) ? { ...rest, title: typed.trim() } : { ...rest, ...(code && { code }) };
+}
 
 /** 備份裡的筆記。對好 1A 的話附上每個記號的 1A 時間：之後拿成片對，就知道星星準不準（研究 011 的 stars.py 讀這個） */
 export function backupJson(s: Session): string {

@@ -7,7 +7,7 @@ import { clearKeys, setKey } from "../lib/keys";
 import { getClientOverrides, setClientOverridesForTests } from "../lib/llm";
 import { clearPending, loadPendings } from "../lib/pending";
 import { clearWork, keepFile, loadWork, workSaved } from "../lib/work";
-import { listHistory } from "../lib/history";
+import { clearHistory, listHistory } from "../lib/history";
 import { openEntry } from "../pages/History";
 import { composeReply, listenReply } from "./helpers/fakeServices";
 
@@ -77,6 +77,9 @@ afterEach(async () => {
   URL.revokeObjectURL = realRevoke;
   window.location.hash = "";
   clearWork();
+  await workSaved();
+  // 做過的影片會先問要不要接著：每個測試都從沒做過開始
+  await clearHistory();
   keepFile(null);
   vi.restoreAllMocks();
 });

@@ -11,7 +11,7 @@ import { collapseRepeats, collapseWords, tidyWords } from "../lib/pipeline/words
 import { type PendingRun, type RunSetup, type RunSummary, type WaitChoice, clearPending, loadPendings, sameSetup, savePending, transcriptKey, withRunLock } from "../lib/pending";
 import { getRunState, setRunState } from "../lib/busy";
 import { backgroundJobs } from "../lib/pipeline/background";
-import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, sameFile, saveHighlights, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
+import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, formatTime, sameFile, saveHighlights, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
 import { LINES_PER_MINUTE, PRICES_CHECKED, PRICE_NOTES, aboutUsd, composeCostFor, estimate, formatUsd, judgeCost, listenCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalConverter } from "../lib/exactsub";
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
@@ -66,6 +66,9 @@ import { buildPremiereZip } from "../lib/premiere";
 import { downloadZip } from "../lib/zip";
 import { FPS_LIST, type Fps } from "../lib/timecode";
 import CardsStep from "./CardsStep";
+import WorkAlert from "./WorkAlert";
+import { bringNotes, madeBefore, openEntry } from "../lib/reopen";
+import { type HistoryEntry } from "../lib/history";
 import HighlightsPanel, { dropHighlightJob, fileKey, useHighlightJob } from "./HighlightsPanel";
 import { runChecks } from "../lib/checks";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
@@ -290,6 +293,10 @@ export default function Transcribe() {
   // 上次沒做完的工作（自動存在瀏覽器）
   const [resume, setResume] = useState<SavedWork | null>(() => loadWork());
   const [downloaded, setDownloaded] = useState(false);
+  /** 這支影片以前做過，字幕在「紀錄」裡 */
+  const [made, setMade] = useState<HistoryEntry | null>(null);
+  /** 這次打開下載過；後來又改的話要說那份已經舊了 */
+  const [gotFile, setGotFile] = useState(false);
   const reachableRef = useRef(1);
   // 舊版存的「short」會換成節目短片（見 presets.ts 的 LEGACY_PRESET_IDS）
   const initialPreset = normalizePresetId(stored<string>(PRESET_KEY, (v) => normalizePresetId(v) !== null, DEFAULT_PRESET)) ?? DEFAULT_PRESET;
@@ -405,6 +412,8 @@ export default function Transcribe() {
   const [paidNote, setPaidNote] = useState(false);
   /** 每一批都送去打折通道了，而且進度真的存進瀏覽器了：這時候才能說可以關掉分頁 */
   const [parked, setParked] = useState(false);
+  /** AI 那邊送不出去，正在自己重試 */
+  const [trouble, setTrouble] = useState<"offline" | "busy" | null>(null);
   const [kept, setKept] = useState(true);
   /** 做到一半、還沒拿回來的影片（存在瀏覽器的資料庫） */
   const [halfway, setHalfway] = useState<PendingRun[]>([]);
@@ -607,6 +616,9 @@ export default function Transcribe() {
   function restore(w: SavedWork, f: File, at = PROOF) {
     if (abort.current && running) return;
     clearRename();
+    setMade(null);
+    setGotFile(false);
+    bringNotes(w, f, loadSuspects);
     setFile(f);
     keepFile(f);
     const pid = normalizePresetId(w.presetId);
@@ -995,6 +1007,7 @@ export default function Transcribe() {
               setParked(v);
               if (v !== paid.current?.parked) keepPaid({ parked: v });
             },
+            onTrouble: setTrouble,
           }
         : {}),
     });
@@ -1162,6 +1175,8 @@ export default function Transcribe() {
 
   /** 開始做：清掉上一次的結果，轉成聲音，跑整條流程 */
   async function start(f: File, s: RunSetup | null, prior: Prior | null) {
+    setMade(null);
+    setGotFile(false);
     setPaidNote(false);
     setDownloaded(false);
     setError(null);
@@ -1176,6 +1191,7 @@ export default function Transcribe() {
     setHighlights(null);
     dropHighlightJob(fileKey(f));
     setCutAligned(null);
+    setTrouble(null);
     // 上一份點過的「跳到第幾句」不要帶到這一份
     setJump(undefined);
     removed.current.clear();
@@ -1216,6 +1232,7 @@ export default function Transcribe() {
     void askNotify();
     const done = loadWork();
     if ((touched || (!result && done && sameFile(file, done))) && !window.confirm("重新做一次會蓋掉你校對過的字幕和寫好的翻譯，要繼續嗎？")) return;
+    if (made && !window.confirm(`這支影片做過了（${formatTime(made.updatedAt)} 改的），字幕在「紀錄」裡。\n重新做會再付一次錢、從頭再看一遍。確定要重新做嗎？`)) return;
     const s = effectiveMode === "opus" ? makeSetup() : null;
     if (!s) return start(file, null, null);
     // 這支影片之前付過錢的：按停止、關掉分頁前、換去做別支之前留下來的
@@ -1295,6 +1312,8 @@ export default function Transcribe() {
     }
   }
 
+  // 檢查跳過去的那一句只跳一次：離開看一遍就忘掉，不然每次回來都停在那裡
+  useEffect(() => void (step !== PROOF && setJump(undefined)), [step]);
   useEffect(() => setDownloaded(false), [edits]);
   // 新流程：校對頁的句子從 LineRecord 來；依停頓斷句照舊從轉錄結果斷句
   const newFlow = mode === "opus" && !!episode;
@@ -1308,6 +1327,10 @@ export default function Transcribe() {
   // 只拿 CCY 長片的中文字幕考過；要有各家聽到的原話可以比
   const canAskSuspects = ccyStyle && kind === "long" && zhMain && !!file && cues.some((c) => c.candidates?.length);
   useEffect(() => setSuspects(file ? loadSuspects(fileKey(file)) : []), [file]);
+  /** 請 Claude 之後改過名字：照改的順序跟著換，該停的還是會停 */
+  const followNames = (list: Suspect[]) => renames.current.reduce((l, r) => renameSuspects(l, r.before.cues, r.after.cues), list);
+  const suspectBox = (later: boolean) =>
+    file && <SuspectHelper id={fileKey(file)} cues={cues} names={flagNames.filter((n) => !rules.replacements.some(([wrong]) => wrong === n))} list={suspects} ok={okCues} follow={followNames} onList={keepSuspects} later={later} />;
   function keepSuspects(list: Suspect[]) {
     setSuspects(list);
     if (file) saveSuspects(fileKey(file), list);
@@ -1534,6 +1557,7 @@ export default function Transcribe() {
     const suffix = srtMode === "zh" ? "_中文" : srtMode === "bilingual" ? (out.kind === "to" && !out.withZh ? `_${toName}` : "_雙語") : "";
     downloadText(text, `${name}${suffix}.srt`);
     setDownloaded(true);
+    setGotFile(true);
     setRedo(false);
     // 存進「紀錄」：實際下載的內容和用的服務
     markDownloaded({ srt: text, service: serviceText(), fileName: file?.name });
@@ -1702,6 +1726,10 @@ export default function Transcribe() {
     <div ref={top} className={step === PROOF ? "wide-page" : ""}>
       <PageHeader icon={<IconMic size={24} />} title="影音轉字幕" desc="放影片、看一遍、下載。" />
       <Stepper steps={steps} step={step} reachable={running || translating ? 0 : reachable} doneUpTo={result ? 1 : 0} onGo={go} />
+      <WorkAlert />
+      {running && trouble && (
+        <Alert kind="warn">{trouble === "offline" ? "現在連不上 AI 服務，請看一下網路。" : "AI 服務現在很忙。"}會自己一直再試（最多約 15 分鐘），不用重按，也不會重複收錢。</Alert>
+      )}
 
       {step === 1 && (
         <section className="card wizard-card" aria-label="準備">
@@ -1746,7 +1774,29 @@ export default function Transcribe() {
                   </div>
                 );
               })}
-          {resume && !running && (
+          {made && file && !running && (
+            <div className="resume-card" role="status">
+              <p>
+                <strong>這支影片做過了，要接著那一份嗎？</strong>
+                <br />
+                {made.title}・{made.lines} 句・{formatTime(made.updatedAt)} 改的
+              </p>
+              <div className="actions">
+                <button
+                  className="btn primary big"
+                  onClick={async () => {
+                    await openEntry(made);
+                    const w = loadWork();
+                    if (w) restore(w, file);
+                  }}
+                >
+                  <IconPlay size={20} />
+                  接著那一份，不用再付錢
+                </button>
+              </div>
+            </div>
+          )}
+          {resume && !(made && file) && !running && (
             <div className="resume-card" role="status">
               <p>
                 <strong>要接著上次的工作嗎？</strong>
@@ -1806,6 +1856,14 @@ export default function Transcribe() {
                   saveNow.current?.();
                   const w = loadWork();
                   setResume(f && w && sameFile(f, w) ? w : resume);
+                  setMade(null);
+                  if (f && !(w && sameFile(f, w))) void madeBefore(f).then(setMade);
+                  // 換成下一集：上一集的來賓名字、主題、腳本不能當成這一集的送給 AI。還沒做就換檔（剛才選錯）的留著
+                  if (file && f && (f.name !== file.name || f.size !== file.size) && (result || episode)) {
+                    setNames("");
+                    setTopic("");
+                    setScript(null);
+                  }
                   setFile(f);
                   // 換了影片：後面的步驟要重新做
                   reachableRef.current = 1;
@@ -1885,7 +1943,8 @@ export default function Transcribe() {
                   {WAITS.find((w) => w.value === wait)!.label}
                 </span>
               )}
-              {cost && <strong>{aboutUsd(cost.total).trim()}</strong>}
+              {/* 還沒填 key 的時候照填好之後的算，不要先寫便宜的再漲價 */}
+              {cost && <strong>{mode === "opus" && !keys.openai && (shownPlan === "best" || shownPlan === "saver") ? planPrice(shownPlan).trim() : aboutUsd(cost.total).trim()}</strong>}
               <span className="setup-more">
                 <IconGear size={18} />
                 {setupOpen ? "收起" : "改設定"}
@@ -2464,7 +2523,7 @@ export default function Transcribe() {
           {view === "list" && <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />}
           <SubtitlePreview
             key={take}
-            watch={view === "watch" ? { issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", log: watched, onLog: setWatched, ...(canAskSuspects ? { suspects, helper: <SuspectHelper id={fileKey(file)} cues={cues} names={flagNames.filter((n) => !rules.replacements.some(([wrong]) => wrong === n))} list={suspects} onList={keepSuspects} /> } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
+            watch={view === "watch" ? { issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", log: watched, onLog: setWatched, ...(canAskSuspects ? { suspects, helper: suspectBox(false), later: suspectBox(true) } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
             file={file}
             cues={cues}
             onChange={onCues}
@@ -2575,7 +2634,11 @@ export default function Transcribe() {
                 to={to}
                 lines={trLines}
                 withZh={out.kind === "to" && out.withZh}
-                onLines={(ls) => setEpisode((ep) => (ep ? withLines(ep, to, ls) : ep))}
+                onLines={(ls) => {
+                  // 下載之後又改了馬來文：手上那份就是舊的
+                  if (downloaded && ls.some((l, i) => l.ms?.text !== trLines[i]?.ms?.text)) setDownloaded(false);
+                  setEpisode((ep) => (ep ? withLines(ep, to, ls) : ep));
+                }}
                 presetId={presetId}
                 glossary={glossary}
                 people={episodePeople}
@@ -2609,6 +2672,7 @@ export default function Transcribe() {
                   <small>只有中文一行，給全華語版用。</small>
                 </div>
               )}
+              {gotFile && !downloaded && !translating && <Alert kind="warn">剛才下載的那份之後又改過，請再下載一次。</Alert>}
               <p className="hint">放進 Premiere：檔案 &gt; 讀入，選下載的 SRT，再拖到時間軸、套上字幕樣式。</p>
               <Advanced title="其他格式" summary="全中文、原話、不加顏色、純文字">
                 <div className="srt-outputs">

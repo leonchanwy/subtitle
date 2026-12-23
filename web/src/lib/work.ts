@@ -4,15 +4,15 @@
 //
 // 資料庫是非同步的，但這裡的函式保持同步：網站一打開先把存檔讀進記憶體（hydrateWork），
 // 之後讀的是記憶體裡的那份，寫的時候先改記憶體、再在背景寫進資料庫。
-import { recordTranscribe, setEntryHighlights } from "./history";
+import { getEntry, historyId, recordTranscribe, setEntryHighlights } from "./history";
 import type { Output } from "./output";
 import type { Highlight } from "./pipeline/highlights";
 import type { Episode, RunResult } from "./pipeline/types";
 import type { ProofCue } from "./proofread";
 import type { ScriptState } from "./script";
 import { kvDelete, kvGet, kvSet } from "./store";
-import { cuesToSrt, type ChunkResult } from "./transcribe";
-import type { WatchLog } from "./watchLog";
+import type { ChunkResult } from "./transcribe";
+import { NO_WATCH, type WatchLog, addSeconds } from "./watchLog";
 
 export type SavedWork = {
   v: 1;
@@ -86,9 +86,35 @@ export function saveHighlights(f: File, highlights: Highlight[]): void {
   if (w.id) void setEntryHighlights(w.id, highlights, loadWork()?.savedAt).catch(() => {});
 }
 
+/** 「看一遍」看到哪裡、又看了幾秒：離開那一頁的時候直接寫進自動存檔 */
+export function saveWatched(f: File, seen: number, sec: number): void {
+  const w = loadWork();
+  if (!w || !sameFile(f, w) || (sec < 1 && seen <= (w.seen ?? 0))) return;
+  saveWork({ ...w, seen: Math.max(w.seen ?? 0, seen), watched: addSeconds(w.watched ?? NO_WATCH, sec) });
+}
+
+/** 這支影片在瀏覽器裡的記號：片頭預告、怪怪的句子都用它記 */
+export const videoKey = (w: Pick<SavedWork, "fileName" | "fileSize" | "fileModified">) => `${w.fileName}|${w.fileSize}|${w.fileModified}`;
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 let cache: SavedWork | null = null;
+/** 這一頁讀過、存過的那一版是幾點的。資料庫裡的比這個新，就是別的分頁改過 */
+const known = new Map<string | undefined, number>();
+
+/** 存檔出事要讓畫面知道：failed 存不進去（空間滿了）；newer 同一集在另一個分頁改過，這一頁先不存，不然會蓋掉 */
+export type WorkState = { failed: boolean; newer: boolean };
+let state: WorkState = { failed: false, newer: false };
+const watchers = new Set<() => void>();
+export const workState = () => state;
+export function onWorkState(fn: () => void): () => void {
+  watchers.add(fn);
+  return () => watchers.delete(fn);
+}
+function setState(x: Partial<WorkState>) {
+  if (Object.entries(x).every(([k, v]) => state[k as keyof WorkState] === v)) return;
+  state = { ...state, ...x };
+  for (const fn of watchers) fn();
+}
 /** 這個分頁什麼時候打開的：在這之後才存進來、又不是這一頁存的，就是別的分頁做的 */
 const openedAt = Date.now();
 const mine = new Set<string | undefined>();
@@ -151,6 +177,8 @@ export async function hydrateWork(): Promise<void> {
     }
   }
   cache = best;
+  if (best) known.set(best.id, best.savedAt);
+  setState({ newer: false });
 }
 
 function strip(w: SavedWork): SavedWork {
@@ -164,7 +192,7 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
   // 只有一格：上一支影片的字幕還沒下載就先放進「紀錄」，連續做好幾支才不會被蓋掉
   if (cache && !same && !cache.downloaded && cache.id !== w.id) {
     const old = cache;
-    queue(() => recordTranscribe(old));
+    queue(() => archiveWork(old));
   }
   const id = w.id ?? (same ? cache?.id : undefined) ?? newId();
   let full: SavedWork = { ...w, id, v: 1, savedAt: Date.now() };
@@ -175,17 +203,45 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
     // 只有一格，別的分頁可能剛存了另一支影片：還沒下載的先放進「紀錄」再蓋
     const other = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
     if (valid(other) && other.id !== full.id && !mine.has(other.id) && !other.downloaded && other.savedAt > openedAt) {
-      await recordTranscribe(other).catch(() => {});
+      await archiveWork(other).catch(() => {});
     }
+    // 同一集在另一個分頁改過（這一頁是舊的）：先不要存，讓人選要哪一份
+    if (valid(other) && other.id === full.id && other.savedAt > (known.get(full.id) ?? 0)) return setState({ newer: true });
     mine.add(full.id);
     try {
-      await kvSet(WORK_KEY, full);
+      await kvSet(WORK_KEY, full).catch(() => kvSet(WORK_KEY, strip(full))); // 空間不夠就少存一點：先拿掉原始結果，字幕一定要在
+      known.set(full.id, full.savedAt);
+      setState({ failed: false, newer: false });
     } catch {
-      // 空間不夠就少存一點：先拿掉原始結果，字幕一定要在
-      await kvSet(WORK_KEY, strip(full));
+      setState({ failed: true });
     }
   });
   return true;
+}
+
+/** 兩個分頁改了同一集，選「用這一頁的」：另一頁那份另外放進紀錄，兩份都還在 */
+export async function keepMine(): Promise<void> {
+  const now = cache;
+  if (!now) return;
+  await queue(async () => {
+    const other = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+    if (valid(other) && other.id === now.id && other.savedAt > (known.get(now.id) ?? 0)) await recordTranscribe({ ...other, id: newId(), fileName: other.fileName }).catch(() => {});
+    if (valid(other)) known.set(now.id, other.savedAt);
+  });
+  saveWork(now);
+  await workSaved();
+}
+
+/**
+ * 放進「紀錄」。這一頁手上的可能是舊的：資料庫裡同一份比較新就用那份；紀錄裡的已經比較新就不動，不要拿舊的去蓋。
+ * all：下載過的也要（匯出之前用），平常下載過的在下載那時候就記好了。
+ */
+export async function archiveWork(w: SavedWork, all = false): Promise<void> {
+  const db = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+  const newest = valid(db) && db.id === w.id && db.savedAt > w.savedAt ? db : w;
+  const old = await getEntry(historyId(newest));
+  if (old && (old.updatedAt >= newest.savedAt || (newest.downloaded && !all))) return;
+  await recordTranscribe(newest);
 }
 
 export function loadWork(): SavedWork | null {
@@ -226,9 +282,7 @@ export function markDownloaded(info?: { srt?: string; service?: string; fileName
 }
 
 
-export function savedSrt(w: SavedWork): string {
-  return cuesToSrt(w.cues);
-}
+export { savedSrt } from "./workSrt";
 
 export function workName(w: SavedWork): string {
   return w.fileName.replace(/\.[^.]+$/, "") || "subtitle";

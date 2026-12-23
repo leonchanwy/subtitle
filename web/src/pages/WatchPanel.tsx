@@ -26,6 +26,7 @@ export default function WatchPanel({
   speed,
   intro,
   helper,
+  later,
   said,
   pendingNames = 0,
   next,
@@ -59,6 +60,8 @@ export default function WatchPanel({
   intro?: ReactNode;
   /** 開始看之前可以先做的 */
   helper?: ReactNode;
+  /** 開始看之後還可以做的：貼上 Claude 的回答 */
+  later?: ReactNode;
   /** 看完時說：花了多久、改了幾句 */
   said?: string;
   /** 卡片上還有幾個沒套用的名字：大按鈕連這些一起做 */
@@ -164,6 +167,7 @@ export default function WatchPanel({
             {!left && next.hint && <small>{next.hint}</small>}
             {said && <small className="watch-said">{said}。</small>}
           </p>
+          {later}
         </div>
         {left > 0 && (
           <button type="button" className="btn primary big watch-main" {...stay} onClick={onLeft}>
@@ -293,6 +297,7 @@ export default function WatchPanel({
           </span>
         ))}
       </p>
+      {editing === null && later}
       {skip}
     </section>
   );

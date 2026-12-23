@@ -5,7 +5,7 @@ import { type KeyboardEvent as ReactKey, type ReactNode, useEffect, useMemo, use
 import { Alert, CopyButton, Field, FileDrop, PageHeader, Progress, Section, openApp, useLeaveWarning } from "../components";
 import { IconAlert, IconArrowRight, IconCheck, IconClapper, IconClock, IconCross, IconDownload, IconMic, IconPencil, IconPlay, IconSparkle, IconStar, IconStop, IconUpload } from "../icons";
 import { claudeLink } from "../lib/claudeClips";
-import { KIND_LABEL, type Mark, type MarkKind, NOTES_FILE, type Session, type Sheet, type Take, audioName, backupJson, backupName, editPrompt, editorNotes, handout, hms, matched, needsBackup, newSession, newerTakes, notesText, placedMarks, readSession, readSheet, readTime, recordedSec, safeName, sceneTime, sheetWithMarks, summary, taped } from "../lib/live/notes";
+import { KIND_LABEL, type Mark, type MarkKind, NOTES_FILE, type Session, type Sheet, type Take, audioName, backupJson, backupName, editPrompt, editorNotes, handout, handoutName, hms, matched, needsBackup, nameIt, newSession, newerTakes, notesText, placedMarks, readSession, readSheet, readTime, recordedSec, sceneTime, sheetWithMarks, shootName, summary, taped } from "../lib/live/notes";
 import { biggest } from "../lib/laugh/find";
 import { startAligning, useAligning } from "../lib/live/aligning";
 import { findSessionLaughs, useLaughing } from "../lib/live/laughing";
@@ -19,7 +19,6 @@ import { SCRIPT_ACCEPT, readScriptFile, unzipEntry } from "../lib/script";
 import { downloadText, readFileText } from "../lib/srt";
 import { type ZipEntry, downloadZip, makeZip } from "../lib/zip";
 
-const PLANNER_KEY = "atsub.live.planner";
 const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -55,10 +54,6 @@ export default function Live() {
 // ---------- 選哪一場 ----------
 
 function Start({ list, missing }: { list: Session[]; missing: boolean }) {
-  const [title, setTitle] = useState("");
-  const [code, setCode] = useState("");
-  const [date, setDate] = useState(today);
-  const [planner, setPlanner] = useState(() => localStorage.getItem(PLANNER_KEY) ?? "");
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const rec = useRecorder();
@@ -68,10 +63,9 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
   /** 已經拍完、沒有現場錄音的，直接去放 1A */
   async function begin(step = 1) {
     // 連點兩下不要開出兩場
-    if (!title.trim() || opening.current) return;
+    if (opening.current) return;
     opening.current = true;
-    localStorage.setItem(PLANNER_KEY, planner.trim());
-    const s = newSession(title, date, planner, Date.now(), code);
+    const s = newSession("", today(), "");
     await addSession(step === 3 ? { ...s, late: true } : s);
     go(s.id, step);
   }
@@ -96,10 +90,10 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
       s = null;
     }
     if (!s) return setError("這個檔案打不開。請放企劃按「下載備份」拿到的 .zip（檔名開頭是「現場筆記_」）；如果就是那一個，可能沒有下載完整，請再下載一次。");
-    if (recording(s.id)) return setError(`「${s.title}」正在這台電腦錄音，先停下來再放。`);
+    if (recording(s.id)) return setError(`「${shootName(s)}」正在這台電腦錄音，先停下來再放。`);
     const old = getSession(s.id);
     const size = (x: Session) => `錄了 ${hms(recordedSec(x))}、${x.marks.length} 個記號`;
-    if (old && !window.confirm(`這台電腦已經有「${old.title}」。\n這台電腦的：${size(old)}，最後改 ${new Date(old.updatedAt).toLocaleString()}\n檔案裡的：${size(s)}，最後改 ${new Date(s.updatedAt).toLocaleString()}\n\n要用檔案裡的換掉嗎？`)) return;
+    if (old && !window.confirm(`這台電腦已經有「${shootName(old)}」。\n這台電腦的：${size(old)}，最後改 ${new Date(old.updatedAt).toLocaleString()}\n檔案裡的：${size(s)}，最後改 ${new Date(s.updatedAt).toLocaleString()}\n\n要用檔案裡的換掉嗎？`)) return;
     if (old?.takes.length && audio.length < s.takes.length && !window.confirm("檔案裡少了錄音，換掉的話這台電腦的錄音也會不見。還是要換嗎？")) return;
     dropHearing(s.id);
     await dropSession(s.id);
@@ -114,7 +108,7 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
   return (
     <>
       {missing && <Alert kind="warn">這台電腦找不到那一場。錄音和筆記只存在當時那台電腦。</Alert>}
-      <Section title="今天拍哪一場">
+      <Section title="今天的拍攝">
         <form
           className="live-new"
           onSubmit={(e) => {
@@ -122,28 +116,16 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
             void begin();
           }}
         >
-          <Field label="哪一集">
-            <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="例如：種族奇事 華人年餅" autoFocus />
-          </Field>
-          <Field label="影片 CODE">
-            <input type="text" value={code} onChange={(e) => setCode(e.target.value)} placeholder="RW_MY_0021，沒有就空著" />
-          </Field>
-          <Field label="拍攝日期">
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </Field>
-          <Field label="企劃">
-            <input type="text" value={planner} onChange={(e) => setPlanner(e.target.value)} placeholder="你的名字" />
-          </Field>
-          <button className="btn primary big" type="submit" disabled={!title.trim()}>
+          <button className="btn primary big" type="submit">
             <IconMic size={20} />
-            開這一場
+            開始現場筆記
           </button>
-          <button className="btn live-late" type="button" disabled={!title.trim()} onClick={() => void begin(3)}>
+          <button className="btn live-late" type="button" onClick={() => void begin(3)}>
             <IconUpload size={18} />
             已經拍完了，沒有現場錄音？直接放 1A
           </button>
         </form>
-        <p className="hint">錄音和筆記只存在這台電腦的瀏覽器，不會上傳。</p>
+        <p className="hint">什麼都不用先填，影片 CODE 等下載檔案的時候再填。錄音和筆記只存在這台電腦的瀏覽器，不會上傳。</p>
       </Section>
       {list.length > 0 && (
         <Section title="之前的場次">
@@ -151,9 +133,9 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
             {list.map((s) => (
               <li key={s.id}>
                 <a href={`#/live/${encodeURIComponent(s.id)}`}>
-                  <strong>{s.title}</strong>
+                  <strong>{shootName(s)}</strong>
                   <small>
-                    {s.code && `${s.code}・`}
+                    {s.title && s.code && `${s.code}・`}
                     {s.date}
                     {s.planner && `・${s.planner}`}・錄了 {hms(recordedSec(s))}・{summary(s)}
                   </small>
@@ -169,9 +151,9 @@ function Start({ list, missing }: { list: Session[]; missing: boolean }) {
                 <button
                   disabled={recording(s.id)}
                   className="ghost small"
-                  aria-label={`刪除 ${s.title}`}
+                  aria-label={`刪除 ${shootName(s)}`}
                   onClick={() => {
-                    if (window.confirm(`刪除「${s.title}」的錄音和筆記？刪掉就找不回來。`)) {
+                    if (window.confirm(`刪除「${shootName(s)}」的錄音和筆記？刪掉就找不回來。`)) {
                       dropHearing(s.id);
                       void dropSession(s.id);
                     }
@@ -220,7 +202,11 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
   const [packing, setPacking] = useState(false);
   const [packed, setPacked] = useState<{ ok: boolean; text: string } | null>(null);
 
-  async function backup() {
+  /** 檔案要叫什麼：下載的時候才問，問過就記住 */
+  const [ask, setAsk] = useState<{ name: (s: Session) => string; go: (s: Session) => void } | null>(null);
+  const named = (name: (s: Session) => string, go: (s: Session) => void) => (s.code || s.title ? go(s) : setAsk({ name, go }));
+
+  async function backup(s: Session) {
     setPacking(true);
     setPacked(null);
     try {
@@ -237,7 +223,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       const files: ZipEntry[] = [{ name: NOTES_FILE, content: backupJson(s) }, { name: "現場筆記.txt", content: notesText(s) + (warn && `\n${warn}\n`) }, ...audio];
       downloadZip(makeZip(files), backupName(s));
       if (!short.length) await patchSession(s.id, (x) => ({ ...x, backupAt: Date.now() }));
-      setPacked(short.length ? { ok: false, text: `已經下載，但是${warn}其他都在。` } : { ok: true, text: `下載好了。請放進這一集的 Drive 資料夾${s.sync ? "" : "；剪輯做好 1A 之後，再回來對時間"}。${laughing ? "還在找大家笑的地方，找完請再下載一次。" : ""}` });
+      setPacked(short.length ? { ok: false, text: `已經下載，但是${warn}其他都在。` } : { ok: true, text: `下載好了：${backupName(s)}。請放進這一集的 Drive 資料夾${s.sync ? "" : "；剪輯做好 1A 之後，再回來對時間"}。${laughing ? "還在找大家笑的地方，找完請再下載一次。" : ""}` });
     } catch (e) {
       setPacked({ ok: false, text: `下載不了：${(e as Error)?.message ?? e}。先不要關掉這個分頁，再按一次。` });
     } finally {
@@ -245,7 +231,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
     }
   }
   const saveButton = (big: boolean) => (
-    <button className={`btn ${big ? "primary big" : "small"}`} onClick={() => void backup()} disabled={packing || recording || !(s.takes.length || s.marks.length || s.sync)}>
+    <button className={`btn ${big ? "primary big" : "small"}`} onClick={() => named(backupName, (x) => void backup(x))} disabled={packing || recording || !(s.takes.length || s.marks.length || s.sync)}>
       <IconDownload size={big ? 20 : 16} />
       {packing ? "打包中…" : big ? "下載備份，今天完成" : "下載備份"}
     </button>
@@ -257,15 +243,37 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
         <a href="#/live" className="ghost small">
           ← 所有場次
         </a>
-        <strong>{s.title}</strong>
+        <strong>{shootName(s)}</strong>
         <small>
-          {s.code && `${s.code}・`}
-          {s.date}
+          {s.title && s.code && `${s.code}・`}
+          {(s.title || s.code) && s.date}
           {s.planner && `・${s.planner}`}
         </small>
         {saveButton(false)}
       </div>
-      {packed && <Alert kind={packed.ok ? "success" : "error"}>{packed.text}</Alert>}
+      {packed && (
+        <Alert kind={packed.ok ? "success" : "error"}>
+          {packed.text}
+          {packed.ok && (
+            <button type="button" className="link-btn" onClick={() => setAsk({ name: backupName, go: (x) => void backup(x) })}>
+              改檔名
+            </button>
+          )}
+        </Alert>
+      )}
+      {ask && (
+        <AskName
+          s={s}
+          name={ask.name}
+          onClose={() => setAsk(null)}
+          onOk={(x) => {
+            setAsk(null);
+            // 記住：畫面和備份裡都用這個，之後下載不用再填
+            void patchSession(s.id, ({ code: _, ...now }) => ({ ...now, title: x.title, date: x.date, ...(x.code && { code: x.code }) }));
+            ask.go(x);
+          }}
+        />
+      )}
       {loose && <Alert kind="error">有一段錄音存不進這台電腦（硬碟滿了，或瀏覽器不給存），只暫時留在這個分頁。先不要關掉；{recording ? "停下來之後，" : ""}請馬上按「下載備份」。</Alert>}
       <nav className="live-steps" aria-label="步驟">
         {STEPS.map((x, i) => {
@@ -283,8 +291,48 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       {step === 1 && <Record s={s} />}
       {step === 2 && <WrapUp s={s} save={saveButton(true)} />}
       {step === 3 && <Align s={s} file={full} job={job} error={alignError} onFile={(f) => f && startAligning(s.id, f)} />}
-      {step === 4 && <Write s={s} save={saveButton(false)} hearing={hearing} file={earFile ?? (full?.name === s.sync?.fullName ? full : null)} onFile={setEarFile} />}
+      {step === 4 && <Write s={s} named={named} save={saveButton(false)} hearing={hearing} file={earFile ?? (full?.name === s.sync?.fullName ? full : null)} onFile={setEarFile} />}
     </>
+  );
+}
+
+/** 下載之前問影片 CODE，直接看得到檔名。沒有 CODE 也能下載 */
+function AskName({ s, name, onOk, onClose }: { s: Session; name: (s: Session) => string; onOk: (s: Session) => void; onClose: () => void }) {
+  const [typed, setTyped] = useState(s.code || s.title);
+  const [date, setDate] = useState(s.date);
+  // 以前的場次兩個都有填：改 CODE 的時候名字留著
+  const next = nameIt({ ...s, title: s.code ? s.title : "", date: date || s.date }, typed);
+  return (
+    <div className="live-ask" role="dialog" aria-modal="true" aria-label="檔案名稱" onKeyDown={(e) => e.key === "Escape" && onClose()}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onOk(next);
+        }}
+      >
+        <Field label="影片 CODE">
+          <input type="text" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="例如 RW_MY_0021" autoFocus />
+        </Field>
+        {/* 拍完才開的場次，今天不一定是拍攝那天 */}
+        {s.late && (
+          <Field label="哪一天拍的">
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </Field>
+        )}
+        <p className="hint">
+          檔名：<b>{name(next)}</b>
+        </p>
+        <div className="actions">
+          <button className="btn primary" type="submit">
+            <IconDownload size={18} />
+            {typed.trim() ? "下載" : "沒有 CODE，直接下載"}
+          </button>
+          <button className="btn" type="button" onClick={onClose}>
+            取消
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
 
@@ -691,12 +739,15 @@ function Write({
   s,
   hearing: { sheet: kept, progress: hearing, error: hearError, elsewhere },
   save,
+  named,
   file,
   onFile,
 }: {
   s: Session;
   hearing: ReturnType<typeof useHearing>;
   save: ReactNode;
+  /** 下載檔案之前先問影片 CODE */
+  named: (name: (s: Session) => string, go: (s: Session) => void) => void;
   /** 要聽的 1A：第 3 步對好的那個，或在這一步另外放的 */
   file: File | null;
   onFile: (f: File) => void;
@@ -858,7 +909,7 @@ function Write({
             <IconSparkle size={20} />
             複製，打開 Claude
           </button>
-          <button className="btn" disabled={!ready} onClick={() => downloadText(handout(s, merged), `文字稿有星星_${safeName(s.title)}.txt`)}>
+          <button className="btn" disabled={!ready} onClick={() => named(handoutName, (x) => downloadText(handout(x, merged), handoutName(x)))}>
             <IconDownload size={18} />
             有星星的文字稿
           </button>

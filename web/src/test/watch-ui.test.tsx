@@ -200,6 +200,42 @@ describe("看一遍", () => {
     }
   });
 
+  it("標過的句子不等自動停就先改：功勞算標的人的；復原就不算改；補看時每句記自己的來源", async () => {
+    await show();
+    await click(main());
+    await playTo(3.5);
+    await key("Enter"); // 第 2 句（網站標的）還沒停就先改
+    await type("吃飯然後回家");
+    await key("Enter", box());
+    expect(watched.lines.map((l) => [l.t, l.from.join("+"), l.did])).toEqual([[3, "site", "edit"]]);
+    await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true })));
+    expect(last![1].text).toBe("吃飯然後回去");
+    expect(watched.lines).toEqual([]);
+  });
+  it("看完再補看：每句記自己的來源和停多久，不會記成下一句的；刪掉一句之後那次停也算", async () => {
+    const late: ProofCue[] = [cues[0], cues[1], { start: 5, end: 7, text: "二不起喝水", langUnsure: true, lang: "zh" }, cues[3]];
+    await show({ start: late, at: 10 });
+    await click([...container.querySelectorAll("button")].find((b) => b.textContent!.includes("去看那 3 句")));
+    clock += 5000;
+    await key("Enter");
+    await type("吃飯然後回家");
+    await key("Enter", box());
+    expect(now()).toBe("二不起喝水");
+    clock += 7000;
+    await key("Enter");
+    await type("");
+    await key("Enter", box());
+    expect(now()).toBe("我們明天早上再一起去海邊看日出吧");
+    clock += 3000;
+    await key(" ");
+    expect(watched.lines.map((l) => [l.t, l.from.join("+"), l.did])).toEqual([
+      [3, "site", "edit"],
+      [5, "site", "edit"],
+      [8, "check", "ok"],
+    ]);
+    expect(watched.lines.map((l) => l.sec! >= 3)).toEqual([true, true, true]);
+  });
+
   it("剛好要按暫停時自動停了：那一下不算沒問題", async () => {
     await show();
     await click(main());

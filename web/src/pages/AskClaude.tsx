@@ -6,8 +6,30 @@ import { claudeLink } from "../lib/claudeClips";
 import type { Cue } from "../lib/pipeline/highlights";
 
 /** 請 Claude 挑的時候，那一份字幕長怎樣：等回答的時候人可能又改了字、換了頁 */
-const asked = new Map<string, Cue[]>();
-export const forgetAsked = (id: string) => void asked.delete(id);
+const KEY = "atsub.asked";
+const asked = new Map<string, Cue[]>(
+  (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(KEY) ?? "[]") as [string, Cue[]][];
+    } catch {
+      return [];
+    }
+  })(),
+);
+/** 重新整理網頁之後還認得：不然回來只剩「請 Claude」那顆，按下去會把剛複製的回答蓋掉 */
+function keep() {
+  try {
+    sessionStorage.setItem(KEY, JSON.stringify([...asked].slice(-4).map(([id, cues]) => [id, cues.map((c) => ({ id: (c as { id?: string }).id, start: c.start, end: c.end, text: c.text }))])));
+  } catch {
+    // 存不下：這一頁沒關就還在
+  }
+}
+export const forgetAsked = (id: string) => {
+  asked.delete(id);
+  keep();
+};
+/** 已經請了 Claude，還沒把回答貼回來 */
+export const hasAsked = (id: string) => asked.has(id);
 
 export default function AskClaude<C extends Cue>({ id, cues, label, prompt, take, busy, compact, children }: {
   /** 哪一份字幕、挑什麼 */
@@ -35,6 +57,7 @@ export default function AskClaude<C extends Cue>({ id, cues, label, prompt, take
     const copied = await Promise.resolve(navigator.clipboard?.writeText(text)).then(() => !!navigator.clipboard, () => false);
     if (!copied) return setError("這個瀏覽器不讓網頁複製，請換 Chrome 或 Edge。");
     asked.set(id, cues);
+    keep();
     setAskedNow(true);
     openApp(claudeLink(text, /Windows/.test(navigator.userAgent)).href);
   }
@@ -44,7 +67,7 @@ export default function AskClaude<C extends Cue>({ id, cues, label, prompt, take
     } catch (e) {
       return setError((e as Error).message);
     }
-    asked.delete(id);
+    forgetAsked(id);
     setAskedNow(false);
     setError(null);
     setTyping(false);

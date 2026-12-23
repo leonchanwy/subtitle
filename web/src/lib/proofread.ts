@@ -272,7 +272,8 @@ export function suggestGlossary(fromText: string, toText: string, glossary?: Glo
   // 1. 拉丁字母的人名、品牌
   const [ta, tb] = expandLatin(to, p, Math.max(p, toEnd));
   const right = to.slice(ta, tb).join("");
-  if (!LATIN_WORD.test(right)) return null;
+  // 中間夾著中文：一次改了兩個地方，不是改一個名字。加進名詞表會影響之後每一集
+  if (!LATIN_WORD.test(right) || CJK.test(right)) return null;
   const words = right.match(/[A-Za-z][A-Za-z'’.-]*/g) ?? [];
   const allLatin = !CJK.test(toText);
   const capitalized = words.some((w, k) => /^[A-Z]/.test(w) && !(allLatin && ta === 0 && k === 0));

@@ -54,16 +54,30 @@ export type IntroPair = {
  */
 export function introPairs(cues: { start: number; text: string }[], introSec = 90, maxDiff = 0.3): IntroPair[] {
   const out: IntroPair[] = [];
+  // 每句只整理一次：以前每比一次就重新整理兩邊的字，一集一千多句要一百多毫秒，清單裡每打一個字都會算一次
+  const norm = cues.map((c) => [...normText(c.text)]);
   for (let i = 0; i < cues.length && cues[i].start < introSec; i++) {
-    const a = normText(cues[i].text);
-    if ([...a].length < 5) continue;
+    const a = norm[i];
+    if (a.length < 5) continue;
+    const count = new Map<string, number>();
+    for (const ch of a) count.set(ch, (count.get(ch) ?? 0) + 1);
     let best: IntroPair | null = null;
     for (let j = i + 1; j < cues.length; j++) {
       if (cues[j].start < Math.max(introSec, cues[i].start + 20)) continue;
-      const b = normText(cues[j].text);
-      // 長度差太多就不可能夠像，省得每句都算
-      if (Math.abs([...a].length - [...b].length) > [...a].length * maxDiff + 1) continue;
-      const diff = textDiff(a, b);
+      const b = norm[j];
+      if (Math.abs(a.length - b.length) > a.length * maxDiff + 1) continue;
+      // 相同的字不夠多就不可能夠像，不用算編輯距離
+      const n = Math.max(a.length, b.length);
+      const left = new Map(count);
+      let same = 0;
+      for (const ch of b) {
+        const k = left.get(ch);
+        if (!k) continue;
+        same++;
+        left.set(ch, k - 1);
+      }
+      if ((n - same) / n > maxDiff) continue;
+      const diff = editDistance(a, b) / n;
       if (diff <= maxDiff && (!best || diff < best.diff)) best = { intro: i, main: j, diff };
     }
     if (best) out.push(best);
