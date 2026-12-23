@@ -5,6 +5,7 @@ import type { PendingNames } from "./NamesPanel";
 import WatchPanel, { type WatchNext } from "./WatchPanel";
 import { IconPlay } from "../icons";
 import type { Issue } from "../lib/checks";
+import type { Suspect } from "../lib/pipeline/suspect";
 import { lineAt, loadWatchSpeed, nextSpeed, saveWatchSpeed, stopCrossed, stopKey, stopsFor } from "../lib/watch";
 import type { Card } from "../lib/cards";
 import type { ShortLook } from "../lib/shortStyle";
@@ -214,6 +215,10 @@ export default function SubtitlePreview({
     onOk: (key: string) => void;
     /** 分不出是哪種語言的句子要不要停下來問 */
     askLang: boolean;
+    /** 請訂閱的 Claude 先看過，覺得怪的（lib/pipeline/suspect.ts） */
+    suspects?: Suspect[];
+    /** 開始看之前可以先做的（請 Claude 找可疑的句子） */
+    helper?: ReactNode;
     next: WatchNext;
   };
 }) {
@@ -1037,7 +1042,7 @@ export default function SubtitlePreview({
 
   // ---------- 看一遍 ----------
 
-  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, watch.ok, watch.askLang) : new Map<number, string>()), [watching, cues, watch?.issues, watch?.ok, watch?.askLang]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stops = useMemo(() => (watch ? stopsFor(cues, watch.issues, watch.ok, watch.askLang, watch.suspects) : new Map<number, string>()), [watching, cues, watch?.issues, watch?.ok, watch?.askLang, watch?.suspects]); // eslint-disable-line react-hooks/exhaustive-deps
   const lastEnd = cues[cues.length - 1]?.end ?? 0;
   /** 影片和聲音都播不了：沒辦法自動停，改成一句一句直接問 */
   const dead = !!mediaError && !fallback;
@@ -1690,6 +1695,7 @@ export default function SubtitlePreview({
           duration={duration}
           speed={speed}
           intro={watch.intro}
+          helper={watch.helper}
           pendingNames={watch.names?.n}
           next={watch.next}
           onSpeed={() => setSpeed(nextSpeed(speed))}

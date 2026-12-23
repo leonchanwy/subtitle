@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { Issue } from "../lib/checks";
 import type { ProofCue } from "../lib/proofread";
+import { readSuspects, renameSuspects, suspectAsk, suspectCount } from "../lib/pipeline/suspect";
 import { lineAt, moveOk, nextSpeed, stopCrossed, stopKey, stopsFor } from "../lib/watch";
 
 const c = (start: number, end: number, text: string, o: Partial<ProofCue> = {}): ProofCue => ({ start, end, text, ...o });
@@ -33,6 +34,45 @@ describe("哪幾句要停", () => {
     expect([...stopsFor(cues, issues, done).keys()]).toEqual([1, 3]);
     const edited = [{ ...cues[0], text: "今天我們一起去海邊" }, ...cues.slice(1)];
     expect(stopsFor(edited, issues, done).has(0)).toBe(true);
+  });
+});
+
+describe("請訂閱的 Claude 先找怪怪的句子", () => {
+  const list = [c(1, 2, "他的海報在那邊啊？", { id: "a", candidates: [{ source: "main", provider: "e", model: "m", text: "看到他的海報在那邊" }, { source: "third", provider: "o", model: "g", text: "到時候看到他的海報" }] }), c(2, 3, "我可以接受", { id: "b" }), c(3, 4, "好吃", { id: "c" })];
+  const code = () => suspectAsk(list, ["小明"]).match(/"for":"(\w+)"/)![1];
+  const reply = (look: unknown[], f = code()) => "好的\n```json\n" + JSON.stringify({ for: f, look }) + "\n```";
+  it("指令帶編號、現在的字幕、各家聽到的、這集的名字", () => {
+    const ask = suspectAsk(list, ["小明"]);
+    expect(ask).toContain("1　0:01　他的海報在那邊啊？ ┃ A 看到他的海報在那邊 ┃ B 到時候看到他的海報");
+    expect(ask).toContain("會出現的名字：小明");
+    expect(suspectCount([{ start: 0, end: 27 * 60 }])).toBe(41);
+    expect(suspectCount([])).toBe(0);
+  });
+  it("讀回答：播到會停、說為什麼；改過字、說過沒問題就不停；只移時間還認得", () => {
+    const got = readSuspects(reply([{ n: 2, text: "我不可以接受", why: "意思相反" }, { n: 2, text: "重複" }, { n: 1, text: "他的海報在那邊啊？", why: "" }, { n: 99, text: "沒有這句" }]), list);
+    expect(got).toHaveLength(2);
+    const stops = (cs: ProofCue[], done = new Set<string>()) => stopsFor(cs, [], done, true, got);
+    expect(stops(list).get(1)).toBe("Claude 覺得怪：意思相反（猜是「我不可以接受」，聽了再決定）");
+    expect(stops(list).get(0)).toBe("Claude 覺得怪");
+    expect([...stops(list, new Set([stopKey(list[1])])).keys()]).toEqual([0]);
+    expect(stops([{ ...list[0] }, { ...list[1], text: "我不可以接受" }, list[2]]).has(1)).toBe(false);
+    expect(stops([list[0], { ...list[1], start: 2.3 }, list[2]]).has(1)).toBe(true);
+  });
+  it("之後整集改名字：有名字的那句還是會停，復原也認得", () => {
+    const got = readSuspects(reply([{ n: 2, why: "怪" }]), list);
+    const after = list.map((x, i) => (i === 1 ? { ...x, text: "小明可以接受" } : x));
+    const moved = renameSuspects(got, list, after);
+    expect([...stopsFor(after, [], new Set(), true, moved).keys()]).toEqual([1]);
+    expect([...stopsFor(list, [], new Set(), true, moved).keys()]).toEqual([1]);
+    expect(renameSuspects(got, list, list)).toBe(got);
+  });
+  it("貼錯了說清楚；請它看的時候和現在的字幕不一樣，照那一份的編號對", () => {
+    expect(() => readSuspects("", list)).toThrow("還沒有複製到東西");
+    expect(() => readSuspects(suspectAsk(list, []), list)).toThrow("不是它的回答");
+    expect(() => readSuspects(reply([{ n: 1 }], "zzz"), list)).toThrow("另一份字幕");
+    expect(() => readSuspects("看不懂", list)).toThrow("看不懂這個回答");
+    const now = list.slice(1);
+    expect(readSuspects(reply([{ n: 2, why: "怪" }]), now, list)[0].key).toBe("b|我可以接受");
   });
 });
 

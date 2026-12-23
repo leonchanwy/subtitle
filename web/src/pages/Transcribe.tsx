@@ -90,6 +90,8 @@ import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highli
 import { speechTimes } from "../lib/pipeline/speechTimes";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
+import SuspectHelper from "./SuspectHelper";
+import { type Suspect, loadSuspects, renameSuspects, saveSuspects } from "../lib/pipeline/suspect";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
 import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
 import MalayPanel, { linesFor, malayCost, malayStatus, withLines } from "./MalayPanel";
@@ -339,6 +341,8 @@ export default function Transcribe() {
   const [seen, setSeen] = useState(0);
   /** 看一遍說過沒問題的句子 */
   const [okCues, setOkCues] = useState<ReadonlySet<string>>(() => new Set());
+  /** 請訂閱的 Claude 先看過，覺得怪的句子（看一遍會停下來） */
+  const [suspects, setSuspects] = useState<Suspect[]>([]);
   const [pendingNames, setPendingNames] = useState<PendingNames>({ n: 0, apply: () => {} });
   /** 自動貼齊鏡頭：null 是還沒做，數字是貼齊了幾句 */
   const [cutAligned, setCutAligned] = useState<number | null>(null);
@@ -1295,6 +1299,13 @@ export default function Transcribe() {
   const row: CueRow = zhMain ? "zh" : "source";
   const autoCues = useMemo<ProofCue[]>(() => (newFlow ? linesToCues(episode!.lines, { mixed, row }) : result ? buildCues(result, segOpt) : []), [newFlow, episode, mixed, row, result, segOpt, rules, preset]); // eslint-disable-line react-hooks/exhaustive-deps
   const cues: ProofCue[] = edits ?? autoCues;
+  // 只拿 CCY 長片的中文字幕考過；要有各家聽到的原話可以比
+  const canAskSuspects = ccyStyle && kind === "long" && zhMain && !!file && cues.some((c) => c.candidates?.length);
+  useEffect(() => setSuspects(file ? loadSuspects(fileKey(file)) : []), [file]);
+  function keepSuspects(list: Suspect[]) {
+    setSuspects(list);
+    if (file) saveSuspects(fileKey(file), list);
+  }
   /** 校對頁改了字幕：存下來，新流程同時寫回 LineRecord（改字記成人改的、標記、說話者名字、切開合併） */
   function onCues(next: ProofCue[]) {
     // 貼齊鏡頭只移時間：說過沒問題的不要又問一次
@@ -1363,6 +1374,8 @@ export default function Transcribe() {
       saveGlossary(presetId, g);
     }
     renames.current.push({ before: { cues, edits, episode, glossary }, after: { cues: next, edits: next, episode: lines, glossary: g } });
+    const moved = renameSuspects(suspects, cues, next);
+    if (moved !== suspects) keepSuspects(moved);
     setEpisode(lines);
     // 人改過的字、角色、對齊過的時間都在 edits 裡，要留著
     setEdits(next);
@@ -2444,7 +2457,7 @@ export default function Transcribe() {
           {view === "list" && <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />}
           <SubtitlePreview
             key={take}
-            watch={view === "watch" ? { issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
+            watch={view === "watch" ? { issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", ...(canAskSuspects ? { suspects, helper: <SuspectHelper id={fileKey(file)} cues={cues} names={flagNames.filter((n) => !rules.replacements.some(([wrong]) => wrong === n))} list={suspects} onList={keepSuspects} /> } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
             file={file}
             cues={cues}
             onChange={onCues}
