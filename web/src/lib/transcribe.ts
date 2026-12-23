@@ -3,6 +3,7 @@ import { type AudioChunk, TARGET_SAMPLE_RATE, splitToChunks } from "./audio";
 import { type TimeRange, rangeChunks } from "./ranges";
 import type { Provider as KeyId } from "./keys";
 import { msToSrtTime } from "./timesync";
+import { rowsText } from "./twoRows";
 
 /** speaker：轉錄服務給的說話者編號（例如 ElevenLabs 的 speaker_0、Gemini 的 spk_1），沒有就不放 */
 /** lineStart：轉錄自己分的一句從這個字開始（只有 Whisper 會標：它的逐字時間沒有停頓，斷句要靠這個） */
@@ -15,7 +16,15 @@ export type SoundEvent = { type: string; text: string; start: number; end: numbe
  * skip 是其中幾段沒問成（那幾段照停頓斷）；off 是整次沒問成、照停頓斷的：接回來也要照停頓斷，不然句子變了，已經送出去的工作會對不上、要重新付錢。
  */
 export type ChunkResult = { words: Word[]; segments: Segment[]; text: string; events?: SoundEvent[]; breaks?: { max: number; at: number[]; skip?: [number, number][]; off?: true } };
-export type Cue = { start: number; end: number; text: string; lang?: "zh" | "ms" | "en"; langUnsure?: boolean };
+export type Cue = {
+  start: number;
+  end: number;
+  text: string;
+  /** 雙語字幕的第二行（見 twoRows.ts）；一行的字幕沒有這一格 */
+  sub?: string;
+  lang?: "zh" | "ms" | "en";
+  langUnsure?: boolean;
+};
 
 export type TranscribeOptions = {
   apiKey: string;
@@ -670,7 +679,7 @@ export function buildCues(result: ChunkResult, opt: CueOptions): Cue[] {
 
 export function cuesToSrt(cues: Cue[]): string {
   return cues
-    .map((c, i) => `${i + 1}\n${msToSrtTime(Math.round(c.start * 1000))} --> ${msToSrtTime(Math.round(c.end * 1000))}\n${c.text}\n`)
+    .map((c, i) => `${i + 1}\n${msToSrtTime(Math.round(c.start * 1000))} --> ${msToSrtTime(Math.round(c.end * 1000))}\n${rowsText(c)}\n`)
     .join("\n");
 }
 

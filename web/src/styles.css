@@ -1488,6 +1488,23 @@ table.cues th:nth-child(3) {
 .cue-text:hover {
   border-color: var(--border);
 }
+/* 雙語字幕的第二行：貼著上面那行，小一號，看得出是同一句 */
+.cue-text.sub {
+  margin-top: -4px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.cue-text.sub:focus {
+  color: var(--text);
+}
+.two-rows-hint {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
 .cue-text:focus {
   border-color: var(--accent);
   background: var(--panel);

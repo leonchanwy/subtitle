@@ -8,10 +8,11 @@ import { glossaryRules, loadGlossary } from "./glossary";
 import { madeBefore, openEntry } from "./reopen";
 import { type SavedWork, loadWork, sameFile, saveWork, videoKey } from "./work";
 import type { Cue, Word } from "./transcribe";
+import { toRows } from "./twoRows";
 
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
-export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"] };
+export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string };
 
 /** 面板給的那一份。時間都是秒，從送來的聲音的開頭算 */
 export type PremiereJob = {
@@ -25,6 +26,7 @@ export type PremiereJob = {
   from: "local" | "audit" | "timeline";
   language: string;
   vertical?: boolean;
+  /** 雙語字幕的 text 裡有換行：上面一行、下面一行 */
   cues: { start: number; end: number; text: string }[];
   /** 每個字的時間；Audit 和時間軸上的沒有 */
   words: Word[];
@@ -33,6 +35,8 @@ export type PremiereJob = {
   /** 在面板填的人名、地名；這集在講什麼（影片名稱）。舊的面板沒有 */
   names?: string;
   topic?: string;
+  /** 時間軸上那條字幕本來上的顏色（#RRGGBB）：自己下載 SRT 時要帶著；放回去的由面板加 */
+  color?: string;
 };
 
 const KEY = "atsub.premiere";
@@ -150,6 +154,7 @@ export function readJob(v: unknown): PremiereJob {
     cuts: (Array.isArray(j.cuts) ? j.cuts : []).filter(num).sort((a, b) => a - b),
     ...(typeof j.names === "string" && j.names.trim() ? { names: j.names.trim().slice(0, 500) } : {}),
     ...(typeof j.topic === "string" && j.topic.trim() ? { topic: j.topic.trim().slice(0, 200) } : {}),
+    ...(typeof j.color === "string" && /^#[0-9a-f]{6}$/i.test(j.color) ? { color: j.color } : {}),
   };
 }
 
@@ -215,7 +220,7 @@ export function workFromJob(job: PremiereJob, f: File): PremiereWork {
     presetId: preset.id,
     language: LANGS[job.language] ?? "",
     mode: "rule",
-    cues: tidy(job.cues, preset.id, job.from),
+    cues: tidy(toRows(job.cues), preset.id, job.from),
     result: { words: job.words, segments: job.cues, text: job.cues.map((c) => c.text).join("\n") },
     // 面板送來之前已經把換句貼到切鏡了；網頁這邊沒有畫面，不要再移
     cutAligned: true,
@@ -227,6 +232,10 @@ export function workFromJob(job: PremiereJob, f: File): PremiereWork {
 
 /** 面板讀到的切鏡 → 「對齊鏡頭」用的切點表：沒有影片檔也能貼齊 */
 export const cutTableOf = (s: PremiereSession, f: File, seconds: number): CutTable => ({ fileKey: fileKey(f), duration: seconds, cuts: s.cuts, scannedUntil: seconds, scanned: [[0, seconds]] as CutTable["scanned"], version: CUT_TABLE_VERSION });
+
+/** SRT 每一行字加上顏色，寫法和 CCY 定稿一樣；沒有顏色就原樣 */
+export const paintSrt = (srt: string, color?: string): string =>
+  color ? srt.replace(/^(.*-->.*)\n([^\n]+(?:\n[^\n]+)*)/gm, (_, time: string, rows: string) => `${time}\n${rows.split("\n").map((r) => `<font color=${color}FF>${r}</font>`).join("\n")}`) : srt;
 
 /** 字是誰聽的：存進紀錄時寫清楚，不要寫成網站自己的服務 */
 export const HEARD_BY: Record<PremiereJob["from"], string> = { local: "這台 Mac 免費轉", audit: "Audit", timeline: "時間軸上的字幕" };

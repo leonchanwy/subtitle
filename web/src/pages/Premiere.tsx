@@ -38,7 +38,7 @@ export default function Premiere() {
       const old = await resumeWork(job, file).catch(() => null);
       if (!mine()) return;
       if (!old) saveWork(workFromJob(job, file));
-      saveSession({ port: link.port, token: link.token, name: job.name, video: videoKey({ fileName: file.name, fileSize: file.size, fileModified: file.lastModified }), cuts: job.cuts, from: job.from });
+      saveSession({ port: link.port, token: link.token, name: job.name, video: videoKey({ fileName: file.name, fileSize: file.size, fileModified: file.lastModified }), cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}) });
       keepFile(file);
       window.location.replace("#/transcribe/2");
     } catch (e) {

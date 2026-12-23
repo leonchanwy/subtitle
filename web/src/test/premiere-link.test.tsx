@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { LinkError, type PremiereJob, fetchJob, linkFromHash, loadSession, readJob, saveSession, workFromJob } from "../lib/premiereLink";
+import { LinkError, type PremiereJob, fetchJob, linkFromHash, loadSession, paintSrt, readJob, saveSession, workFromJob } from "../lib/premiereLink";
 import { loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
 import { listHistory } from "../lib/history";
 import { clearWork, keepFile, loadWork, saveWork, workSaved } from "../lib/work";
@@ -262,6 +262,166 @@ describe("從 Premiere 打開", () => {
     expect(text()).toContain("已經放上時間軸");
   });
 
+  it("雙語字幕：上下兩格都改得到；切開、搬字、復原兩行一起走；放回去兩行都在", async () => {
+    panel.job = { ...JOB, from: "timeline", words: [], cuts: [], cues: [{ start: 0, end: 2, text: "我們去夜市吃飯因為很便宜\nKami makan di pasar malam sebab murah" }, { start: 2, end: 3, text: "真的很好吃\nMemang sedap" }, { start: 3, end: 4, text: "OK" }] };
+    await open();
+    await wait(() => !!line(1));
+    const sub = (n: number) => container.querySelector<HTMLInputElement>(`input[aria-label="第 ${n} 句的第二行"]`)!;
+    const both = () => [1, 2, 3, 4].flatMap((n) => (line(n) ? [[line(n).value, sub(n).value]] : []));
+    const key = (el: HTMLInputElement, k: string, more: KeyboardEventInit = {}) => act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more })));
+    expect(both()).toEqual([["我們去夜市吃飯因為很便宜", "Kami makan di pasar malam sebab murah"], ["真的很好吃", "Memang sedap"], ["OK", ""]]);
+    expect(button(/看一遍/)).toHaveLength(0);
+    expect(text()).not.toContain("斷句設定");
+
+    // 上面那行切開，下面跟著切
+    line(1).focus();
+    line(1).setSelectionRange(7, 7);
+    await key(line(1), "Enter");
+    expect(both().slice(0, 2)).toEqual([["我們去夜市吃飯", "Kami makan di pasar malam"], ["因為很便宜", "Sebab murah"]]);
+    // 下面那行自己調：推下去、收回來，上面和句數都不動
+    await act(async () => sub(1).focus());
+    sub(1).setSelectionRange(14, 14);
+    await key(sub(1), "Enter");
+    expect(both().slice(0, 2)).toEqual([["我們去夜市吃飯", "Kami makan di"], ["因為很便宜", "Pasar malam sebab murah"]]);
+    expect(document.activeElement).toBe(sub(2));
+    await key(sub(2), "Backspace");
+    expect(both().slice(0, 2)).toEqual([["我們去夜市吃飯", "Kami makan di pasar malam sebab murah"], ["因為很便宜", ""]]);
+    expect(document.activeElement).toBe(sub(1));
+    await key(sub(1), "z", { metaKey: true });
+    await key(sub(1), "z", { metaKey: true });
+    expect(both().slice(0, 2)).toEqual([["我們去夜市吃飯", "Kami makan di pasar malam"], ["因為很便宜", "Sebab murah"]]);
+    // 上下鍵：先走同一句的兩格
+    await act(async () => line(1).focus());
+    await key(line(1), "ArrowDown");
+    expect(document.activeElement).toBe(sub(1));
+    await key(sub(1), "ArrowDown");
+    expect(document.activeElement).toBe(line(2));
+    await key(line(2), "ArrowUp");
+    expect(document.activeElement).toBe(sub(1));
+
+    await type(sub(4), "Okey");
+    await type(line(3), "真的超好吃");
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    expect(panel.posts[0].srt.split("\n\n").map((b) => b.trim().split("\n").slice(2))).toEqual([
+      ["我們去夜市吃飯", "Kami makan di pasar malam"],
+      ["因為很便宜", "Sebab murah"],
+      ["真的超好吃", "Memang sedap"],
+      ["OK", "Okey"],
+    ]);
+    // 之後只改了第二行，也要說有新改的；紀錄、重新整理都還是兩行
+    await press(button(/回去看字幕/)[0]);
+    await type(sub(3), "Memang sedap gila");
+    await pause(700);
+    expect(loadWork()?.cues[2]).toMatchObject({ text: "真的超好吃", sub: "Memang sedap gila" });
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => panel.posts.length === 2);
+    expect(panel.posts[1].srt).toContain("真的超好吃\nMemang sedap gila\n");
+  });
+
+  it("雙語字幕：按住 Enter、搬字、刪光一句、按剪刀、多按復原，第二行都不會跑掉", async () => {
+    const cues = Array.from({ length: 6 }, (_, i) => ({ start: i * 2, end: i * 2 + 2, text: `第${i + 1}句中文在這裡\nAyat nombor ${i + 1} dalam bahasa` }));
+    panel.job = { ...JOB, from: "timeline", words: [], cuts: [], cues };
+    await open();
+    await wait(() => !!line(1));
+    const sub = (n: number) => container.querySelector<HTMLInputElement>(`input[aria-label="第 ${n} 句的第二行"]`)!;
+    const subs = () => [1, 2, 3, 4, 5, 6, 7].flatMap((n) => (sub(n) ? [sub(n).value] : []));
+    const start = subs();
+    const key = (el: Element, k: string, more: KeyboardEventInit = {}) => act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more })));
+    const at = (el: HTMLInputElement, k: number) => act(async () => (el.focus(), el.setSelectionRange(k, k), void el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }))));
+
+    // 按住 Enter：只推一次
+    await at(sub(1), 12);
+    await key(sub(1), "Enter");
+    for (let i = 0; i < 8; i++) await key(document.activeElement!, "Enter", { repeat: true });
+    expect(subs()).toEqual(["Ayat nombor", "1 dalam bahasa ayat nombor 2 dalam bahasa", ...start.slice(2)]);
+    await key(document.activeElement!, "z", { metaKey: true });
+    expect(subs()).toEqual(start);
+    // 推下去又收回來：沒有打字，不算改字
+    await at(sub(1), 12);
+    await key(sub(1), "Enter");
+    await key(sub(2), "z", { metaKey: true });
+    expect(text()).not.toContain("這次改了");
+
+    // 多按一次復原，再點別句：游標不會被拉回來
+    await at(line(1), 2);
+    await key(line(1), "z", { metaKey: true });
+    await at(line(4), 1);
+    await type(line(4), "第四句改過");
+    expect(document.activeElement).toBe(line(4));
+
+    // 最後一句切開後復原：游標還在字裡面
+    await at(line(6), 3);
+    await key(line(6), "Enter");
+    expect(subs()).toHaveLength(7);
+    await key(line(7), "z", { metaKey: true });
+    expect(subs()).toHaveLength(6);
+    expect(document.activeElement).toBe(line(6));
+
+    // 上面刪光、再按一次倒退：那句不要了，馬來文不會黏到上一句
+    await type(line(3), "");
+    await at(line(3), 0);
+    await key(line(3), "Backspace");
+    expect(subs()).toEqual([start[0], start[1], start[3], start[4], start[5]]);
+
+    // 剪刀：照下面那行的游標切
+    await at(sub(1), 5);
+    await press(container.querySelector<HTMLElement>('[data-i="0"] button[aria-label="拆開"]')!);
+    expect(subs().slice(0, 2)).toEqual(["Ayat", "Nombor 1 dalam bahasa"]);
+    expect(line(1).value + line(2).value).toBe("第1句中文在這裡");
+  });
+
+  it("雙語的短片：預覽兩行都看得到；只排一行的字卡包不給", async () => {
+    panel.job = { ...JOB, from: "timeline", vertical: true, seconds: 60, words: [], cuts: [], cues: [{ start: 0, end: 2, text: "我們去夜市\nKami pergi pasar malam" }, { start: 2, end: 3, text: "真的很好吃\nMemang sedap" }] };
+    await open();
+    await wait(() => !!line(1));
+    expect(container.querySelector(".stage")!.textContent).toContain("Kami pergi pasar malam");
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    expect(text()).not.toContain("字卡");
+  });
+
+  it("放不回去、自己下載：本來的顏色在檔案裡，也記成下載過了", async () => {
+    let file: Blob | null = null;
+    URL.createObjectURL = ((b: Blob) => ((file = b), "blob:test")) as typeof URL.createObjectURL;
+    panel.job = { ...JOB, from: "timeline", words: [], cuts: [], color: "#32347C", cues: [{ start: 0, end: 2, text: "我們去夜市\nKami pergi pasar malam" }, { start: 2, end: 3, text: "OK" }] };
+    panel.reply = { ok: false, text: "這一份在 Premiere 已經收起來了，沒有放上去。請下載 SRT 自己放。" };
+    await open();
+    await wait(() => !!line(1));
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經收起來了"));
+    expect(panel.posts[0].srt).not.toContain("<font"); // 放回去的由面板加
+    await press(button(/下載 SRT 自己放/)[0]);
+    await wait(() => !!file);
+    expect(new TextDecoder().decode(new Uint8Array(await (file as unknown as Blob).arrayBuffer()))).toContain("00:00:00,000 --> 00:00:02,000\n<font color=#32347CFF>我們去夜市</font>\n<font color=#32347CFF>Kami pergi pasar malam</font>\n\n2\n00:00:02,000 --> 00:00:03,000\n<font color=#32347CFF>OK</font>\n");
+    await pause(700);
+    expect(loadWork()?.downloaded).toBe(true);
+    expect((await listHistory())[0].files?.[0]?.content ?? "").not.toContain("<font");
+  });
+
+  it("雙語長片挑短片：短片的字幕也是兩行", async () => {
+    let zip: Blob | null = null;
+    URL.createObjectURL = ((b: Blob) => ((zip = b), "blob:test")) as typeof URL.createObjectURL;
+    panel.job = { ...JOB, from: "timeline", words: [], cuts: [], cues: Array.from({ length: 100 }, (_, i) => ({ start: i * 3, end: i * 3 + 3, text: `第${i}句\nAyat ${i}` })) };
+    await open();
+    await wait(() => !!line(1));
+    // 之前挑好的一支：30 秒到 60 秒
+    await pause(700);
+    saveWork({ ...loadWork()!, highlights: [{ start: 30, end: 60, title: "測試短片", hook: "", why: "" }] } as never);
+    await workSaved();
+    act(() => root.unmount());
+    root = createRoot(container);
+    keepFile(null);
+    await open();
+    await wait(() => !!line(1));
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => button(/下載每一支的字幕/).length > 0);
+    await press(button(/下載每一支的字幕/)[0]);
+    await wait(() => !!zip);
+    const body = new TextDecoder().decode(new Uint8Array(await (zip as unknown as Blob).arrayBuffer()));
+    expect(body).toContain("第10句\nAyat 10\n");
+  });
+
   it("還差一步（要自己拖）：不說可以關掉，有下載的按鈕", async () => {
     panel.reply = { ok: true, todo: true, text: "還差一步：字幕軌建不起來，把它拖到時間軸最開頭。" };
     await open();
@@ -377,6 +537,8 @@ describe("兩邊講好的格式", () => {
     for (const bad of ["", "#/premiere", `#/premiere?p=0&k=${K}`, `#/premiere?p=70000&k=${K}`, "#/premiere?p=5000&k=../x", `#/premiere?p=5000.5&k=${K}`]) expect(linkFromHash(bad)).toBeNull();
   });
   it("壞的資料不收，怪的時間拿掉", () => {
+    expect([readJob({ ...JOB, color: "#32347C" }).color, readJob({ ...JOB, color: "red; x" }).color]).toEqual(["#32347C", undefined]);
+    expect(paintSrt("1\n00:00:00,000 --> 00:00:01,000\n好\n", undefined)).toBe("1\n00:00:00,000 --> 00:00:01,000\n好\n");
     for (const bad of [null, 1, {}, { ...JOB, v: 2 }, { ...JOB, cues: [] }, { ...JOB, seconds: "x" }]) expect(() => readJob(bad)).toThrow(LinkError);
     const j = readJob({ ...JOB, cues: [{ start: 5, end: 6, text: "後" }, { start: 0, end: 1, text: "前" }, { start: 3, end: 2, text: "反" }, { start: 1, end: 2, text: " " }, null], words: "x", cuts: [9, 1, NaN, -1], from: "怪" });
     expect([j.cues.map((c) => c.text), j.words, j.cuts, j.from]).toEqual([["前", "後"], [], [1, 9], "timeline"]);
