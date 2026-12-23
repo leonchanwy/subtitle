@@ -2,18 +2,21 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components";
 import { IconCheck, IconFilm } from "../icons";
-import { LinkError, type PremiereSession, sendBack, sessionFor } from "../lib/premiereLink";
+import { LinkError, type PremiereSession, loadSession, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
 
 export type Premiere = {
   session: PremiereSession;
-  state: "idle" | "sending" | "ok" | "failed";
+  state: "idle" | "sending" | "ok" | "todo" | "failed";
   text: string;
   send: (srt: string) => Promise<boolean>;
+  /** 沒有送，直接說為什麼 */
+  refuse: (why: string) => void;
 };
 
 const WHY: Record<LinkError["why"], string> = {
+  asked: "剛才還沒有按到「允許」。再按一次，網址下面跳出小視窗時按「允許」。",
   blocked: "瀏覽器沒有准這個網站連到 Premiere。按網址左邊的小圖示，把「這部裝置上的其他應用程式」打開，再按一次。",
-  gone: "連不到 Premiere 的面板，可能是關掉了。回到 Premiere 打開 Sweetice 面板，再按一次；或在下面下載 SRT，自己放進去。",
+  gone: "連不到 Premiere 的面板。先回 Premiere 打開 Sweetice 面板，再按一次；還是不行，就在面板的「聲音轉字幕」按「再打開網頁」，改過的字會接著用。面板上沒有這一份了，就下載 SRT 自己放。",
   bad: "Premiere 那邊沒有說放好了沒有，請回去看一下時間軸。",
 };
 
@@ -23,6 +26,8 @@ export function usePremiere(file: File | null): Premiere | null {
   const [now, setNow] = useState<Pick<Premiere, "state" | "text">>({ state: "idle", text: "" });
   const busy = useRef(false);
   useEffect(() => {
+    // 這個分頁改做別支影片了：之後重新整理不要再跳回 Premiere 那一份
+    if (file && loadSession() && !sessionFor(file)) saveSession(null);
     setSession(sessionFor(file));
     setNow({ state: "idle", text: "" });
   }, [file]);
@@ -30,13 +35,14 @@ export function usePremiere(file: File | null): Premiere | null {
   return {
     session,
     ...now,
+    refuse: (text) => setNow({ state: "failed", text }),
     async send(srt) {
       if (busy.current) return false;
       busy.current = true;
       setNow({ state: "sending", text: "" });
       try {
         const r = await sendBack(session, srt);
-        setNow({ state: r.ok ? "ok" : "failed", text: r.text });
+        setNow({ state: !r.ok ? "failed" : r.todo ? "todo" : "ok", text: r.text });
         return r.ok;
       } catch (e) {
         const err = e instanceof LinkError ? e : new LinkError("gone");
@@ -49,8 +55,8 @@ export function usePremiere(file: File | null): Premiere | null {
   };
 }
 
-export default function PremiereBack({ premiere: p, onSend, disabled, changed }: { premiere: Premiere; onSend: () => void; disabled?: boolean; /** 放回去之後又改過 */ changed: boolean }) {
-  const done = p.state === "ok" && !changed;
+export default function PremiereBack({ premiere: p, onSend, onDownload, disabled, changed }: { premiere: Premiere; onSend: () => void; onDownload: () => void; disabled?: boolean; /** 放回去之後又改過 */ changed: boolean }) {
+  const done = (p.state === "ok" || p.state === "todo") && !changed;
   return (
     <div className="premiere-back" aria-label="放回 Premiere">
       {p.state === "sending" ? (
@@ -60,8 +66,8 @@ export default function PremiereBack({ premiere: p, onSend, disabled, changed }:
       ) : (
         <>
           {done && (
-            <Alert kind="success">
-              <IconCheck size={18} /> {p.text}
+            <Alert kind={p.state === "todo" ? "warn" : "success"}>
+              {p.state === "ok" && <IconCheck size={18} />} {p.text}
             </Alert>
           )}
           {p.state === "failed" && <Alert kind="error">{p.text}</Alert>}
@@ -70,7 +76,12 @@ export default function PremiereBack({ premiere: p, onSend, disabled, changed }:
               <IconFilm size={24} /> {p.state === "failed" ? "再放一次" : changed ? "把新改的放回 Premiere" : "放回 Premiere"}
             </button>
           )}
-          <small>{done ? "可以關掉這一頁了。" : `放到「${p.session.name}」，時間會自己對好。`}</small>
+          {(p.state === "failed" || p.state === "todo") && (
+            <button type="button" className="btn" onClick={onDownload}>
+              下載 SRT 自己放
+            </button>
+          )}
+          <small>{done ? (p.state === "todo" ? "拖上去之後，這一頁就可以關掉了。" : "可以關掉這一頁了。") : `放到「${p.session.name}」，時間會自己對好。`}</small>
         </>
       )}
     </div>

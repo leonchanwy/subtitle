@@ -213,6 +213,8 @@ export default function SubtitlePreview({
     /** 上次看到第幾秒 */
     seen: number;
     onSeen: (t: number) => void;
+    /** 電腦剛聽寫的，還沒有人、也沒有 AI 看過 */
+    raw?: boolean;
     /** 開始看之前先確認的東西 */
     intro?: ReactNode;
     /** 開始看的時候順便做的（套用卡片上還沒按的名字） */
@@ -1778,6 +1780,7 @@ export default function SubtitlePreview({
           time={time}
           duration={duration}
           speed={speed}
+          raw={watch.raw}
           intro={watch.intro}
           helper={watch.helper}
           later={watch.later}

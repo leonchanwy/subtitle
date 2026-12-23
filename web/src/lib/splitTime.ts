@@ -57,6 +57,8 @@ function spokenAt(c: Cue, at: number, words: Word[]): number | null {
   const heard = heardAround(c, words);
   const hit = match(text, heard);
   if (!heard.length || !trusted(hit)) return null;
+  // 左半邊最後一個字對得上：它後面緊接著聽到的那一格就是右半邊的開頭（右邊的字改過、數字寫法不同也不怕）
+  if (hit[left - 1] >= 0 && hit[left] < 0 && heard[hit[left - 1] + 1]) return heard[hit[left - 1] + 1].start;
   // 右半邊第一個對得上的字；它前面夾著改過的字，就往回數幾格聽到的，但不能數進左半邊
   let b = left;
   while (b < hit.length && hit[b] < 0) b++;
@@ -86,8 +88,10 @@ export function splitPlace(c: Cue, t: number, words: Word[]): number | null {
   const heard = heardAround(c, words);
   const hit = match(letters(c.text), heard);
   if (!heard.length || !trusted(hit)) return null;
-  const k = hit.findIndex((j) => j >= 0 && heard[j].start >= t - 0.05);
+  let k = hit.findIndex((j) => j >= 0 && heard[j].start >= t - 0.05);
   if (k <= 0) return null;
+  // 前面連著幾個改過的字：照聽到的格數，這一刻之後才講的一起歸到右邊，不要把一個詞切成兩半
+  for (let j = hit[k] - 1; k > 1 && hit[k - 1] < 0 && j >= 0 && heard[j].start >= t - 0.05; j--) k--;
   // 第 k 個「字母或字」在原文的哪裡（原文夾著空格、標點）
   let seen = 0;
   const chars = [...c.text];

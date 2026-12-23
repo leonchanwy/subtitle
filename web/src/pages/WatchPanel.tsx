@@ -1,7 +1,7 @@
 // 「看一遍」的右半邊：一次只給一件事做。先確認名字 → 開始看 → 播到沒把握的句子自動停 → 看完。
 // 只管畫面；播放、改字、復原都由 SubtitlePreview 做。
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { IconAlert, IconArrowLeft, IconArrowRight, IconCheck, IconClock, IconHold, IconPencil, IconPlay, IconReplay, IconSplit } from "../icons";
+import { IconAlert, IconArrowLeft, IconArrowRight, IconCheck, IconClock, IconEar, IconHold, IconPencil, IconPlay, IconReplay, IconSplit } from "../icons";
 import { LANG_NAME } from "../lib/lang";
 import type { ProofCue } from "../lib/proofread";
 
@@ -24,6 +24,7 @@ export default function WatchPanel({
   time,
   duration,
   speed,
+  raw,
   intro,
   helper,
   later,
@@ -56,6 +57,8 @@ export default function WatchPanel({
   time: number;
   duration: number;
   speed: number;
+  /** 電腦剛聽寫的、沒有人也沒有 AI 看過：沒標出來不代表沒有錯 */
+  raw?: boolean;
   /** 開始看之前先確認的東西（這集的名字） */
   intro?: ReactNode;
   /** 開始看之前可以先做的 */
@@ -105,8 +108,8 @@ export default function WatchPanel({
       <span className="watch-time">
         <IconClock size={16} /> {mmss(time)}／{mmss(duration)}
       </span>
-      <span className={`watch-left ${left ? "" : "ok"}`}>
-        {left ? <IconAlert size={16} /> : <IconCheck size={16} />} {left ? `還有 ${left} 句要看` : "沒有要確認的了"}
+      <span className={`watch-left ${left || raw ? "" : "ok"}`}>
+        {raw ? <IconEar size={16} /> : left ? <IconAlert size={16} /> : <IconCheck size={16} />} {raw ? "電腦轉的，要從頭聽一遍" : left ? `還有 ${left} 句要看` : "沒有要確認的了"}
       </span>
       <button type="button" className="chip-btn" {...stay} onClick={onSpeed} title="按一下換速度" aria-label={`播放速度 ${speed} 倍，按一下換`}>
         {speed}×
@@ -142,7 +145,7 @@ export default function WatchPanel({
             <p className="watch-say">
               像看片一樣看一遍就好
               <small>
-                {left ? `AI 沒把握的 ${left} 句會自動停下來問你，` : ""}
+                {left ? `${raw ? "檢查到的" : "AI 沒把握的"} ${left} 句會自動停下來問你，` : ""}
                 聽到不對按 Enter 直接改。大約 {minutes} 分鐘。
               </small>
             </p>

@@ -1,16 +1,17 @@
 // 從 Premiere 來改字幕：面板在自己的電腦上開一個小門（127.0.0.1），這裡去拿聲音和字幕，改好再送回去。
-// 聲音和字幕只在這台電腦裡走，不經過網路。網址裡的 k 是這一次專用的密碼，用完就沒了。
+// 聲音和字幕只在這台電腦裡走，不經過網路。網址裡的 k 是這一份專用的密碼：瀏覽紀錄裡會有，但只有這台電腦、這個網站用得到，面板收掉就失效。
 // 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改。
 import { DEFAULT_PRESET, PRESET_KEY, type VideoKind, applyVariants, getPreset, kindKey, normalizePresetId, variantPairs } from "./presets";
 import { applyReplacementsToLines } from "./exactsub";
 import { CUT_TABLE_VERSION, type CutTable, fileKey } from "./cutscan";
 import { glossaryRules, loadGlossary } from "./glossary";
-import { type SavedWork, sameFile, videoKey } from "./work";
+import { madeBefore, openEntry } from "./reopen";
+import { type SavedWork, loadWork, sameFile, saveWork, videoKey } from "./work";
 import type { Cue, Word } from "./transcribe";
 
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
-export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[] };
+export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"] };
 
 /** 面板給的那一份。時間都是秒，從送來的聲音的開頭算 */
 export type PremiereJob = {
@@ -29,9 +30,14 @@ export type PremiereJob = {
   words: Word[];
   /** 畫面換了的時間 */
   cuts: number[];
+  /** 在面板填的人名、地名；這集在講什麼（影片名稱）。舊的面板沒有 */
+  names?: string;
+  topic?: string;
 };
 
 const KEY = "atsub.premiere";
+/** 一打開就先記住要連哪裡：改完權限重新整理，還知道要連誰 */
+const LINK_KEY = "atsub.premiere.link";
 
 export function linkFromHash(hash: string): PremiereLink | null {
   const q = new URLSearchParams(hash.split("?")[1] ?? "");
@@ -56,15 +62,30 @@ export function saveSession(s: PremiereSession | null) {
     // 存不了：重新整理之後要從面板再打開一次
   }
 }
+export function loadLink(): PremiereLink | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(LINK_KEY) ?? "null") as PremiereLink | null;
+    return v ? linkFromHash(`#/premiere?p=${v.port}&k=${v.token}`) : null;
+  } catch {
+    return null;
+  }
+}
+export function saveLink(l: PremiereLink) {
+  try {
+    sessionStorage.setItem(LINK_KEY, JSON.stringify({ port: l.port, token: l.token }));
+  } catch {
+    // 存不了：重新整理之後要從面板再打開一次
+  }
+}
 /** 現在開著的這個檔是不是從 Premiere 來的那一份 */
 export function sessionFor(f: File | null): PremiereSession | null {
   const s = f && loadSession();
   return s && s.video === videoKey({ fileName: f.name, fileSize: f.size, fileModified: f.lastModified }) ? s : null;
 }
 
-/** blocked：瀏覽器沒有准這個網站連這台電腦；gone：面板關了、或這一份已經收掉了；bad：給的東西看不懂 */
+/** asked：問了還沒按「允許」；blocked：按過不准；gone：面板關了、或這一份已經收掉了；bad：給的東西看不懂 */
 export class LinkError extends Error {
-  why: "blocked" | "gone" | "bad";
+  why: "asked" | "blocked" | "gone" | "bad";
   /** says：比種類更清楚的一句話；沒有就由畫面照種類說 */
   constructor(why: LinkError["why"], says = "") {
     super(says);
@@ -95,7 +116,7 @@ async function knock(l: PremiereLink, path: string, init: RequestInit = {}): Pro
   } catch {
     const p = await permission();
     const before = worked === l.token || loadSession()?.token === l.token;
-    throw new LinkError(p === "denied" || (p === "prompt" && !before) ? "blocked" : "gone");
+    throw new LinkError(p === "denied" ? "blocked" : p === "prompt" && !before ? "asked" : "gone");
   }
   // 別的程式剛好用了同一個號碼，或這一份已經收掉
   if (r.status === 404 || r.status === 403) throw new LinkError("gone");
@@ -127,6 +148,8 @@ export function readJob(v: unknown): PremiereJob {
     cues,
     words: timed(j.words),
     cuts: (Array.isArray(j.cuts) ? j.cuts : []).filter(num).sort((a, b) => a - b),
+    ...(typeof j.names === "string" && j.names.trim() ? { names: j.names.trim().slice(0, 500) } : {}),
+    ...(typeof j.topic === "string" && j.topic.trim() ? { topic: j.topic.trim().slice(0, 200) } : {}),
   };
 }
 
@@ -146,13 +169,13 @@ export async function fetchAudio(l: PremiereLink, job: PremiereJob): Promise<Fil
   return new File([blob], `${job.name.replace(/[\\/:*?"<>|]+/g, "_")}.mp3`, { type: "audio/mpeg", lastModified: job.made });
 }
 
-/** 放回去之後面板說的：放上時間軸了，或放不上去、為什麼 */
-export type SentBack = { ok: boolean; text: string };
+/** 放回去之後面板說的：放上時間軸了，或放不上去、為什麼。todo：收到了，但還要人自己做一步 */
+export type SentBack = { ok: boolean; text: string; todo: boolean };
 export async function sendBack(l: PremiereLink, srt: string): Promise<SentBack> {
   const r = await knock(l, "done", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ srt }) });
   const v = (await r.json().catch(() => null)) as Partial<SentBack> | null;
   if (!v || typeof v.text !== "string") throw new LinkError("bad", "Premiere 那邊沒有說放好了沒有，請回去看一下時間軸");
-  return { ok: v.ok === true, text: v.text };
+  return { ok: v.ok === true, text: v.text, todo: v.todo === true };
 }
 
 const get = (k: string) => {
@@ -197,11 +220,29 @@ export function workFromJob(job: PremiereJob, f: File): PremiereWork {
     // 面板送來之前已經把換句貼到切鏡了；網頁這邊沒有畫面，不要再移
     cutAligned: true,
     downloaded: false,
+    ...(job.names ? { names: job.names } : {}),
+    ...(job.topic ? { topic: job.topic } : {}),
   };
 }
 
 /** 面板讀到的切鏡 → 「對齊鏡頭」用的切點表：沒有影片檔也能貼齊 */
 export const cutTableOf = (s: PremiereSession, f: File, seconds: number): CutTable => ({ fileKey: fileKey(f), duration: seconds, cuts: s.cuts, scannedUntil: seconds, scanned: [[0, seconds]] as CutTable["scanned"], version: CUT_TABLE_VERSION });
 
-/** 重新整理過：之前改的還在這個瀏覽器裡，就接著改，不要用面板那份蓋掉 */
-export const keepsWork = (w: SavedWork | null, f: File): boolean => !!w && sameFile(f, w);
+/** 字是誰聽的：存進紀錄時寫清楚，不要寫成網站自己的服務 */
+export const HEARD_BY: Record<PremiereJob["from"], string> = { local: "這台 Mac 免費轉", audit: "Audit", timeline: "時間軸上的字幕" };
+
+/**
+ * 這一份之前改過沒有：自動存檔那一格、或搬進「紀錄」的（中間做過別支影片），有就接著改，不要用面板那份蓋掉。
+ * 紀錄不留每個字的時間，從面板給的補回來。回傳接回來的是哪裡的；沒有就 null。
+ */
+export async function resumeWork(job: PremiereJob, f: File): Promise<"here" | "history" | null> {
+  const w = loadWork();
+  if (w && sameFile(f, w)) return "here";
+  const e = await madeBefore(f);
+  if (!e) return null;
+  await openEntry(e);
+  const back = loadWork();
+  if (!back || !sameFile(f, back)) return null;
+  if (!back.result?.words.length) saveWork({ ...back, result: workFromJob(job, f).result });
+  return "history";
+}

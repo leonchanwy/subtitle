@@ -34,6 +34,11 @@ describe("切在真正開口的時間", () => {
     expect(t).toBeGreaterThan(10.8);
     expect(t).toBeLessThan(12.6);
   });
+  it("分界後面是數字、改過的字：左邊最後一個字對得上，就切在它後面那一格", () => {
+    const w = say("一個月給他三千塊", 10, { 5: 2 });
+    const n = { start: 10, end: w[7].end, text: "一個月給他3000塊" };
+    expect(mid(splitSpoken(n, 5, w))).toBeCloseTo(13, 3);
+  });
   it("整句改寫過、翻譯過：對不回去就照比例，不要亂猜", () => {
     const zh = { ...c, text: "這家店的味道不錯喔" };
     expect(mid(splitSpoken(zh, 4, words))).toBe(mid(splitSpoken(zh, 4)));
@@ -64,6 +69,10 @@ describe("在播放的這一刻切", () => {
   it("停著沒講話的時候按：從下一個要講的字分", () => {
     expect(splitPlace(c, 11.5, words)).toBe(5);
     expect(splitPlace(c, words[7].start, words)).toBe(8);
+  });
+  it("停頓後面那個字改過：不會把一個詞切成兩半", () => {
+    const w = say("我們去泥本玩吧", 10, { 3: 1 });
+    expect(splitPlace({ start: 10, end: w[6].end, text: "我們去日本玩吧" }, 11, w)).toBe(3);
   });
   it("還沒開口、講完了、沒有每個字的時間：交給原本的比例", () => {
     expect(splitPlace(c, 9.9, words)).toBeNull();
