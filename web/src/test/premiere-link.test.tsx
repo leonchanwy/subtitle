@@ -136,6 +136,20 @@ describe("從 Premiere 打開", () => {
     expect(loadWork()?.downloaded).toBe(true); // 關掉不會再問「還沒下載」
   });
 
+  it("改完字馬上按「放回」：按下去的那一刻輸入框不失去焦點，按鈕才不會被推走、點空", async () => {
+    await open();
+    await wait(() => !!line(1));
+    act(() => line(1).focus());
+    await type(line(1), "剛改的");
+    const go = button(/^放回 Premiere/).at(-1)!;
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    act(() => void go.dispatchEvent(down));
+    expect(down.defaultPrevented).toBe(true);
+    await press(go);
+    await wait(() => panel.posts.length === 1);
+    expect(panel.posts[0].srt).toContain("剛改的");
+  });
+
   it("放回去之後又改：要說、可以再放一次", async () => {
     await open();
     await wait(() => !!line(1));
