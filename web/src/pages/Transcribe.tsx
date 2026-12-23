@@ -1072,7 +1072,7 @@ export default function Transcribe() {
     setOkCues(new Set());
     setSuspects([]);
     setTake((n) => n + 1);
-    setFreeSaid(`Claude 改好了。${listen ? `有 ${listen} 句它沒把握，在「要你確認」裡，先聽那幾句。` : "沒有它沒把握的句子。"}${all ? "" : "它沒有寫完，後面的句子還是草稿，也標起來了。"}`);
+    setFreeSaid(`Claude 改好了。${listen ? `有 ${listen} 句它沒把握，在「要你確認」裡，先聽那幾句。` : "沒有它沒把握的句子。"}它聽不到聲音，沒標的也可能有錯，用之前整份看過一遍。${all ? "" : "它沒有寫完，後面的句子還是草稿，也標起來了。"}`);
   }
   /** window 只給整集用：補寫幾句很便宜，不值得等 */
   const makeComposer = (p: ComposePlan, s: RunSetup | null) =>

@@ -477,7 +477,7 @@ describe("從 Premiere 打開", () => {
       const code = /代碼 \w+/.exec(board)![0];
       board = `${code}\n${parseInt(market)}|一起去夜市吃飯\n${rows.length}?|什麼都很好吃\n完`;
       await press(button(/貼上 Claude 的回答/)[0]);
-      await wait(() => text().includes("Claude 改好了。有 1 句它沒把握"));
+      await wait(() => text().includes("Claude 改好了。有 1 句它沒把握，在「要你確認」裡，先聽那幾句。它聽不到聲音，沒標的也可能有錯"));
       await press(button(/^全部/)[0]);
       const lines = [...container.querySelectorAll<HTMLInputElement>("input.cue-text")].map((x) => x.value);
       expect(lines).toContain("一起去夜市吃飯");
