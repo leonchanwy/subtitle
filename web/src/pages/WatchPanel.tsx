@@ -25,6 +25,7 @@ export default function WatchPanel({
   duration,
   speed,
   intro,
+  helper,
   pendingNames = 0,
   next,
   onSpeed,
@@ -55,6 +56,8 @@ export default function WatchPanel({
   speed: number;
   /** 開始看之前先確認的東西（這集的名字） */
   intro?: ReactNode;
+  /** 開始看之前可以先做的 */
+  helper?: ReactNode;
   /** 卡片上還有幾個沒套用的名字：大按鈕連這些一起做 */
   pendingNames?: number;
   next: WatchNext;
@@ -138,6 +141,7 @@ export default function WatchPanel({
               </small>
             </p>
           )}
+          {helper}
         </div>
         <button type="button" className="btn primary big watch-main" {...stay} onClick={onMain}>
           <IconPlay size={22} /> {pendingNames ? `改好這 ${pendingNames} 個名字，開始看` : time > 1 ? `從 ${mmss(time)} 接著看` : intro ? "名字好了，開始看" : "開始看"}

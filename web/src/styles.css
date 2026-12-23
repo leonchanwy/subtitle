@@ -3233,6 +3233,38 @@ button.check-item:hover {
   gap: 12px;
   min-height: 160px;
 }
+.watch .ask-claude.compact {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 420px;
+  margin-top: 6px;
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  text-align: center;
+}
+.watch .ask-claude.compact small {
+  color: var(--muted);
+}
+.watch .ask-claude.compact .link-btn,
+.watch-helped .link-btn {
+  margin: 0 0 0 8px;
+  padding: 0;
+}
+.watch .ask-claude.compact textarea {
+  width: 100%;
+}
+.watch-helped {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 14px;
+}
 .watch-body .names-check {
   width: 100%;
   margin: 0;

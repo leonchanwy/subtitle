@@ -9,15 +9,17 @@ import type { Cue } from "../lib/pipeline/highlights";
 const asked = new Map<string, Cue[]>();
 export const forgetAsked = (id: string) => void asked.delete(id);
 
-export default function AskClaude({ id, cues, label, prompt, take, busy, children }: {
+export default function AskClaude<C extends Cue>({ id, cues, label, prompt, take, busy, compact, children }: {
   /** 哪一份字幕、挑什麼 */
   id: string;
-  cues: Cue[];
+  cues: C[];
   label: string;
   prompt: () => string;
   /** 收下回答；看不懂就丟出錯誤，人說不要換就回 false */
-  take: (text: string, before?: Cue[]) => boolean;
+  take: (text: string, before?: C[]) => boolean;
   busy?: boolean;
+  /** 窄的地方：一次只給一顆按鈕 */
+  compact?: boolean;
   children?: ReactNode;
 }) {
   const [askedNow, setAskedNow] = useState(asked.has(id));
@@ -38,7 +40,7 @@ export default function AskClaude({ id, cues, label, prompt, take, busy, childre
   }
   function answer(text: string) {
     try {
-      if (!take(text, asked.get(id))) return;
+      if (!take(text, asked.get(id) as C[] | undefined)) return;
     } catch (e) {
       return setError((e as Error).message);
     }
@@ -53,6 +55,26 @@ export default function AskClaude({ id, cues, label, prompt, take, busy, childre
     answer(text);
   }
 
+  const typeBox = typing && <textarea autoFocus rows={2} value="" placeholder="在這裡按 Ctrl+V（Mac 按 ⌘V）" aria-label="Claude 的回答" onChange={(e) => answer(e.target.value)} />;
+  if (compact)
+    return (
+      <div className="ask-claude compact">
+        <button type="button" className="btn" onClick={() => void (askedNow ? paste() : ask())} disabled={busy}>
+          {askedNow ? <IconDownload size={18} /> : <IconSparkle size={18} />}
+          {askedNow ? "貼上 Claude 的回答" : label}
+        </button>
+        <small>
+          {askedNow ? "在 Claude 貼上、送出，等它答完，按複製再回來。" : children}
+          {askedNow && (
+            <button type="button" className="link-btn" onClick={() => void ask()}>
+              再複製一次
+            </button>
+          )}
+        </small>
+        {typeBox}
+        {error && <Alert kind="error">{error}</Alert>}
+      </div>
+    );
   return (
     <div className="ask-claude">
       <ol>
@@ -80,7 +102,7 @@ export default function AskClaude({ id, cues, label, prompt, take, busy, childre
             貼上 Claude 的回答
           </button>
           <small>在 Claude 的回答按複製，再回來按這裡。</small>
-          {typing && <textarea autoFocus rows={2} value="" placeholder="在這裡按 Ctrl+V（Mac 按 ⌘V）" aria-label="Claude 的回答" onChange={(e) => answer(e.target.value)} />}
+          {typeBox}
         </li>
       </ol>
       {error && <Alert kind="error">{error}</Alert>}

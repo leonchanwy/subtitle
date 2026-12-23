@@ -101,6 +101,36 @@ describe("做過的影片", () => {
   }, 40000);
 });
 
+describe("看一遍之前，先請 Claude 找怪怪的句子", () => {
+  it("複製指令、貼回答，要看的句數變多；重新打開還在；不要了就拿掉", async () => {
+    let board = "";
+    const clipboard = { writeText: async (t: string) => void (board = t), readText: async () => board };
+    begin();
+    vi.stubGlobal("navigator", Object.create(navigator, { userAgent: { value: "Macintosh" }, clipboard: { value: clipboard } }));
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await open();
+    await make();
+    const left = () => S.container.querySelector(".watch-left")!.textContent!;
+    const before = left();
+    await click("先請 Claude 找怪怪的句子");
+    await wait(() => board.includes("最該請人回去聽一次"), "複製指令");
+    const lines = [...board.matchAll(/^(\d+)　\d+:\d\d　(.+?)(?: ┃|$)/gm)];
+    expect(lines.length).toBeGreaterThan(2);
+    // 挑一句本來不會停的
+    const n = Number(lines.at(-1)![1]);
+    board = JSON.stringify({ for: board.match(/"for":"(\w+)"/)![1], look: [{ n, text: "別的意思", why: "講不通" }] });
+    await click("貼上 Claude 的回答");
+    await wait(() => text().includes("Claude 找了 1 句覺得怪的"), "收下");
+    expect(left()).not.toBe(before);
+    expect(left()).toMatch(/還有 \d+ 句要看/);
+    expect(JSON.parse(localStorage.getItem("atsub.suspects")!)[0].list).toHaveLength(1);
+    await click("不要了");
+    await wait(() => left() === before, "拿掉");
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }, 30000);
+});
+
 describe("看一遍改過之後", () => {
   it("刪掉一句再復原：原話、翻譯都回來；之後改別句，它的翻譯也不會掉", async () => {
     const c = begin();
