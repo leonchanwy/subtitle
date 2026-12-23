@@ -3,6 +3,15 @@ import { loadTranscriptTraditional } from "./zhConvert";
 import { type Preset, displayLength, variantPairs, HABIT_VARIANTS } from "./presets";
 import { introPairs } from "./similar";
 
+/**
+ * 審片的人常要求改、但不能自動改的寫法：只列出來給人看（2026-12-23，從 44 頁剪輯檢討整理的）。
+ * 「中文歌、中文版、寫中文」照舊，只有講、聽、學的那個語言才寫「華語」；4K、8K 是畫質，10k 路跑是距離。
+ */
+const CCY_ASK: [RegExp, string][] = [
+  [/[講說會懂聽學]\S?中文(?![歌版字名書報])/u, "講的語言寫「華語」，不寫「中文」"],
+  [/(?<![\d.])(?![48]\s?k)\d+(?:\.\d+)?\s?k(?![a-z])(?!\s*(?:路跑|跑|公里|畫質|影片))/iu, "數字寫「萬」，不寫「k」（10k 寫 1 萬）"],
+];
+
 export type CheckCue = {
   start: number;
   end: number;
@@ -99,6 +108,7 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       }
       const bare = zhLine.replace(/[\s\p{P}]/gu, "");
       if (bare && [...bare].every((ch) => fillers.has(ch))) add(i, "filler", "只有語助詞，沒有反應作用就刪掉");
+      if (p.writing === "ccy") for (const [re, msg] of CCY_ASK) if (re.test(zhLine)) add(i, "variant", msg);
       if (/RM\s+\d/.test(zhLine)) add(i, "money", "RM 和數字之間不加空格");
     }
     if (msLine != null && msLine !== "" && m) {

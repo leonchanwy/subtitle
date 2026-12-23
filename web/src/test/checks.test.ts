@@ -36,6 +36,15 @@ describe("中文行的檢查", () => {
     expect(kinds([cue("先去吃飯", undefined, 0, 2), cue("然後去逛街", undefined, 1.5, 3)])).toEqual(["overlap"]);
   });
 
+  it("審片的人常要求改的寫法：講的語言寫華語、數字寫萬，只在 CCY 風格提醒；中文歌、4K 照舊", () => {
+    const msg = (t: string, p = ccy) => runChecks([cue(t)], p).filter((x) => x.kind === "variant").map((x) => x.msg);
+    expect(msg("他會講中文嗎？")).toEqual(["講的語言寫「華語」，不寫「中文」"]);
+    expect(msg("你會中文嗎？")).toHaveLength(1);
+    expect(msg("差不多 10K 追蹤者")).toEqual(["數字寫「萬」，不寫「k」（10k 寫 1 萬）"]);
+    for (const t of ["我會唱中文歌", "他會講中文版的", "用 4K 拍的", "跑了 10k 路跑", "買了 iPhone 15", "我會講華語", "3kg 的米"]) expect(msg(t), t).toEqual([]);
+    expect(msg("他會講中文嗎？", basePreset("long"))).toEqual([]);
+    expect(msg("您和妳")).toEqual(["「您」要寫「你」", "「妳」要寫「你」"]);
+  });
   it("用字表：什麽、那麽、禮劵、无聊要改", () => {
     // 「喔、它」這種習慣寫法只自動套用，人自己打的不列出來
     const issues = runChecks([cue("你在說什麽"), cue("那麽我們走吧"), cue("送你一張禮劵"), cue("好无聊喔"), cue("它很好吃")], ccy);
