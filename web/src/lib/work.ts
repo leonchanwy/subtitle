@@ -99,6 +99,12 @@ export function saveWatched(f: File, seen: number, sec: number): void {
   saveWork({ ...w, seen: Math.max(w.seen ?? 0, seen), watched: addSeconds(w.watched ?? NO_WATCH, sec) });
 }
 
+/** 這支影片已經花錢請人聽過（可能是另一個分頁付的）：拿回那一份，不要再付一次 */
+export async function paidEar(f: File): Promise<ChunkResult | null> {
+  const w = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
+  return valid(w) && sameFile(f, w) && w.second?.by ? w.second : null;
+}
+
 /** 這支影片在瀏覽器裡的記號：片頭預告、怪怪的句子都用它記 */
 export const videoKey = (w: Pick<SavedWork, "fileName" | "fileSize" | "fileModified">) => `${w.fileName}|${w.fileSize}|${w.fileModified}`;
 export const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -222,6 +228,8 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
       if (valid(other) && other.id !== full.id && !other.downloaded && other.savedAt > (known.get(other.id)?.at ?? openedAt)) await archiveWork(other);
       // 同一集在另一個分頁改過（這一頁是舊的）：先不要存，讓人選要哪一份
       if (await rivalOf(full)) return setState({ newer: true });
+      // 另一個分頁花錢請人聽好了、這一頁還不知道：不要把付過錢的蓋掉
+      if (valid(other) && other.id === full.id && other.second?.by && !full.second?.by && !full.episode && textOf(other) === textOf(full)) full = { ...full, second: other.second };
       await kvSet(WORK_KEY, full).catch(() => kvSet(WORK_KEY, strip(full))); // 空間不夠就少存一點：先拿掉原始結果，字幕一定要在
       remember(full);
       setState({ failed: false, newer: false });

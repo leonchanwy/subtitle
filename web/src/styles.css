@@ -3573,6 +3573,14 @@ button.watch-line:hover {
 .free-fix .actions {
   align-items: center;
 }
+.free-better {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+}
+.free-better .btn {
+  margin: 2px 4px 2px 0;
+}
 .premiere-back {
   display: grid;
   gap: 10px;

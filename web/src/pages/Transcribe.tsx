@@ -11,7 +11,7 @@ import { collapseRepeats, collapseWords, tidyWords } from "../lib/pipeline/words
 import { type PendingRun, type RunSetup, type RunSummary, type WaitChoice, clearPending, loadPendings, sameSetup, savePending, transcriptKey, withRunLock } from "../lib/pending";
 import { getRunState, setRunState } from "../lib/busy";
 import { backgroundJobs } from "../lib/pipeline/background";
-import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, formatTime, sameFile, staleHere, saveHighlights, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
+import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, formatTime, paidEar, sameFile, staleHere, saveHighlights, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
 import { LINES_PER_MINUTE, PRICES_CHECKED, PRICE_NOTES, aboutUsd, composeCostFor, estimate, formatUsd, judgeCost, listenCost, sttCost, sttPriceText } from "../lib/cost";
 import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalConverter } from "../lib/exactsub";
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
@@ -401,6 +401,8 @@ export default function Transcribe() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ChunkResult | null>(null);
   const [second, setSecond] = useState<ChunkResult | null>(null);
+  /** 從 Premiere 來、另外花錢請人聽：聽到幾成，沒在聽是 null。記在這一頁：走到別步再回來還在，切到別頁也會留著跑完 */
+  const [paying, setPaying] = useState<number | null>(null);
   const [segOpt, setSegOpt] = useState<SegmentOptions>(() => optionsFromPreset(getPreset(initialPreset)));
   // 新流程（Claude 模式）的每句一筆資料：校對改的字、標記、說話者名字都寫回這裡，下載和交給翻譯都從這裡產生
   const [episode, setEpisode] = useState<Episode | null>(null);
@@ -560,7 +562,7 @@ export default function Transcribe() {
         : "還沒填 OpenAI 的 key，這次用一家加 Claude Opus；填了就會多一家 GPT Transcribe 交叉比對，並請 GPT-6.3 Astra 重聽有疑問的句子。"
       : null,
   ].filter((n) => !!n && (canTranscribe || !lackAi)) as string[];
-  const ready = !!file && hasKeyFor(provider) && !parsedRanges.errors.length;
+  const ready = !!file && hasKeyFor(provider) && !parsedRanges.errors.length && paying === null;
   const running = stage !== null;
   const scriptTerms = useMemo(() => script?.terms ?? [], [script]);
   const rules = useMemo(() => glossaryRules(glossary, mergeTerms(episodeNames(names), scriptTerms)), [glossary, names, scriptTerms]);
@@ -1041,6 +1043,49 @@ export default function Transcribe() {
       output,
     };
   }
+  /** 從 Premiere 來的免費草稿，想更準：花一點錢請 ElevenLabs 聽（寫的還是訂閱的 Claude）。量過的，見 sweetice-research 035 第五、六段 */
+  const eleven = getProvider("elevenlabs");
+  const elevenModel = eleven.models[0].id;
+  const [payError, setPayError] = useState("");
+  const payCtrl = useRef<AbortController | null>(null);
+  async function hearPaid(f: File) {
+    if (payCtrl.current) return;
+    const me = (payCtrl.current = new AbortController());
+    let sent = false;
+    setPayError("");
+    setPaying(0);
+    try {
+      const s = makeSetup();
+      // 面板只分得出「中文」；CCY 的節目會夾馬來文，要照這個風格平常的設定（華馬混講）送
+      const o = sttOptions(eleven, elevenModel, { ...s, language: s.language === "zh" ? defaultLanguage(presetId) : s.language });
+      const r = await withRunLock(f, async () => {
+        const had = await workSaved().then(() => paidEar(f));
+        if (had) return had;
+        const pcm = await decodeToMono16k(f);
+        me.signal.throwIfAborted();
+        sent = true;
+        return { ...(await providerTranscriber(eleven, o).run(pcm, null, { signal: me.signal, onProgress: setPaying })), by: { provider: "elevenlabs" as const, model: elevenModel } };
+      });
+      if (!r.words.length) throw new Error("沒有聽到有人講話。");
+      forgetAsked(`free:${fileKey(f)}`); // 剛才複製過的是舊的指令，要重新複製
+      setSecond(r);
+      setDownloaded(false); // 放回去過再付費：這一份還沒存進紀錄
+    } catch (e) {
+      setPayError(!me.signal.aborted ? ((e as Error)?.message ?? String(e)) : sent ? "已停止。聲音已經送出去，ElevenLabs 可能還是會算錢；再按一次會再送一次。" : "");
+    } finally {
+      payCtrl.current = null;
+      setPaying(null);
+    }
+  }
+  const betterEar = premiere?.session.from === "local" && file && {
+    name: eleven.short,
+    price: `${minutes == null ? "一小時" : ""}${aboutUsd(sttCost("elevenlabs", elevenModel, minutes ?? 60, { terms: sttTerms.length > 0 })!)}`,
+    getKey: () => openKeys("elevenlabs"),
+    hear: hasKeyFor(eleven) ? () => void hearPaid(file) : null,
+    paying,
+    stop: () => payCtrl.current?.abort(),
+    error: payError,
+  };
   /** 請 Claude 改一遍收好之後說的話 */
   const [freeSaid, setFreeSaid] = useState<string | null>(null);
   /** 請 Claude 加馬來文收好之後說的話 */
@@ -1064,6 +1109,8 @@ export default function Transcribe() {
     setMode("opus");
     setOutState(output);
     setSegOpt(metaSegment(meta) ?? segOpt);
+    // 花錢聽的那份字和時間都比較準：之後切句子照它的時間切
+    if (second.by && run.main) setResult(run.main);
     setEpisode({ ...made, lines });
     setRunMeta(meta);
     setEdits(null);
@@ -1336,7 +1383,7 @@ export default function Transcribe() {
 
   /** 校對步驟按「重新交給 AI」：用已經轉錄好的結果，照現在的斷句設定重新對齊、重聽、判斷（不再轉錄） */
   async function rerunClaude(): Promise<void> {
-    if (!result || effectiveMode !== "opus") return;
+    if (!result || effectiveMode !== "opus" || paying !== null) return;
     if (touched && !window.confirm("重新交給 AI 會蓋掉你改過的字和寫好的翻譯，要繼續嗎？")) return;
     const ctrl = new AbortController();
     abort.current = ctrl;
@@ -1607,7 +1654,7 @@ export default function Transcribe() {
   ) : null;
   // 切到別頁：這一頁要留著跑完、存好，才不會付了錢卻沒拿到。沒做完也留著，回來才看得到為什麼
   // 寫馬來文也一樣，等的時候可以去別頁
-  const busy = running || translating;
+  const busy = running || translating || paying !== null;
   useEffect(() => {
     if (busy) return setRunState("running");
     if (getRunState() !== "running") return;
@@ -1626,7 +1673,7 @@ export default function Transcribe() {
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
-  useLeaveWarning((running && !canLeave) || translating || (!!result && cues.length > 0 && !downloaded));
+  useLeaveWarning((running && !canLeave) || translating || paying !== null || (!!result && cues.length > 0 && !downloaded));
   useRunSignals(running, stage ? progress : 0, stage, !!error);
   const name = file ? baseName(file.name) : "subtitle";
   /** 到了下載（或交給翻譯）就鎖定原文：鎖定後再改字，翻譯會標成要更新 */
@@ -1636,8 +1683,9 @@ export default function Transcribe() {
     setEpisode((ep) => (ep ? { ...ep, lines: locked } : ep));
     return locked;
   }
+  const mainBy = (runMeta?.settings.services as { main?: { provider: string } } | undefined)?.main?.provider;
   const serviceText = () =>
-    premiere ? [HEARD_BY[premiere.session.from ?? "timeline"], composedBy?.model === PASTED ? "訂閱的 Claude" : ""].filter(Boolean).join(" ＋ ") :
+    premiere ? [mainBy === "elevenlabs" ? eleven.short : HEARD_BY[premiere.session.from ?? "timeline"], composedBy?.model === PASTED ? "訂閱的 Claude" : ""].filter(Boolean).join(" ＋ ") :
     [`${provider.short} ${model}`, newFlow && (runMeta?.settings.services as { second?: unknown } | undefined)?.second ? "對照比對" : "", newFlow && runMeta?.usage.some((u) => u.stage === "relisten") ? "第三家重聽" : "", composedBy ? "邊聽邊寫" : newFlow ? "Claude 判斷" : ""]
       .filter(Boolean)
       .join(" ＋ ");
@@ -1992,7 +2040,7 @@ export default function Transcribe() {
                 file={file}
                 compact={!!file}
                 onFile={(f) => {
-                  if (running) return;
+                  if (running || paying !== null) return;
                   autoKind.current = !!f;
                   // 這支影片剛才（或上次）做過：還沒存的先存，問要不要接著，不要悄悄重做一次
                   saveNow.current?.();
@@ -2661,7 +2709,8 @@ export default function Transcribe() {
               file={file}
               cues={cues}
               second={second}
-              onSecond={setSecond}
+              onSecond={(r) => setSecond((now) => (now?.by ? now : r))}
+              {...(betterEar ? { better: betterEar } : {})}
               ask={async () => {
                 const { input, ears } = await freeJob(second!);
                 return freeAsk(input, ears);
@@ -2815,7 +2864,7 @@ export default function Transcribe() {
       {step === downloadStep && result && (
         <section className="card wizard-card" aria-label="下載">
           <h2 className="wizard-title">{premiere ? "放回 Premiere" : "下載"}</h2>
-          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== mainSrt(exportLines)} />}
+          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== mainSrt(exportLines)} waiting={paying !== null} />}
           <p className="result-note">
             {cues.length} 句 · {preset.label}
             {cutAligned ? ` · 已把 ${cutAligned} 句貼齊鏡頭切換${redo ? "。剛才下載的那份還沒貼齊，請再下載一次" : ""}` : cutAligned === null && autoCutAlignOf(preset) && (cutScan.status === "scanning" || cutScan.status === "probing") ? ` · 分析鏡頭 ${Math.floor(cutScan.progress * 100)}%，好了會自動貼齊` : ""}

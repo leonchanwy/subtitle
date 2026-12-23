@@ -232,7 +232,7 @@ export async function recordTranscribe(w: SavedWork, info?: { srt?: string; serv
     ...(w.episode ? learnTexts(w.episode) : {}),
     ...(w.watched ? { watched: w.watched } : {}),
     files: [{ label: "SRT 字幕", name: `${stripExt(w.fileName)}.srt`, content: srt }],
-    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.highlights?.length ? { highlights: w.highlights } : {}), ...(w.script ? { script: w.script } : {}), ...(w.episode ? { episode: lean(w.episode), ...(w.runMeta ? { runMeta: w.runMeta } : {}) } : {}), ...(w.output ? { output: w.output } : {}), ...(w.seen ? { seen: w.seen } : {}), ...(w.okCues?.length ? { okCues: w.okCues } : {}), ...(w.cutAligned ? { cutAligned: true } : {}), ...(w.downloaded ? {} : { downloaded: false, result: w.result, second: w.second }), ...(teaser?.length ? { teaser } : {}) },
+    data: { kind: "transcribe", cues: w.cues, fileName: w.fileName, fileSize: w.fileSize, fileModified: w.fileModified, presetId: w.presetId, language: w.language, mode: w.mode, ...(w.highlights?.length ? { highlights: w.highlights } : {}), ...(w.script ? { script: w.script } : {}), ...(w.episode ? { episode: lean(w.episode), ...(w.runMeta ? { runMeta: w.runMeta } : {}) } : {}), ...(w.output ? { output: w.output } : {}), ...(w.seen ? { seen: w.seen } : {}), ...(w.okCues?.length ? { okCues: w.okCues } : {}), ...(w.cutAligned ? { cutAligned: true } : {}), ...(w.downloaded ? (w.second?.by && !w.episode ? { second: w.second } : {}) : { downloaded: false, result: w.result, second: w.second }), ...(teaser?.length ? { teaser } : {}) },
   });
 }
 
