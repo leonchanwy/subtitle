@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { LinkError, type PremiereJob, fetchJob, linkFromHash, loadSession, readJob, saveSession, workFromJob } from "../lib/premiereLink";
+import { LinkError, type PremiereJob, fetchJob, linkFromHash, loadSession, paintSrt, readJob, saveSession, workFromJob } from "../lib/premiereLink";
 import { loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
 import { listHistory } from "../lib/history";
 import { clearWork, keepFile, loadWork, saveWork, workSaved } from "../lib/work";
@@ -381,6 +381,24 @@ describe("從 Premiere 打開", () => {
     expect(text()).not.toContain("字卡");
   });
 
+  it("放不回去、自己下載：本來的顏色在檔案裡，也記成下載過了", async () => {
+    let file: Blob | null = null;
+    URL.createObjectURL = ((b: Blob) => ((file = b), "blob:test")) as typeof URL.createObjectURL;
+    panel.job = { ...JOB, from: "timeline", words: [], cuts: [], color: "#32347C", cues: [{ start: 0, end: 2, text: "我們去夜市\nKami pergi pasar malam" }, { start: 2, end: 3, text: "OK" }] };
+    panel.reply = { ok: false, text: "這一份在 Premiere 已經收起來了，沒有放上去。請下載 SRT 自己放。" };
+    await open();
+    await wait(() => !!line(1));
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經收起來了"));
+    expect(panel.posts[0].srt).not.toContain("<font"); // 放回去的由面板加
+    await press(button(/下載 SRT 自己放/)[0]);
+    await wait(() => !!file);
+    expect(new TextDecoder().decode(new Uint8Array(await (file as unknown as Blob).arrayBuffer()))).toContain("00:00:00,000 --> 00:00:02,000\n<font color=#32347CFF>我們去夜市</font>\n<font color=#32347CFF>Kami pergi pasar malam</font>\n\n2\n00:00:02,000 --> 00:00:03,000\n<font color=#32347CFF>OK</font>\n");
+    await pause(700);
+    expect(loadWork()?.downloaded).toBe(true);
+    expect((await listHistory())[0].files?.[0]?.content ?? "").not.toContain("<font");
+  });
+
   it("雙語長片挑短片：短片的字幕也是兩行", async () => {
     let zip: Blob | null = null;
     URL.createObjectURL = ((b: Blob) => ((zip = b), "blob:test")) as typeof URL.createObjectURL;
@@ -519,6 +537,8 @@ describe("兩邊講好的格式", () => {
     for (const bad of ["", "#/premiere", `#/premiere?p=0&k=${K}`, `#/premiere?p=70000&k=${K}`, "#/premiere?p=5000&k=../x", `#/premiere?p=5000.5&k=${K}`]) expect(linkFromHash(bad)).toBeNull();
   });
   it("壞的資料不收，怪的時間拿掉", () => {
+    expect([readJob({ ...JOB, color: "#32347C" }).color, readJob({ ...JOB, color: "red; x" }).color]).toEqual(["#32347C", undefined]);
+    expect(paintSrt("1\n00:00:00,000 --> 00:00:01,000\n好\n", undefined)).toBe("1\n00:00:00,000 --> 00:00:01,000\n好\n");
     for (const bad of [null, 1, {}, { ...JOB, v: 2 }, { ...JOB, cues: [] }, { ...JOB, seconds: "x" }]) expect(() => readJob(bad)).toThrow(LinkError);
     const j = readJob({ ...JOB, cues: [{ start: 5, end: 6, text: "後" }, { start: 0, end: 1, text: "前" }, { start: 3, end: 2, text: "反" }, { start: 1, end: 2, text: " " }, null], words: "x", cuts: [9, 1, NaN, -1], from: "怪" });
     expect([j.cues.map((c) => c.text), j.words, j.cuts, j.from]).toEqual([["前", "後"], [], [1, 9], "timeline"]);

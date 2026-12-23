@@ -101,7 +101,7 @@ import SuspectHelper from "./SuspectHelper";
 import PremiereBack, { usePremiere } from "./PremiereBack";
 import FreeFix from "./FreeFix";
 import { type FreeEars, type FreeInput, PASTED, freeAsk, freeTake } from "../lib/pipeline/freeCompose";
-import { HEARD_BY, cutTableOf, loadSession } from "../lib/premiereLink";
+import { HEARD_BY, cutTableOf, loadSession, paintSrt } from "../lib/premiereLink";
 import { type Suspect, loadSuspects, renameSuspects, saveSuspects } from "../lib/pipeline/suspect";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
 import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
@@ -1655,15 +1655,26 @@ export default function Transcribe() {
     // 一樣存進「紀錄」：之後要拿回來、要看改了什麼都有
     markDownloaded({ srt: text, service: serviceText(), fileName: file?.name });
   }
-  function downloadSrt(srtMode: "source" | "zh" | "bilingual", color?: string) {
-    const text = srtText(srtMode, color, lockAll());
-    const suffix = srtMode === "zh" ? "_中文" : srtMode === "bilingual" ? (out.kind === "to" && !out.withZh ? `_${toName}` : "_雙語") : "";
-    downloadText(text, `${name}${suffix}.srt`);
+  /** 從 Premiere 來的，自己下載、複製的那一份：本來有上顏色的也帶著 */
+  const ownSrt = (text: string) => paintSrt(text, premiere?.session.color);
+  /** 就是放回 Premiere 的那一份，自己拿去放 */
+  function downloadOwn() {
+    const text = mainSrt(lockAll());
+    downloadText(ownSrt(text), `${name}${twoRows ? "_雙語" : ""}.srt`);
+    tookFile(text);
+  }
+  /** 拿到檔案了：關頁不用再提醒，存進「紀錄」（實際下載的內容和用的服務） */
+  function tookFile(text: string) {
     setDownloaded(true);
     setGotFile(true);
     setRedo(false);
-    // 存進「紀錄」：實際下載的內容和用的服務
     markDownloaded({ srt: text, service: serviceText(), fileName: file?.name });
+  }
+  function downloadSrt(srtMode: "source" | "zh" | "bilingual", color?: string) {
+    const text = srtText(srtMode, color, lockAll());
+    const suffix = srtMode === "zh" ? "_中文" : srtMode === "bilingual" ? (out.kind === "to" && !out.withZh ? `_${toName}` : "_雙語") : "";
+    downloadText(ownSrt(text), `${name}${suffix}.srt`);
+    tookFile(text);
   }
   // 挑短片用的句子：字是畫面上的，時間是真正講話的（字幕會貼齊鏡頭，照字幕切會切掉第一個字）
   const clipCues = useMemo(() => {
@@ -2776,7 +2787,7 @@ export default function Transcribe() {
       {step === downloadStep && result && (
         <section className="card wizard-card" aria-label="下載">
           <h2 className="wizard-title">{premiere ? "放回 Premiere" : "下載"}</h2>
-          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={() => downloadText(mainSrt(lockAll()), `${name}.srt`)} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== mainSrt(exportLines)} />}
+          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== mainSrt(exportLines)} />}
           <p className="result-note">
             {cues.length} 句 · {preset.label}
             {cutAligned ? ` · 已把 ${cutAligned} 句貼齊鏡頭切換${redo ? "。剛才下載的那份還沒貼齊，請再下載一次" : ""}` : cutAligned === null && autoCutAlignOf(preset) && (cutScan.status === "scanning" || cutScan.status === "probing") ? ` · 分析鏡頭 ${Math.floor(cutScan.progress * 100)}%，好了會自動貼齊` : ""}
@@ -2910,10 +2921,10 @@ export default function Transcribe() {
                   <small>上下兩行都在裡面。</small>
                 </div>
                 <div className="actions">
-                  <button className="btn" onClick={() => downloadText(srt, `${name}_雙語.srt`)}>
+                  <button className="btn" onClick={downloadOwn}>
                     下載 SRT
                   </button>
-                  <CopyButton text={srt} label="複製 SRT" />
+                  <CopyButton text={ownSrt(srt)} label="複製 SRT" />
                 </div>
               </div>,
             )
@@ -2946,7 +2957,7 @@ export default function Transcribe() {
                       <button className="btn" onClick={() => downloadText(exportLines.filter((l) => l.source.trim()).map((l) => lineText(l, m)[0]).join("\n"), `${name}.txt`)}>
                         下載純文字
                       </button>
-                      <CopyButton text={srt} label="複製 SRT" />
+                      <CopyButton text={ownSrt(srt)} label="複製 SRT" />
                     </>
                   )}
                 </div>
