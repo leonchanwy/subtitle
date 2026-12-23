@@ -1,7 +1,7 @@
 // 從 Premiere 來改字幕：面板在自己的電腦上開一個小門（127.0.0.1），這裡去拿聲音和字幕，改好再送回去。
 // 聲音和字幕只在這台電腦裡走，不經過網路。網址裡的 k 是這一份專用的密碼：瀏覽紀錄裡會有，但只有這台電腦、這個網站用得到，面板收掉就失效。
 // 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改。
-import { DEFAULT_PRESET, PRESET_KEY, type VideoKind, applyVariants, getPreset, kindKey, normalizePresetId, variantPairs } from "./presets";
+import { DEFAULT_PRESET, PRESET_KEY, type VideoKind, applyVariants, getPreset, kindKey, normalizePresetId, pickedKey, variantPairs } from "./presets";
 import { applyReplacementsToLines } from "./exactsub";
 import { CUT_TABLE_VERSION, type CutTable, fileKey } from "./cutscan";
 import { glossaryRules, loadGlossary } from "./glossary";
@@ -190,9 +190,14 @@ const get = (k: string) => {
     return null;
   }
 };
-/** 三分鐘以內、或直式的當短片；風格用上次選的那一個 */
+/**
+ * 三分鐘以內、或直式的當短片；風格用上次選的那一個。
+ * 中文長片：沒有自己選過長片風格的人用 CCY 的寫法。面板是公司自己用的，第一次打開的同事不該變成「一般長影片」
+ * （會留標點、外語不翻中文），而且從 Premiere 來沒有「準備」那一頁可以改。
+ */
 function presetFor(job: PremiereJob) {
   const kind: VideoKind = (job.vertical ?? job.seconds <= 180) ? "short" : "long";
+  if (kind === "long" && ["zh", "cn", "hk"].includes(job.language) && get(pickedKey("long")) === null) return getPreset("ccy-long");
   const last = [get(kindKey(kind)), get(PRESET_KEY)].map(normalizePresetId).find((id) => id && getPreset(id).kind === kind);
   return getPreset(last ?? (kind === "short" ? "short-show" : DEFAULT_PRESET));
 }

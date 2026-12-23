@@ -30,6 +30,12 @@ export const PRESET_KEY = "atsub.preset";
 /** 長片、短片各記上次用的風格 */
 export const kindKey = (k: VideoKind) => `atsub.preset.${k}`;
 
+/**
+ * 自己按過「風格」的人才有，長片、短片分開記。沒有的話，記著的那個是網站替他決定的（settlePreset）。
+ * 2026-12-23 才開始記，以前選過的人分不出來，一律當沒選過。
+ */
+export const pickedKey = (k: VideoKind) => `atsub.preset.picked.${k}`;
+
 /** 這個瀏覽器裡已經有我們存的設定嗎；要在網站開始寫東西之前看 */
 export function hasSettings(): boolean {
   try {

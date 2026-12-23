@@ -39,6 +39,7 @@ import {
   DEFAULT_PRESET,
   PRESET_KEY,
   kindKey,
+  pickedKey,
   writingOf,
   wordingRules,
   type SegmentOptions,
@@ -2111,7 +2112,7 @@ export default function Transcribe() {
             <div className="option-row">
               <span className="option-label">風格</span>
               <div className="preset-pick">
-                <Segmented label="風格" value={presetId} onChange={pickPreset} disabled={running} options={pickable.map((p) => ({ value: p.id, label: p.label }))} />
+                <Segmented label="風格" value={presetId} onChange={(id) => (store(pickedKey(getPreset(id).kind), "1"), pickPreset(id))} disabled={running} options={pickable.map((p) => ({ value: p.id, label: p.label }))} />
                 <small className="hint">{preset.desc}</small>
               </div>
             </div>

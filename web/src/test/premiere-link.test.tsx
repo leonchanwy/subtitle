@@ -6,6 +6,7 @@ import App from "../App";
 import { LinkError, type PremiereJob, fetchJob, linkFromHash, loadSession, paintSrt, readJob, saveSession, workFromJob } from "../lib/premiereLink";
 import { loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
 import { listHistory } from "../lib/history";
+import { settlePreset } from "../lib/presets";
 import { clearWork, keepFile, loadWork, saveWork, workSaved } from "../lib/work";
 
 // 第二個免費的耳朵：測試不跑真的模型
@@ -490,6 +491,17 @@ describe("從 Premiere 打開", () => {
       expect((await listHistory())[0].service).toBe("這台 Mac 免費轉 ＋ 訂閱的 Claude");
     });
 
+    it("從來沒用過網站的人：給 Claude 的是公司的寫法，不是一般影片的", async () => {
+      localStorage.clear();
+      settlePreset(false);
+      await ready();
+      expect(text()).toContain("CCY 長影片");
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      expect(board).toContain("你是馬來西亞華語節目的字幕定稿員");
+      expect(board).toContain("全部寫成中文");
+      expect(localStorage.getItem("atsub.preset.long")).toBe("long"); // 他自己上傳影片時的風格沒有被改掉
+    });
+
     it("貼錯了說得出是什麼錯，字沒有動；重新整理不用再聽一次", async () => {
       await ready();
       await press(button(/複製(一次)?，打開 Claude/)[0]);
@@ -670,6 +682,32 @@ describe("兩邊講好的格式", () => {
     expect(workFromJob({ ...JOB, vertical: undefined, seconds: 60 }, f).presetId).toBe("short-show");
     expect(workFromJob(JOB, f).presetId).toBe("ccy-long");
   });
+  it("中文長片：沒自己選過長片風格的人用 CCY 的寫法；在畫面上按過「風格」的照他選的；不是中文的照舊", async () => {
+    const f = new File([""], "x.mp3");
+    const of = (x: Partial<PremiereJob> = {}) => workFromJob({ ...JOB, ...x }, f).presetId;
+    localStorage.clear();
+    settlePreset(false); // 第一次打開網站的人，網站會先幫他記成「一般長影片」
+    expect(localStorage.getItem("atsub.preset.long")).toBe("long");
+    expect(["zh", "cn", "hk"].map((language) => of({ language }))).toEqual(["ccy-long", "ccy-long", "ccy-long"]);
+    expect(["en", "ms", "ja", "fr", "de", "it", "es", "pt"].map((language) => of({ language }))).toEqual(Array(8).fill("long"));
+
+    const pick = async (kind: RegExp, style: RegExp) => {
+      const radio = (name: RegExp) => [...container.querySelectorAll<HTMLButtonElement>('[role="radio"], [role="tab"], .segmented button')].find((b) => name.test(b.textContent ?? ""))!;
+      if (kind.source) await press(radio(kind));
+      await press(radio(style));
+    };
+    localStorage.setItem("atsub.setupOpen", "on");
+    await open("#/transcribe");
+    const main = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(main, "files", { value: [new File(["x"], "別支.mp4", { type: "video/mp4", lastModified: 3 })], configurable: true });
+    await act(async () => void main.dispatchEvent(new Event("change", { bubbles: true })));
+    await wait(() => /創作短片|節目短片|一般長影片/.test(text()));
+    await pick(/^短片$/, /^創作短片/);
+    expect(of()).toBe("ccy-long"); // 只選過短片的：長片還是沒選過
+    await pick(/^長片$/, /^一般長影片/);
+    expect(of()).toBe("long");
+  });
+
   it("這個分頁選了別支影片：之後重新整理不會跳回 Premiere 那一份", async () => {
     const other = new File(["x"], "別支.mp4", { lastModified: 9 });
     saveSession({ port: 51234, token: K, name: "EP42", video: "EP42.mp3|3|1", cuts: [] });
