@@ -30,6 +30,7 @@ import { downloadText, formatSrt } from "../lib/srt";
 import { type BackendKind, formatBytes } from "../lib/store";
 import { getRunState, setRunState, useRunState } from "../lib/busy";
 import { downloadFileName, downloadFormats } from "../lib/translator";
+import { watchSays } from "../lib/watchLog";
 import { formatTime, loadWork, saveWork, savedSrt, savedTime, workName, workSaved } from "../lib/work";
 
 /** 這一筆可以下載的檔案（翻譯的各種格式從翻譯結果產生） */
@@ -65,7 +66,7 @@ export async function openEntry(e: HistoryEntry): Promise<string> {
     } else {
       // 現在的自動存檔是別份工作：先存進紀錄，不會不見
       if (now && now.id !== workId) await recordTranscribe(now).catch(() => {});
-      saveWork({ id: workId, fileName: d.fileName, fileSize: d.fileSize, fileModified: d.fileModified, step: 4, presetId: d.presetId, language: d.language, mode: d.mode, cues: d.cues, result: null, second: null, downloaded: true, ...(d.script ? { script: d.script } : {}), ...(d.highlights?.length ? { highlights: d.highlights } : {}), ...(d.episode ? { episode: d.episode } : {}), ...(d.runMeta ? { runMeta: d.runMeta } : {}), ...(d.output ? { output: d.output } : {}) });
+      saveWork({ id: workId, fileName: d.fileName, fileSize: d.fileSize, fileModified: d.fileModified, step: 4, presetId: d.presetId, language: d.language, mode: d.mode, cues: d.cues, result: null, second: null, downloaded: true, ...(d.script ? { script: d.script } : {}), ...(d.highlights?.length ? { highlights: d.highlights } : {}), ...(d.episode ? { episode: d.episode } : {}), ...(d.runMeta ? { runMeta: d.runMeta } : {}), ...(d.output ? { output: d.output } : {}), ...(e.watched ? { watched: e.watched } : {}) });
       await workSaved();
     }
     return "#/transcribe/4";
@@ -291,6 +292,7 @@ function Item({ entry: e }: { entry: HistoryEntry }) {
       </div>
       <div className="history-meta">
         {[formatTime(e.updatedAt), `${e.lines} 句`, e.service, e.sourceName !== e.title ? `來源：${e.sourceName}` : "", formatBytes(entrySize(e))].filter(Boolean).join("・")}
+        {watchSays(e.watched) && <div>看一遍：{watchSays(e.watched, true)}</div>}
       </div>
       <div className="actions">
         {files.length > 1 && (

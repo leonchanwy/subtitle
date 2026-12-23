@@ -9,8 +9,10 @@ import { CUT_TABLE_VERSION, type CutTable, type ScanState } from "../lib/cutscan
 import type { CutScanView } from "../lib/useCutScan";
 import { clearKeys } from "../lib/keys";
 import { notify } from "../lib/notify";
+import type { Suspect } from "../lib/pipeline/suspect";
 import { type ProofCue, needsCheck } from "../lib/proofread";
 import { memoryBackend, setBackend } from "../lib/store";
+import { NO_WATCH, type WatchLog } from "../lib/watchLog";
 import SubtitlePreview, { defaultLook } from "../pages/SubtitlePreview";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -69,11 +71,14 @@ const cues: ProofCue[] = [
 const ISSUES: Issue[] = [{ i: 3, kind: "zhLong", msg: "16 字，最多 14 字" }];
 const video = new File([new Uint8Array(4)], "海邊.mp4", { type: "video/mp4" });
 
-function Host({ start = cues, issues = ISSUES, at = 0, intro, names, scan }: { start?: ProofCue[]; issues?: Issue[]; at?: number; intro?: string; names?: { n: number; apply: () => void }; scan?: CutScanView }) {
+let watched: WatchLog = NO_WATCH;
+function Host({ start = cues, issues = ISSUES, at = 0, intro, names, scan, suspects }: { suspects?: Suspect[]; start?: ProofCue[]; issues?: Issue[]; at?: number; intro?: string; names?: { n: number; apply: () => void }; scan?: CutScanView }) {
   const [done, setDone] = useState(false);
   const [list, setList] = useState(start);
   const [ok, setOk] = useState<ReadonlySet<string>>(new Set());
+  const [log, setLog] = useState<WatchLog>(NO_WATCH);
   last = list;
+  watched = log;
   return (
     <SubtitlePreview
       file={video}
@@ -87,7 +92,7 @@ function Host({ start = cues, issues = ISSUES, at = 0, intro, names, scan }: { s
       autoAlign={!!scan}
       aligned={done}
       onAligned={() => setDone(true)}
-      watch={{ issues, seen: at, onSeen: (t) => void seen.push(t), intro, names, ok, onOk: (k) => setOk((s) => new Set(s).add(k)), askLang: true, next: { label: "寫馬來文", icon: null, onClick: () => nexts++ } }}
+      watch={{ issues, seen: at, onSeen: (t) => void seen.push(t), intro, names, ok, onOk: (k) => setOk((s) => new Set(s).add(k)), askLang: true, log, onLog: setLog, suspects, next: { label: "寫馬來文", icon: null, onClick: () => nexts++ } }}
     />
   );
 }
@@ -150,6 +155,49 @@ describe("看一遍", () => {
     expect(seen.at(-1)).toBe(10);
     await click(main());
     expect(nexts).toBe(1);
+  });
+
+  it("自動記：停幾次、誰標的、改了沒、自己聽到改的、實際看多久；放著不動的不算；看完說一句", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const wait = (s: number) =>
+        act(async () => {
+          for (let i = 0; i < s; i++) {
+            clock += 1000;
+            vi.advanceTimersByTime(1000);
+          }
+        });
+      await show({ suspects: [{ key: "3.00|吃飯然後回去", why: "講不通", text: "" }] });
+      await wait(50); // 還沒開始：不算
+      await click(main());
+      await wait(70); // 播著：算
+      await playTo(2);
+      await key("Enter");
+      await type("昨天我們去海邊");
+      await key("Enter", box());
+      await playTo(9);
+      expect(now()).toBe("吃飯然後回去");
+      await wait(600); // 停著走開十分鐘：只算前面一分鐘左右
+      await key("Enter");
+      await type("吃飯然後回家");
+      await key("Enter", box());
+      await playTo(20);
+      await key(" ");
+      await playTo(20);
+      expect(text()).toContain("看完了");
+      const brief = watched.lines.map((l) => [l.t, l.from.join("+"), l.did]);
+      expect(brief).toEqual([
+        [1, "", "edit"],
+        [3, "site+claude", "edit"],
+        [8, "check", "ok"],
+      ]);
+      expect(watched.lines[1].sec).toBe(60);
+      expect(watched.sec).toBeGreaterThan(120);
+      expect(watched.sec).toBeLessThan(150);
+      expect(text()).toContain("看了 2 分鐘，停 2 次改了 1 句，自己聽到再改 1 句。");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("剛好要按暫停時自動停了：那一下不算沒問題", async () => {

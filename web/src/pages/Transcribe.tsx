@@ -2,6 +2,7 @@ import { type JSX, useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, useLeaveWarning } from "../components";
 import { IconArrowLeft, IconArrowRight, IconCheck, IconClock, IconDownload, IconEye, IconGear, IconGlobe, IconList, IconMic, IconPause, IconPerson, IconPlay, IconReplay, IconSparkle, IconStyle, IconUpload, IconFilm, IconLandscape, IconPortrait } from "../icons";
 import { askNotify } from "../lib/notify";
+import { NO_WATCH, type WatchLog } from "../lib/watchLog";
 import { AudioReadError, decodeToMono16k, encodeWav } from "../lib/audio";
 import { formatClock, parseRanges, rangesSeconds } from "../lib/ranges";
 import { GPT_TRANSCRIBE_MODEL } from "../lib/thirdListen";
@@ -341,6 +342,7 @@ export default function Transcribe() {
   const [seen, setSeen] = useState(0);
   /** 看一遍說過沒問題的句子 */
   const [okCues, setOkCues] = useState<ReadonlySet<string>>(() => new Set());
+  const [watched, setWatched] = useState<WatchLog>(NO_WATCH);
   /** 請訂閱的 Claude 先看過，覺得怪的句子（看一遍會停下來） */
   const [suspects, setSuspects] = useState<Suspect[]>([]);
   const [pendingNames, setPendingNames] = useState<PendingNames>({ n: 0, apply: () => {} });
@@ -634,6 +636,7 @@ export default function Transcribe() {
     setEdits(w.cues);
     setSeen(w.seen ?? 0);
     setOkCues(new Set(w.okCues ?? []));
+    setWatched(w.watched ?? NO_WATCH);
     setHighlights(w.highlights ?? null);
     removed.current.clear();
     // 已經下載過的（這一版之前存的也算）時間就是定稿，不再自動移
@@ -1169,6 +1172,7 @@ export default function Transcribe() {
     setEdits(null);
     setSeen(0);
     setOkCues(new Set());
+    setWatched(NO_WATCH);
     setHighlights(null);
     dropHighlightJob(fileKey(f));
     setCutAligned(null);
@@ -1280,6 +1284,8 @@ export default function Transcribe() {
       if (ok) {
         setSeen(0);
         setOkCues(new Set());
+        // 字幕是新的一份，句子重新記；花掉的時間還是花掉了
+        setWatched((l) => ({ ...l, lines: [] }));
         setCutAligned(null);
         removed.current.clear();
         setJump(undefined);
@@ -1442,6 +1448,7 @@ export default function Transcribe() {
         ...(rangesText.trim() ? { rangesText } : {}),
         ...(seen > 0 ? { seen } : {}),
         ...(okCues.size ? { okCues: [...okCues] } : {}),
+        ...(watched !== NO_WATCH ? { watched } : {}),
         ...(cutAligned !== null ? { cutAligned: true } : {}),
         ...(highlights?.length ? { highlights } : {}),
         output: out,
@@ -1461,7 +1468,7 @@ export default function Transcribe() {
     saveNow.current = save;
     const t = setTimeout(save, 500);
     return () => clearTimeout(t);
-  }, [file, result, second, cues, step, presetId, language, mode, downloaded, script, episode, runMeta, rangesText, seen, okCues, cutAligned, highlights, out]);
+  }, [file, result, second, cues, step, presetId, language, mode, downloaded, script, episode, runMeta, rangesText, seen, okCues, watched, cutAligned, highlights, out]);
   // 改完馬上點別頁：還沒到半秒的那次也要存
   useEffect(() => () => saveNow.current?.(), []);
 
@@ -2457,7 +2464,7 @@ export default function Transcribe() {
           {view === "list" && <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />}
           <SubtitlePreview
             key={take}
-            watch={view === "watch" ? { issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", ...(canAskSuspects ? { suspects, helper: <SuspectHelper id={fileKey(file)} cues={cues} names={flagNames.filter((n) => !rules.replacements.some(([wrong]) => wrong === n))} list={suspects} onList={keepSuspects} /> } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
+            watch={view === "watch" ? { issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", log: watched, onLog: setWatched, ...(canAskSuspects ? { suspects, helper: <SuspectHelper id={fileKey(file)} cues={cues} names={flagNames.filter((n) => !rules.replacements.some(([wrong]) => wrong === n))} list={suspects} onList={keepSuspects} /> } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
             file={file}
             cues={cues}
             onChange={onCues}

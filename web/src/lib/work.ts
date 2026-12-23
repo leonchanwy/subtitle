@@ -12,6 +12,7 @@ import type { ProofCue } from "./proofread";
 import type { ScriptState } from "./script";
 import { kvDelete, kvGet, kvSet } from "./store";
 import { cuesToSrt, type ChunkResult } from "./transcribe";
+import type { WatchLog } from "./watchLog";
 
 export type SavedWork = {
   v: 1;
@@ -37,6 +38,8 @@ export type SavedWork = {
   seen?: number;
   /** 「看一遍」說過沒問題的句子（時間加字），下次不再停 */
   okCues?: string[];
+  /** 「看一遍」花了多久、停下來有沒有改（自動記） */
+  watched?: WatchLog;
   /** 字幕要什麼語言 */
   output?: Output;
   /** 已經自動貼齊過鏡頭：接著做的時候不再做一次 */
