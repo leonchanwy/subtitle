@@ -55,6 +55,11 @@ describe("收回答", () => {
     const said = `好的，以下是翻譯：\n\n**代碼 ${code(ask)}**\n\n| 編號 | 馬來文 |\n|---|---|\n| 1 | Kami makan di pasar malam |\n**2**|Sebab\n**3|Sangat murah**\n4｜小美你吃過嗎？｜Siew Mei pernah makan?\n5|Kuih apa ini|26\n\n完`;
     expect(subs(malayTake(doc, said, C, O).cues)).toEqual(["Kami makan di pasar malam", "Sebab", "Sangat murah", "Siew Mei pernah makan?", "Kuih apa ini"]);
   });
+  it("每一句都把中文一起抄回來：照收，不會當成是中文的回答", () => {
+    const ask = malayAsk(doc, C, O);
+    expect(subs(malayTake(doc, answer(ask, ...C.map((c, i) => `${i + 1}|${c.text}|Ayat ${"abcde"[i]}`)), C, O).cues)).toEqual(["Ayat a", "Ayat b", "Ayat c", "Ayat d?", "Ayat e"]);
+    expect(() => malayTake(doc, C.map((c, i) => `${i + 1}|${c.text}`).join("\n"), C, O)).toThrow("這是中文的回答");
+  });
   it("有一句留空：就是那一句沒有，後面的不會往前遞補", () => {
     const ask = malayAsk(doc, C, O);
     const r = malayTake(doc, answer(ask, "1|Kami makan", "2|", "3|Sangat murah", "4|Pernah makan?", "5|"), C, O);

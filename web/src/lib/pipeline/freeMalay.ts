@@ -169,7 +169,7 @@ export function malayTake(doc: string, text: string, cues: ProofCue[], o: Setup)
   // 叫它「繼續」的那一段常常沒寫代碼：就是最後一次複製的那一份
   const from = code ? mine.find((a) => a.code === code) : mine.at(-1);
   const lines = text.split(/\r?\n/);
-  const said = lines.flatMap((l) => readRow(l, () => undefined)?.ms ?? []);
+  const said = lines.flatMap((l) => readRow(l, (n) => from?.cues[n - 1]?.text)?.ms ?? []);
   if (said.length && said.filter((x) => HAN.test(x) && !/^[?？]/.test(x)).length * 2 > said.length) throw new Error("這是中文的回答，不是馬來文。如果是「請 Claude 改一遍」的，貼到上面那一格。");
   if (!from) throw new Error(said.length ? "這份回答對不上這份字幕：可能是另一份的，或是在別的分頁複製的。請重新複製一次給 Claude。" : "看不懂這個回答。到 Claude 按程式碼右上角的複製，整段貼回來。");
   const want = new Set(from.need);
