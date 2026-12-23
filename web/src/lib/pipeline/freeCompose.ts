@@ -1,4 +1,5 @@
 // 免費的寫定稿：兩個免費的耳朵聽（這台 Mac 的 Qwen3、瀏覽器裡的 SenseVoice），請訂閱的 Claude 照付費版一樣的規則寫。
+// 想更準的話，瀏覽器那個換成一家付費轉錄（second.by）：它比較準，所以當主稿，這台 Mac 聽的退成對照。
 // 整條路和付費版一樣（run.ts）：斷句、對時間、名詞表、沒把握的標出來；只差寫的人聽不到聲音，題目和回答用貼的。
 import type { ChunkResult } from "../transcribe";
 import { type PipelineComposer, composeLines } from "./compose";
@@ -49,9 +50,10 @@ export type FreeInput = Omit<PipelineInput, "pcm" | "sampleRate"> & { seconds: n
 export type FreeEars = { main: ChunkResult; second: ChunkResult | null } & Pick<PipelineDeps, "toTraditional" | "transcriptTraditional">;
 
 function run({ seconds, ...input }: FreeInput, { main, second, ...convert }: FreeEars, give: (prompt: string) => string, signal?: AbortSignal): Promise<PipelineRun> {
-  const heard = (provider: string, r: ChunkResult) => ({ provider, model: provider, run: async () => r });
+  const heard = (provider: string, r: ChunkResult) => ({ provider: r.by?.provider ?? provider, model: r.by?.model ?? provider, sendsTerms: !!r.by && input.terms.length > 0, run: async () => r });
+  const [first, other] = second?.by ? [heard("", second), heard("qwen3", main)] : [heard("qwen3", main), second && heard("sensevoice", second)];
   // 不用聲音，只要知道多長：一秒一格就好
-  return runPipeline({ ...input, pcm: new Float32Array(Math.max(1, Math.ceil(seconds))), sampleRate: 1 }, { ...convert, main: heard("qwen3", main), second: second && heard("sensevoice", second), composer: composer(give) }, { signal });
+  return runPipeline({ ...input, pcm: new Float32Array(Math.max(1, Math.ceil(seconds))), sampleRate: 1 }, { ...convert, main: first!, second: other, composer: composer(give) }, { signal });
 }
 
 /** 要貼給 Claude 的整段字 */

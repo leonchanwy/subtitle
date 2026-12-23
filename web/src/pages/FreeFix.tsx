@@ -1,4 +1,5 @@
 // 免費草稿改準一點：這台電腦再聽一遍（第二個免費的耳朵）→ 貼給訂閱的 Claude → 貼回來。全程不用 key、不花錢。
+// 想更準：那一遍改請付費轉錄聽（better），按之前寫清楚多少錢。
 import { useEffect, useRef, useState } from "react";
 import { Alert, Progress } from "../components";
 import { IconCheck, IconSparkle, IconStop } from "../icons";
@@ -20,13 +21,18 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
 }
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, ask, take, edited, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, better, ask, take, edited, done }: {
   id: string;
   file: File;
   cues: Cue[];
   /** 第二個耳朵聽到的；聽過就存起來，重新整理不用再聽 */
   second: ChunkResult | null;
   onSecond: (r: ChunkResult) => void;
+  /**
+   * 花錢請好一點的耳朵聽；沒給就不顯示。沒有 key 時 hear 是 null，按了去存 key。
+   * 聽到幾成（paying）由那一頁記著：走到別步、別頁再回來都還在，才不會付兩次。
+   */
+  better?: { name: string; price: string; hear: (() => void) | null; getKey: () => void; paying: number | null; stop: () => void; error: string };
   ask: () => Promise<string>;
   /** 收下 Claude 的回答；all 是它有沒有寫完 */
   take: (text: string, all: boolean) => Promise<void>;
@@ -36,6 +42,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, ask, take, e
   done: string | null;
 }) {
   const [hearing, setHearing] = useState<Hearing | null>(null);
+  const paying = better?.paying ?? null;
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -79,6 +86,16 @@ export default function FreeFix({ id, file, cues, second, onSecond, ask, take, e
     }
   }
 
+  const upgrade = better && !second?.by && (
+    <p className="free-better">
+      想更準：
+      <button type="button" className="btn small" onClick={better.hear ?? better.getKey}>
+        {better.hear ? `請 ${better.name} 聽，${better.price}` : `存 ${better.name} 的 key`}
+      </button>{" "}
+      {better.hear ? "" : `請它聽這支${better.price}，`}錯少將近一半。聲音會傳給 {better.name}。
+    </p>
+  );
+
   if (done)
     return (
       <p className="watch-helped">
@@ -90,7 +107,14 @@ export default function FreeFix({ id, file, cues, second, onSecond, ask, take, e
       <p>
         <strong>這是免費草稿，錯字還很多。</strong>先請 Claude 改一遍，再自己看。用你訂閱的 Claude，不另外花錢。
       </p>
-      {hearing ? (
+      {paying !== null ? (
+        <>
+          <Progress value={paying} label={`${better?.name ?? ""} 正在聽，大約一分鐘。可以先改別的，不要關掉這一頁`} />
+          <button type="button" className="btn small" onClick={better!.stop}>
+            <IconStop size={16} /> 停止
+          </button>
+        </>
+      ) : hearing ? (
         <>
           <Progress
             value={hearing.value}
@@ -108,28 +132,37 @@ export default function FreeFix({ id, file, cues, second, onSecond, ask, take, e
           <small>先讓這台電腦用另一個程式再聽一遍，兩份給 Claude 對著改。聲音不會傳出去；可以先改別的，不要關掉這一頁。</small>
         </div>
       ) : prompt ? (
-        <AskClaude
-          id={id}
-          cues={cues}
-          label="複製，打開 Claude"
-          prompt={() => prompt}
-          busy={saving}
-          take={(text) => {
-            if (isMalayAnswer(text) || onlyLatin(text, cues)) throw new Error("這是馬來文的回答，貼到下面「加馬來文」那一格。");
-            checkPasted(text, prompt);
-            if (edited && !window.confirm("收下 Claude 改的會整份換掉，你剛才自己改過的字也會換掉。要換嗎？")) return false;
-            setSaving(true);
-            void take(text, pastedAll(text)).then(
-              () => forgetAsked(id),
-              (e: unknown) => alive.current && setError((e as Error)?.message ?? String(e)),
-            ).finally(() => alive.current && setSaving(false));
-            return true;
-          }}
-        />
+        <>
+          {second.by && (
+            <p role="status">
+              <IconCheck size={16} /> {better?.name ?? "付費的"} 聽好了，把這一份給 Claude。
+            </p>
+          )}
+          <AskClaude
+            key={second.by ? "paid" : "free"}
+            id={id}
+            cues={cues}
+            label="複製，打開 Claude"
+            prompt={() => prompt}
+            busy={saving}
+            take={(text) => {
+              if (isMalayAnswer(text) || onlyLatin(text, cues)) throw new Error("這是馬來文的回答，貼到下面「加馬來文」那一格。");
+              checkPasted(text, prompt);
+              if (edited && !window.confirm("收下 Claude 改的會整份換掉，你剛才自己改過的字也會換掉。要換嗎？")) return false;
+              setSaving(true);
+              void take(text, pastedAll(text)).then(
+                () => forgetAsked(id),
+                (e: unknown) => alive.current && setError((e as Error)?.message ?? String(e)),
+              ).finally(() => alive.current && setSaving(false));
+              return true;
+            }}
+          />
+        </>
       ) : (
         !error && <p className="hint">正在準備要給 Claude 的內容…</p>
       )}
-      {error && <Alert kind="error">{error}</Alert>}
+      {paying === null && !hearing && upgrade}
+      {(error || better?.error) && <Alert kind="error">{error || better?.error}</Alert>}
     </section>
   );
 }

@@ -55,7 +55,7 @@ export function usePremiere(file: File | null): Premiere | null {
   };
 }
 
-export default function PremiereBack({ premiere: p, onSend, onDownload, disabled, changed }: { premiere: Premiere; onSend: () => void; onDownload: () => void; disabled?: boolean; /** 放回去之後又改過 */ changed: boolean }) {
+export default function PremiereBack({ premiere: p, onSend, onDownload, disabled, changed, waiting }: { premiere: Premiere; onSend: () => void; onDownload: () => void; disabled?: boolean; /** 放回去之後又改過 */ changed: boolean; /** 花錢請人聽的還沒聽好：現在關掉就拿不到 */ waiting?: boolean }) {
   const done = (p.state === "ok" || p.state === "todo") && !changed;
   return (
     <div className="premiere-back" aria-label="放回 Premiere">
@@ -81,7 +81,7 @@ export default function PremiereBack({ premiere: p, onSend, onDownload, disabled
               下載 SRT 自己放
             </button>
           )}
-          <small>{done ? (p.state === "todo" ? "拖上去之後，這一頁就可以關掉了。" : "可以關掉這一頁了。") : `放到「${p.session.name}」，時間會自己對好。`}</small>
+          <small>{done ? (p.state === "todo" ? waiting ? "拖上去就好。ElevenLabs 還在聽，聽好之前先不要關掉這一頁。" : "拖上去之後，這一頁就可以關掉了。" : waiting ? "ElevenLabs 還在聽，聽好之前先不要關掉這一頁。" : "可以關掉這一頁了。") : `放到「${p.session.name}」，時間會自己對好。`}</small>
         </>
       )}
     </div>

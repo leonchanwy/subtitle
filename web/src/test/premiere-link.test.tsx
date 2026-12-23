@@ -7,6 +7,7 @@ import { LinkError, type PremiereJob, fetchJob, linkFromHash, loadSession, paint
 import { loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
 import { listHistory } from "../lib/history";
 import { settlePreset } from "../lib/presets";
+import { clearKeys, setKey } from "../lib/keys";
 import { clearWork, keepFile, loadWork, saveWork, workSaved } from "../lib/work";
 
 // 第二個免費的耳朵：測試不跑真的模型
@@ -500,6 +501,201 @@ describe("從 Premiere 打開", () => {
       expect(board).toContain("你是馬來西亞華語節目的字幕定稿員");
       expect(board).toContain("全部寫成中文");
       expect(localStorage.getItem("atsub.preset.long")).toBe("long"); // 他自己上傳影片時的風格沒有被改掉
+    });
+
+    describe("想更準：花一點錢請 ElevenLabs 聽", () => {
+      let paid: { headers: Record<string, string>; form: FormData }[] = [];
+      let reply: () => Response;
+      beforeEach(() => {
+        paid = [];
+        reply = () => new Response(JSON.stringify({ text: "今天我們去夜市吃飯什麼都好吃", words: [...say("今天我們去夜市吃飯", 0), ...say("什麼都好吃", 5)].map((w) => ({ ...w, type: "word", speaker_id: "speaker_0" })) }));
+        const local = globalThis.fetch;
+        globalThis.fetch = (async (url: string, init?: RequestInit) => {
+          if (String(url) !== "https://api.elevenlabs.io/v1/speech-to-text") return local(url, init);
+          paid.push({ headers: init!.headers as Record<string, string>, form: init!.body as FormData });
+          return reply();
+        }) as typeof fetch;
+        panel.job = { ...JOB, names: "Zaza", words: [...say("今天我們去爺市吃飯", 0), ...say("什麼都好吃", 5)] };
+        // jsdom 讀不到聲音多長：當成十分鐘
+        vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(600);
+        const create = document.createElement.bind(document);
+        vi.spyOn(document, "createElement").mockImplementation(((tag: string, o?: ElementCreationOptions) => {
+          const el = create(tag, o);
+          if (tag === "audio") setTimeout(() => (el as HTMLAudioElement).onloadedmetadata?.(new Event("loadedmetadata")), 0);
+          return el;
+        }) as typeof document.createElement);
+      });
+      afterEach(() => clearKeys());
+
+      it("沒有 key：不能花錢，按了是去存 key；免費的照樣可以開始", async () => {
+        await open();
+        await wait(() => button(/^\s*開始$/).length === 1);
+        expect(button(/請 ElevenLabs 聽/)).toHaveLength(0);
+        await press(button(/存 ElevenLabs 的 key/)[0]);
+        expect(document.querySelector('[role="dialog"]')?.textContent).toContain("ElevenLabs");
+        expect(paid).toHaveLength(0);
+      });
+
+      it("按之前看得到價錢；聽一次就好，準的當 A、這台 Mac 聽的當 B；名字有送；紀錄寫是誰聽的；重新整理不會再付一次", async () => {
+        setKey("elevenlabs", "sk_test_1234567890");
+        await open();
+        await wait(() => button(/請 ElevenLabs 聽，約 US\$0\.04/).length === 1);
+        expect(text()).toContain("聲音會傳給 ElevenLabs");
+        expect(paid).toHaveLength(0); // 沒按就不會送出去
+        await press(button(/請 ElevenLabs 聽/)[0]);
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1);
+        expect(paid).toHaveLength(1);
+        expect(paid[0].headers["xi-api-key"]).toBe("sk_test_1234567890");
+        expect(JSON.stringify([...paid[0].form.entries()].filter(([, v]) => typeof v === "string"))).toContain("Zaza");
+        expect(ear.times).toBe(0);
+        expect(button(/請 ElevenLabs 聽/)).toHaveLength(0); // 不會再叫人付第二次
+        await press(button(/複製(一次)?，打開 Claude/)[0]);
+        const rows = board.split("\n").filter((l) => /^\d+ /.test(l));
+        expect(rows.find((l) => l.includes("夜市"))).toMatch(/A.*夜市.* ┃ B.*爺市/);
+        await pause(700);
+        act(() => root.unmount());
+        keepFile(null);
+        root = createRoot(container);
+        await open("#/transcribe/2");
+        await wait(() => button(/打開 Claude/).length > 0);
+        expect(paid).toHaveLength(1);
+        expect(button(/請 ElevenLabs 聽/)).toHaveLength(0);
+
+        board = `${/代碼 \w+/.exec(board)![0]}\n完`;
+        await press(button(/貼上 Claude 的回答/)[0]);
+        await wait(() => text().includes("Claude 改好了"));
+        await press(button(/^全部/)[0]);
+        expect(line(1).value).toBe("今天我們去夜市吃飯");
+        await press(button(/^放回 Premiere/).at(-1)!);
+        await wait(() => panel.posts.length === 1);
+        await pause(900);
+        await workSaved();
+        expect((await listHistory())[0].service).toBe("ElevenLabs ＋ 訂閱的 Claude");
+      });
+
+      it("講什麼語言照這個風格平常的設定送：CCY 是華馬混講，面板只說得出「中文」", async () => {
+        setKey("elevenlabs", "sk_test_1234567890");
+        await open();
+        await wait(() => button(/請 ElevenLabs 聽/).length === 1);
+        await press(button(/請 ElevenLabs 聽/)[0]);
+        await wait(() => paid.length === 1);
+        expect(paid[0].form.get("language_code")).toBe("zh");
+        expect(JSON.stringify([...paid[0].form.entries()])).toMatch(/secondary_language_codes.*ms/);
+        await wait(() => text().includes("聽好了"));
+      });
+
+      describe("還在聽的時候", () => {
+        let finish!: () => void;
+        beforeEach(() => {
+          setKey("elevenlabs", "sk_test_1234567890");
+          const now = globalThis.fetch;
+          globalThis.fetch = (async (url: string, init?: RequestInit) => {
+            const r = await now(url, init);
+            if (String(url).includes("elevenlabs"))
+              await new Promise<void>((ok, no) => {
+                finish = ok;
+                init?.signal?.addEventListener("abort", () => no(new DOMException("停了", "AbortError")));
+              });
+            return r;
+          }) as typeof fetch;
+        });
+        const listening = async () => {
+          await open();
+          await wait(() => button(/請 ElevenLabs 聽/).length === 1);
+          await press(button(/請 ElevenLabs 聽/)[0]);
+          await wait(() => text().includes("ElevenLabs 正在聽") && paid.length === 1);
+        };
+        const guarded = () => {
+          const e = new Event("beforeunload", { cancelable: true });
+          window.dispatchEvent(e);
+          return e.defaultPrevented;
+        };
+
+        it("先把草稿放回 Premiere：不說可以關掉、關掉會提醒；回來還看得到正在聽，沒有第二顆付錢的按鈕", async () => {
+          await listening();
+          await press(button(/^放回 Premiere/).at(-1)!);
+          await wait(() => panel.posts.length === 1 && text().includes("聽好之前先不要關掉這一頁"));
+          expect(text()).not.toContain("可以關掉這一頁了");
+          expect(guarded()).toBe(true);
+          await press(button(/回去看字幕/)[0]);
+          expect(text()).toContain("ElevenLabs 正在聽");
+          expect(button(/請 ElevenLabs 聽|^\s*開始$/)).toHaveLength(0);
+          finish();
+          await wait(() => text().includes("聽好了"));
+          expect(paid).toHaveLength(1);
+          await pause(900);
+          await workSaved();
+          expect(loadWork()?.second?.by).toEqual({ provider: "elevenlabs", model: "scribe_v3" });
+        });
+
+        it("切到別頁再回來：聽好的照樣收下，不用再付", async () => {
+          await listening();
+          await act(async () => void (window.location.hash = "#/history"));
+          await pause(50);
+          finish();
+          await pause(900);
+          await act(async () => void (window.location.hash = "#/transcribe/2"));
+          await wait(() => text().includes("聽好了"));
+          expect(button(/請 ElevenLabs 聽/)).toHaveLength(0);
+          expect(paid).toHaveLength(1);
+        });
+
+        it("按停止：說清楚可能還是會算錢，按鈕回來", async () => {
+          await listening();
+          await press(button(/停止/)[0]);
+          await wait(() => text().includes("ElevenLabs 可能還是會算錢"));
+          expect(button(/請 ElevenLabs 聽/)).toHaveLength(1);
+        });
+      });
+
+      it("免費的聽過、複製過才付費：要重新複製，不會叫人貼舊的回答", async () => {
+        setKey("elevenlabs", "sk_test_1234567890");
+        await ready();
+        await press(button(/複製(一次)?，打開 Claude/)[0]);
+        const old = board;
+        const box = () => container.querySelector(".free-fix")!.textContent!;
+        expect(box()).toContain("指令已經複製好");
+        await press(button(/請 ElevenLabs 聽/)[0]);
+        await wait(() => text().includes("聽好了，把這一份給 Claude"));
+        expect(box()).not.toContain("指令已經複製好");
+        await press(button(/複製(一次)?，打開 Claude/)[0]);
+        expect(board).not.toBe(old);
+        expect(board).toMatch(/A.*夜市.* ┃ B.*爺市/);
+      });
+
+      it("付過費、先把草稿放回去：紀錄裡留著那一份，之後再打開不用再付", async () => {
+        setKey("elevenlabs", "sk_test_1234567890");
+        await open();
+        await wait(() => button(/請 ElevenLabs 聽/).length === 1);
+        await press(button(/請 ElevenLabs 聽/)[0]);
+        await wait(() => text().includes("聽好了"));
+        await press(button(/^放回 Premiere/).at(-1)!);
+        await wait(() => text().includes("已經放上時間軸"));
+        await pause(900);
+        await workSaved();
+        const kept = (await listHistory())[0].data;
+        expect(kept?.kind === "transcribe" && kept.second?.by?.provider).toBe("elevenlabs");
+      });
+
+      it("key 不能用：說得出原因，字沒有動，免費的還是可以走", async () => {
+        setKey("elevenlabs", "sk_bad_1234567890");
+        reply = () => new Response(JSON.stringify({ detail: { status: "invalid_api_key", message: "Invalid API key" } }), { status: 401 });
+        await open();
+        await wait(() => button(/請 ElevenLabs 聽/).length === 1);
+        await press(button(/請 ElevenLabs 聽/)[0]);
+        await wait(() => !!container.querySelector(".free-fix [role='alert'], .free-fix .alert"));
+        expect(line(1).value).toBe("今天我們去夜市吃飯");
+        expect(button(/^\s*開始$/)).toHaveLength(1);
+        expect(button(/請 ElevenLabs 聽/)).toHaveLength(1);
+      });
+
+      it("Audit 轉的（已經花過錢）、時間軸上本來的字幕：不問要不要再花錢", async () => {
+        setKey("elevenlabs", "sk_test_1234567890");
+        panel.job = { ...JOB, from: "audit" };
+        await open();
+        await wait(() => button(/^\s*開始$/).length === 1);
+        expect(text()).not.toContain("請 ElevenLabs 聽");
+      });
     });
 
     it("貼錯了說得出是什麼錯，字沒有動；重新整理不用再聽一次", async () => {
