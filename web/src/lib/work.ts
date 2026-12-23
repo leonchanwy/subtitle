@@ -49,6 +49,8 @@ export type SavedWork = {
   highlights?: Highlight[];
   /** 這份字幕下載過了沒有 */
   downloaded: boolean;
+  /** 自己改過字：之後整份換掉（請 Claude 改一遍）要先問 */
+  touched?: boolean;
   /** 這集的腳本（可不填；舊存檔沒有）。全文超過 script.ts 的 SCRIPT_SAVE_MAX_CHARS 只存摘要和名詞 */
   script?: ScriptState;
   /**

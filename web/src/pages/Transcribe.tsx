@@ -672,6 +672,7 @@ export default function Transcribe() {
     if (w.topic !== undefined) setTopic(w.topic);
     setFreeSaid(null);
     setMalaySaid(null);
+    setHandEdited(!!w.touched);
     if (typeof was?.toTraditional === "boolean") setToTraditional(was.toTraditional);
     setEdits(w.cues);
     setSeen(w.seen ?? 0);
@@ -1560,6 +1561,7 @@ export default function Transcribe() {
         ...(rangesText.trim() ? { rangesText } : {}),
         ...(names.trim() ? { names } : {}),
         ...(topic.trim() ? { topic } : {}),
+        ...(handEdited ? { touched: true } : {}),
         ...(seen > 0 ? { seen } : {}),
         ...(okCues.size ? { okCues: [...okCues] } : {}),
         ...(watched !== NO_WATCH ? { watched } : {}),
@@ -1824,7 +1826,7 @@ export default function Transcribe() {
   /** 下載頁：選好的那一種放大按鈕，其他格式收起來 */
   const fold = (children: JSX.Element) =>
     newFlow || premiere ? (
-      <Advanced title={newFlow ? "其他格式" : "自己下載"} summary={newFlow ? "原文、中文、純文字、接著翻譯" : twoRows ? "雙語 SRT" : "SRT、純文字、翻成雙語"}>
+      <Advanced title={newFlow && !twoRows ? "其他格式" : "自己下載"} summary={twoRows ? "雙語 SRT" : newFlow ? "原文、中文、純文字、接著翻譯" : "SRT、純文字、翻成雙語"}>
         {children}
       </Advanced>
     ) : (
@@ -2651,7 +2653,8 @@ export default function Transcribe() {
               </button>
             </Alert>
           )}
-          {premiere && premiere.session.from !== "timeline" && (freeSaid || (mode === "rule" && !episode && (result.words.length > 0 || result.segments.length > 0))) && (
+          {/* 加了馬來文就不給：這一步會把整份（連馬來文）換掉 */}
+          {premiere && !twoRows && premiere.session.from !== "timeline" && (freeSaid || (mode === "rule" && !episode && (result.words.length > 0 || result.segments.length > 0))) && (
             <FreeFix
               key={`free${fileKey(file)}`}
               id={`free:${fileKey(file)}`}
@@ -2938,7 +2941,16 @@ export default function Transcribe() {
               <small>{zhMain && out.kind === "zh" ? "就是你剛才看過的字幕。" : zhMain ? "這份原文是轉錄的，沒有逐句校對過。要校對過的原文，請回到準備按「只重寫字幕」。" : "照實際講的話，幾種語言混著也照寫。"}</small>
             </div>
           )}
-          {twoRows ? (
+          {twoRows && !premiere ? (
+            // 從 Premiere 拿來加過馬來文，之後在網站接著改的
+            <div className="final" aria-label="下載的字幕">
+              <button className="btn primary big" onClick={downloadOwn}>
+                <IconDownload size={24} />
+                下載雙語 SRT
+              </button>
+              <small>上下兩行都在裡面。</small>
+            </div>
+          ) : twoRows ? (
             fold(
               <div className="srt-output">
                 <div>

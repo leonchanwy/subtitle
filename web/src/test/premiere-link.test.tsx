@@ -572,6 +572,64 @@ describe("從 Premiere 打開", () => {
       expect(loadWork()?.cues[0]).toMatchObject({ sub: "Ayat 1" });
     });
 
+    it("兩格都在畫面上：貼錯格就擋下來、說是哪一格的，字都沒有動", async () => {
+      await ready();
+      const paste = (n: number) => press(button(/貼上 Claude 的回答/)[n]); // 0 是「改一遍」，1 是「加馬來文」
+      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      const code = /代碼 \w+/.exec(board)![0];
+      for (const t of [`${code}\n1|Hari ini kami makan\n2|Semua sedap\n完`, "1|Hari ini kami makan\n2|Semua sedap\n完"]) {
+        board = t;
+        await paste(0);
+        await wait(() => text().includes("這是馬來文的回答，貼到下面"));
+      }
+      board = "1|今天我們去夜市吃飯\n2|什麼都好吃\n完";
+      await paste(1);
+      await wait(() => text().includes("這是中文的回答，不是馬來文"));
+      expect([line(1).value, line(2).value]).toEqual(["今天我們去夜市吃飯", "什麼都好吃"]);
+      expect(container.querySelector(".cue-text.sub")).toBeNull();
+    });
+
+    it("改過字、重新整理之後再請 Claude 改一遍：照樣先問；加了馬來文就不再給這一步", async () => {
+      panel.job = { ...JOB, made: JOB.made + 1 }; // 自己的一支檔，不接到別的測試存的紀錄
+      await ready();
+      await type(line(1), "我自己改的");
+      await pause(700);
+      act(() => root.unmount());
+      keepFile(null);
+      root = createRoot(container);
+      await open("#/transcribe/2");
+      await wait(() => button(/複製(一次)?，打開 Claude/).length > 0);
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      board = `${/代碼 \w+/.exec(board)![0]}\n1|Claude 改的\n完`;
+      const asking = vi.spyOn(window, "confirm").mockReturnValue(false);
+      await press(button(/貼上 Claude 的回答/)[0]);
+      expect(asking).toHaveBeenCalledOnce();
+      expect(line(1).value).toBe("我自己改的");
+
+      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      board = `${/代碼 \w+/.exec(board)![0]}\n1|Ayat saya`;
+      await press(button(/貼上 Claude 的回答/).at(-1)!);
+      await wait(() => text().includes("寫好 1 句馬來文"));
+      expect(button(/複製(一次)?，打開 Claude/)).toHaveLength(0);
+      // 還有幾句沒有：照現在算，自己打完就不說了
+      expect(text()).toContain("還有 1 句沒有馬來文");
+      await type(container.querySelector<HTMLInputElement>('input[aria-label="第 2 句的第二行"]')!, "Semua sedap");
+      expect(text()).not.toContain("沒有馬來文");
+      expect(button(/不要馬來文了/)).toHaveLength(1);
+    });
+
+    it("本來就是雙語、只請 Claude 補一句：不給「不要馬來文了」，人寫好的不會被拿掉", async () => {
+      panel.job = { ...JOB, made: JOB.made + 2, from: "timeline", words: [], cuts: [], cues: [{ start: 0, end: 2, text: "我們去夜市\nKami pergi pasar malam" }, { start: 2, end: 3, text: "走吧" }] };
+      await open();
+      await wait(() => button(/複製給 Claude 補這 1 句/).length === 1);
+      await press(button(/複製給 Claude 補這 1 句/)[0]);
+      board = `${/代碼 \w+/.exec(board)![0]}\n2|Jom`;
+      await press(button(/貼上 Claude 的回答/)[0]);
+      await wait(() => !!container.querySelector<HTMLInputElement>('input[aria-label="第 2 句的第二行"]')?.value);
+      expect(button(/不要馬來文了/)).toHaveLength(0);
+      expect(container.querySelector<HTMLInputElement>('input[aria-label="第 1 句的第二行"]')!.value).toBe("Kami pergi pasar malam");
+    });
+
     it("時間軸上人校對過的，不叫 Claude 整份重寫", async () => {
       panel.job = { ...JOB, from: "timeline", words: [] };
       await open();

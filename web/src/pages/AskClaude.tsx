@@ -19,7 +19,7 @@ const asked = new Map<string, Cue[]>(
 /** 重新整理網頁之後還認得：不然回來只剩「請 Claude」那顆，按下去會把剛複製的回答蓋掉 */
 function keep() {
   try {
-    sessionStorage.setItem(KEY, JSON.stringify([...asked].slice(-4).map(([id, cues]) => [id, cues.map((c) => ({ id: (c as { id?: string }).id, start: c.start, end: c.end, text: c.text, sub: (c as { sub?: string }).sub }))])));
+    sessionStorage.setItem(KEY, JSON.stringify([...asked].slice(-4).map(([id, cues]) => [id, cues.map((c) => ({ id: (c as { id?: string }).id, start: c.start, end: c.end, text: c.text }))])));
   } catch {
     // 存不下：這一頁沒關就還在
   }
