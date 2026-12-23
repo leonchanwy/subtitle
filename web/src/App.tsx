@@ -29,6 +29,7 @@ const Transcribe = page(() => import("./pages/Transcribe"));
 const History = page(() => import("./pages/History"));
 const Clips = page(() => import("./pages/Clips"));
 const Live = page(() => import("./pages/Live"));
+const Premiere = page(() => import("./pages/Premiere"));
 
 // Vite 預先載入相依檔案失敗時也一樣
 if (typeof window !== "undefined") {
@@ -123,6 +124,10 @@ export default function App() {
       break;
     case "live":
       content = <Live />;
+      break;
+    // 從 Premiere 面板打開的，選單上沒有
+    case "premiere":
+      content = <Premiere />;
       break;
     case "history":
       content = <History />;

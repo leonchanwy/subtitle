@@ -3515,6 +3515,25 @@ button.watch-line:hover {
 .malay-ask .actions {
   margin: 0;
 }
+.premiere-wait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.05rem;
+}
+.premiere-wait .spinner {
+  border-color: var(--border);
+  border-top-color: var(--accent);
+}
+.premiere-back {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  margin: 8px 0 20px;
+}
+.premiere-back .alert {
+  justify-self: stretch;
+}
 .final {
   display: grid;
   justify-items: center;

@@ -1,0 +1,117 @@
+// 從 Premiere 面板按「在網頁改」打開的第一頁：去面板拿聲音和字幕，拿到就直接進「看一遍」。
+// 平常一兩秒就過去；只有 Chrome 第一次問能不能連這台電腦、或面板關掉了，才需要看這一頁的字。
+import { useEffect, useRef, useState } from "react";
+import { Alert, CopyButton, PageHeader } from "../components";
+import { IconFilm, IconReplay } from "../icons";
+import { getRunState } from "../lib/busy";
+import { LinkError, type PremiereLink, fetchAudio, fetchJob, keepsWork, linkFromHash, loadSession, permission, saveSession, workFromJob } from "../lib/premiereLink";
+import { downloadText } from "../lib/srt";
+import { hydrateWork, keepFile, loadWork, saveWork, savedSrt, videoKey, workName } from "../lib/work";
+
+type State = { step: "ask" | "audio"; name?: string } | { step: "stuck"; why: LinkError["why"]; text?: string };
+
+/** Safari 不准 https 的網站連這台電腦，也不會問 */
+const onlySafari = () => /Safari\//.test(navigator.userAgent) && !/Chrom(e|ium)\/|Edg\//.test(navigator.userAgent);
+
+export default function Premiere() {
+  const [link] = useState<PremiereLink | null>(() => linkFromHash(window.location.hash) ?? loadSession());
+  const [state, setState] = useState<State>({ step: "ask" });
+  const [asking, setAsking] = useState(false);
+  const turn = useRef(0);
+
+  const run = async () => {
+    const me = ++turn.current;
+    const mine = () => me === turn.current;
+    if (!link) return setState({ step: "stuck", why: "gone" });
+    // 這個分頁正在做別支影片：換過去的話，付過錢的那一支會接不回來
+    if (getRunState() === "running") return setState({ step: "stuck", why: "bad", text: "這個分頁正在做另一支影片，還沒做完。請把這個網址貼到新的分頁打開。" });
+    setState({ step: "ask" });
+    void permission().then((p) => mine() && setAsking(p === "prompt"));
+    try {
+      const job = await fetchJob(link);
+      if (!mine()) return;
+      setAsking(false);
+      setState({ step: "audio", name: job.name });
+      const file = await fetchAudio(link, job);
+      await hydrateWork();
+      if (!mine()) return;
+      if (!keepsWork(loadWork(), file)) saveWork(workFromJob(job, file));
+      saveSession({ port: link.port, token: link.token, name: job.name, video: videoKey({ fileName: file.name, fileSize: file.size, fileModified: file.lastModified }), cuts: job.cuts });
+      keepFile(file);
+      window.location.replace("#/transcribe/2");
+    } catch (e) {
+      if (!mine()) return;
+      setAsking(false);
+      const err = e instanceof LinkError ? e : new LinkError("bad");
+      setState({ step: "stuck", why: err.why, text: err.message || undefined });
+    }
+  };
+  useEffect(() => {
+    // 密碼不要留在網址列、瀏覽紀錄裡
+    if (linkFromHash(window.location.hash)) window.history.replaceState(null, "", "#/premiere");
+    void run();
+    return () => {
+      turn.current++;
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const again = (
+    <button type="button" className="btn primary" onClick={() => void run()}>
+      <IconReplay size={18} /> 再試一次
+    </button>
+  );
+  const url = link ? `${window.location.origin}/#/premiere?p=${link.port}&k=${link.token}` : "";
+  // 改到一半重新整理、面板卻關掉了：字都還在，先讓人拿得走
+  const s = loadSession();
+  const w = loadWork();
+  const kept = s && w && videoKey(w) === s.video ? w : null;
+
+  return (
+    <div>
+      <PageHeader icon={<IconFilm size={24} />} title="在網頁改字幕" desc="從 Premiere 拿聲音和字幕過來，改好再放回去。" />
+      <section className="card wizard-card" aria-label="連到 Premiere">
+        {state.step !== "stuck" ? (
+          <>
+            <p role="status" className="premiere-wait">
+              <span className="spinner" aria-hidden /> {state.step === "audio" ? `正在拿「${state.name}」的聲音…` : "正在連到 Premiere…"}
+            </p>
+            {asking && (
+              <Alert kind="info">
+                網址下面跳出小視窗，問能不能<strong>連到這台電腦上的其他程式</strong>：按<strong>「允許」</strong>。只會問這一次。聲音和字幕只在你的電腦裡走，不會傳到網路上。
+              </Alert>
+            )}
+          </>
+        ) : onlySafari() ? (
+          <>
+            <Alert kind="warn">Safari 不能連到 Premiere。請複製網址，貼到 Chrome 打開。</Alert>
+            <div className="actions">
+              <CopyButton text={url} label="複製網址" />
+            </div>
+          </>
+        ) : state.why === "blocked" ? (
+          <>
+            <Alert kind="warn">
+              瀏覽器還沒有准這個網站連到 Premiere。按<strong>網址左邊的小圖示</strong>，把「這部裝置上的其他應用程式」（有的版本寫「區域網路」）打開，再按「再試一次」。
+            </Alert>
+            <div className="actions">{again}</div>
+          </>
+        ) : (
+          <>
+            <Alert kind="warn">
+              {state.why === "bad" ? (state.text ?? "Premiere 給的東西看不懂，可能是面板太舊。請先更新面板，再按一次「在網頁改」。") : "連不到 Premiere 的面板。可能是面板關掉了，或這一份已經收起來了。回到 Premiere，在「剪輯」分頁的「聲音轉字幕」按「再打開網頁」。"}
+            </Alert>
+            <div className="actions">
+              {link && again}
+              {kept && (
+                <button type="button" className="btn" onClick={() => downloadText(savedSrt(kept), `${workName(kept)}.srt`)}>
+                  下載改到一半的字幕
+                </button>
+              )}
+            </div>
+            {kept && <p className="hint">你改過的字都還在這個瀏覽器裡，也可以到「紀錄」拿。</p>}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
