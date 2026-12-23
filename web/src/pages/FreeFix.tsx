@@ -4,12 +4,20 @@ import { Alert, Progress } from "../components";
 import { IconCheck, IconSparkle, IconStop } from "../icons";
 import { decodeToMono16k } from "../lib/audio";
 import { checkPasted, pastedAll } from "../lib/pipeline/freeCompose";
+import { isMalayAnswer } from "../lib/pipeline/freeMalay";
 import type { Cue } from "../lib/pipeline/highlights";
 import { type Progress as Hearing, listen } from "../lib/sense/listen";
 import { findModel, hasModel } from "../lib/sense/store";
 import type { ChunkResult } from "../lib/transcribe";
 import AskClaude, { forgetAsked } from "./AskClaude";
 
+const HAN = /\p{Script=Han}/u;
+/** 字幕是中文的，回答卻幾乎沒有中文：是「加馬來文」的回答貼錯格 */
+function onlyLatin(text: string, cues: Cue[]): boolean {
+  const rows = text.split("\n").filter((l) => /^\s*\d+\s*[?？]?\s*[|｜]/.test(l));
+  const share = (list: string[]) => list.filter((x) => HAN.test(x)).length / Math.max(1, list.length);
+  return rows.length > 1 && share(rows) < 0.1 && share(cues.map((c) => c.text)) > 0.5;
+}
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
 export default function FreeFix({ id, file, cues, second, onSecond, ask, take, edited, done }: {
@@ -107,6 +115,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, ask, take, e
           prompt={() => prompt}
           busy={saving}
           take={(text) => {
+            if (isMalayAnswer(text) || onlyLatin(text, cues)) throw new Error("這是馬來文的回答，貼到下面「加馬來文」那一格。");
             checkPasted(text, prompt);
             if (edited && !window.confirm("收下 Claude 改的會整份換掉，你剛才自己改過的字也會換掉。要換嗎？")) return false;
             setSaving(true);

@@ -150,7 +150,7 @@ const CONT_RULE = "cont：這句的馬來文是不是接著上一句、同一句
 const UNCLEAR_RULE = "unclear：這句中文看起來語意不通、前後接不上，或人名像被聽成地名、常見詞（可能是轉錄錯），就用一句中文寫原因，例如「『香港你先講』像是在叫人，可能是人名聽錯」；這種句子不要硬翻，有把握的話 ms 寫最保守的意思，沒把握就留空字串。沒問題就留空字串。";
 
 /** 馬來文的寫法：規則、人稱語體、風格、長度、問號 */
-function malayWriting(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
+export function malayWriting(setup: Pick<ZhMsSetup, "rules" | "register" | "style">): string {
   const reg = MALAY_REGISTERS.find((r) => r.value === setup.register) ?? MALAY_REGISTERS[0];
   const rules = setup.rules.map((r, i) => `${i + 1}. ${r}`).join("\n");
   return `馬來文的寫法：

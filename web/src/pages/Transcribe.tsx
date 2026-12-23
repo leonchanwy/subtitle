@@ -90,6 +90,7 @@ import {
   promptWithTerms,
   transcribeChunks,
 } from "../lib/transcribe";
+import { withoutMalay } from "../lib/pipeline/freeMalay";
 import { hasRows, isBlank } from "../lib/twoRows";
 import { breakerFor, thirdAgain } from "../lib/pipeline/breaks";
 import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highlights";
@@ -100,6 +101,7 @@ import { forgetAsked } from "./AskClaude";
 import SuspectHelper from "./SuspectHelper";
 import PremiereBack, { usePremiere } from "./PremiereBack";
 import FreeFix from "./FreeFix";
+import FreeMalay from "./FreeMalay";
 import { type FreeEars, type FreeInput, PASTED, freeAsk, freeTake } from "../lib/pipeline/freeCompose";
 import { HEARD_BY, cutTableOf, loadSession, paintSrt } from "../lib/premiereLink";
 import { type Suspect, loadSuspects, renameSuspects, saveSuspects } from "../lib/pipeline/suspect";
@@ -669,6 +671,8 @@ export default function Transcribe() {
     if (w.names !== undefined) setNames(w.names);
     if (w.topic !== undefined) setTopic(w.topic);
     setFreeSaid(null);
+    setMalaySaid(null);
+    setHandEdited(!!w.touched);
     if (typeof was?.toTraditional === "boolean") setToTraditional(was.toTraditional);
     setEdits(w.cues);
     setSeen(w.seen ?? 0);
@@ -1039,6 +1043,14 @@ export default function Transcribe() {
   }
   /** 請 Claude 改一遍收好之後說的話 */
   const [freeSaid, setFreeSaid] = useState<string | null>(null);
+  /** 請 Claude 加馬來文收好之後說的話 */
+  const [malaySaid, setMalaySaid] = useState<string | null>(null);
+  /** 整份加上（拿掉）第二行：也算一步，按復原退得回來 */
+  function takeMalay(next: ProofCue[], said: string | null) {
+    onCues(next);
+    setRenamed({ cues });
+    setMalaySaid(said);
+  }
   async function takeFree(text: string, all: boolean) {
     if (!second || !file || !result) return;
     const { input, ears, output } = await freeJob(second);
@@ -1549,6 +1561,7 @@ export default function Transcribe() {
         ...(rangesText.trim() ? { rangesText } : {}),
         ...(names.trim() ? { names } : {}),
         ...(topic.trim() ? { topic } : {}),
+        ...(handEdited ? { touched: true } : {}),
         ...(seen > 0 ? { seen } : {}),
         ...(okCues.size ? { okCues: [...okCues] } : {}),
         ...(watched !== NO_WATCH ? { watched } : {}),
@@ -1813,7 +1826,7 @@ export default function Transcribe() {
   /** 下載頁：選好的那一種放大按鈕，其他格式收起來 */
   const fold = (children: JSX.Element) =>
     newFlow || premiere ? (
-      <Advanced title={newFlow ? "其他格式" : "自己下載"} summary={newFlow ? "原文、中文、純文字、接著翻譯" : twoRows ? "雙語 SRT" : "SRT、純文字、翻成雙語"}>
+      <Advanced title={newFlow && !twoRows ? "其他格式" : "自己下載"} summary={twoRows ? "雙語 SRT" : newFlow ? "原文、中文、純文字、接著翻譯" : "SRT、純文字、翻成雙語"}>
         {children}
       </Advanced>
     ) : (
@@ -2640,7 +2653,8 @@ export default function Transcribe() {
               </button>
             </Alert>
           )}
-          {premiere && premiere.session.from !== "timeline" && (freeSaid || (mode === "rule" && !episode && (result.words.length > 0 || result.segments.length > 0))) && (
+          {/* 加了馬來文就不給：這一步會把整份（連馬來文）換掉 */}
+          {premiere && !twoRows && premiere.session.from !== "timeline" && (freeSaid || (mode === "rule" && !episode && (result.words.length > 0 || result.segments.length > 0))) && (
             <FreeFix
               key={`free${fileKey(file)}`}
               id={`free:${fileKey(file)}`}
@@ -2733,6 +2747,20 @@ export default function Transcribe() {
             </div>
             )}
           </Advanced>}
+          {premiere && view === "list" && !bilingualFlow && cues.some((c) => /\p{Script=Han}/u.test(c.text)) && (
+            <FreeMalay
+              key={`malay${fileKey(file)}`}
+              id={`malay:${fileKey(file)}`}
+              cues={cues}
+              presetId={presetId}
+              glossary={glossary}
+              people={episodePeople}
+              said={malaySaid}
+              onTake={takeMalay}
+              onRemove={() => takeMalay(withoutMalay(cues), null)}
+              disabled={running}
+            />
+          )}
           <div className="wizard-nav">
             {premiere ? (
               <span />
@@ -2899,7 +2927,7 @@ export default function Transcribe() {
             </>
           ) : (
             <>
-          {newFlow && (
+          {newFlow && !twoRows && (
             <div className="final" aria-label="下載的字幕">
               <button className="btn primary big" onClick={() => downloadSrt(zhMain && out.kind === "zh" ? "zh" : "source")} disabled={translating}>
                 <IconDownload size={24} />
@@ -2913,7 +2941,16 @@ export default function Transcribe() {
               <small>{zhMain && out.kind === "zh" ? "就是你剛才看過的字幕。" : zhMain ? "這份原文是轉錄的，沒有逐句校對過。要校對過的原文，請回到準備按「只重寫字幕」。" : "照實際講的話，幾種語言混著也照寫。"}</small>
             </div>
           )}
-          {twoRows ? (
+          {twoRows && !premiere ? (
+            // 從 Premiere 拿來加過馬來文，之後在網站接著改的
+            <div className="final" aria-label="下載的字幕">
+              <button className="btn primary big" onClick={downloadOwn}>
+                <IconDownload size={24} />
+                下載雙語 SRT
+              </button>
+              <small>上下兩行都在裡面。</small>
+            </div>
+          ) : twoRows ? (
             fold(
               <div className="srt-output">
                 <div>
