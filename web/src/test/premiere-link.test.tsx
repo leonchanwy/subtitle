@@ -262,6 +262,63 @@ describe("從 Premiere 打開", () => {
     expect(text()).toContain("已經放上時間軸");
   });
 
+  it("雙語字幕：上下兩格都改得到；切開、搬字、復原兩行一起走；放回去兩行都在", async () => {
+    panel.job = { ...JOB, from: "timeline", words: [], cuts: [], cues: [{ start: 0, end: 2, text: "我們去夜市吃飯因為很便宜\nKami makan di pasar malam sebab murah" }, { start: 2, end: 3, text: "真的很好吃\nMemang sedap" }, { start: 3, end: 4, text: "OK" }] };
+    await open();
+    await wait(() => !!line(1));
+    const sub = (n: number) => container.querySelector<HTMLInputElement>(`input[aria-label="第 ${n} 句的第二行"]`)!;
+    const both = () => [1, 2, 3, 4].flatMap((n) => (line(n) ? [[line(n).value, sub(n).value]] : []));
+    const key = (el: HTMLInputElement, k: string, more: KeyboardEventInit = {}) => act(async () => void el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...more })));
+    expect(both()).toEqual([["我們去夜市吃飯因為很便宜", "Kami makan di pasar malam sebab murah"], ["真的很好吃", "Memang sedap"], ["OK", ""]]);
+    expect(button(/看一遍/)).toHaveLength(0);
+    expect(text()).not.toContain("斷句設定");
+
+    // 上面那行切開，下面跟著切
+    line(1).focus();
+    line(1).setSelectionRange(7, 7);
+    await key(line(1), "Enter");
+    expect(both().slice(0, 2)).toEqual([["我們去夜市吃飯", "Kami makan di pasar malam"], ["因為很便宜", "Sebab murah"]]);
+    // 下面那行自己調：推下去、收回來，上面和句數都不動
+    await act(async () => sub(1).focus());
+    sub(1).setSelectionRange(14, 14);
+    await key(sub(1), "Enter");
+    expect(both().slice(0, 2)).toEqual([["我們去夜市吃飯", "Kami makan di"], ["因為很便宜", "Pasar malam sebab murah"]]);
+    expect(document.activeElement).toBe(sub(2));
+    await key(sub(2), "Backspace");
+    expect(both().slice(0, 2)).toEqual([["我們去夜市吃飯", "Kami makan di pasar malam sebab murah"], ["因為很便宜", ""]]);
+    expect(document.activeElement).toBe(sub(1));
+    await key(sub(1), "z", { metaKey: true });
+    await key(sub(1), "z", { metaKey: true });
+    expect(both().slice(0, 2)).toEqual([["我們去夜市吃飯", "Kami makan di pasar malam"], ["因為很便宜", "Sebab murah"]]);
+    // 上下鍵：先走同一句的兩格
+    await act(async () => line(1).focus());
+    await key(line(1), "ArrowDown");
+    expect(document.activeElement).toBe(sub(1));
+    await key(sub(1), "ArrowDown");
+    expect(document.activeElement).toBe(line(2));
+    await key(line(2), "ArrowUp");
+    expect(document.activeElement).toBe(sub(1));
+
+    await type(sub(4), "Okey");
+    await type(line(3), "真的超好吃");
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    expect(panel.posts[0].srt.split("\n\n").map((b) => b.trim().split("\n").slice(2))).toEqual([
+      ["我們去夜市吃飯", "Kami makan di pasar malam"],
+      ["因為很便宜", "Sebab murah"],
+      ["真的超好吃", "Memang sedap"],
+      ["OK", "Okey"],
+    ]);
+    // 之後只改了第二行，也要說有新改的；紀錄、重新整理都還是兩行
+    await press(button(/回去看字幕/)[0]);
+    await type(sub(3), "Memang sedap gila");
+    await pause(700);
+    expect(loadWork()?.cues[2]).toMatchObject({ text: "真的超好吃", sub: "Memang sedap gila" });
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => panel.posts.length === 2);
+    expect(panel.posts[1].srt).toContain("真的超好吃\nMemang sedap gila\n");
+  });
+
   it("還差一步（要自己拖）：不說可以關掉，有下載的按鈕", async () => {
     panel.reply = { ok: true, todo: true, text: "還差一步：字幕軌建不起來，把它拖到時間軸最開頭。" };
     await open();

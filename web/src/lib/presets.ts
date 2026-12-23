@@ -3,6 +3,7 @@
 // 短影片分成「創作短片」（照 Leon 的《短影片字幕標準》）和「節目短片」（Leon 量的最近 10 支節目短片）。
 import type { Cue, Word } from "./transcribe";
 import { isMostlyCjk } from "./transcribe";
+import { hasRows, joinSub, splitSub } from "./twoRows";
 import { CREATIVE_LOOK, SHOW_LOOK, type ShortLook, type ShortStyleId } from "./shortStyle";
 
 export type VideoKind = "long" | "short";
@@ -949,9 +950,10 @@ export function toAlignRaw(result: { words: Word[]; segments: { text: string; st
   return { text: result.text || words.map((w) => w.text).join(""), words: words.map((w) => ({ text: w.text, start: w.start, end: w.end })), audio_duration: last ? last.end : null };
 }
 
-/** 合併兩句 */
-export function mergeCues(a: Cue, b: Cue): Cue {
+/** 合併兩句。all 是整份字幕：第二行接起來時看大小寫用 */
+export function mergeCues(a: Cue, b: Cue, all?: Cue[]): Cue {
   const m: Cue = { start: a.start, end: Math.max(a.end, b.end), text: joinWords(a.text, b.text) };
+  if (hasRows([a, b])) m.sub = joinSub(a.sub ?? "", b.sub ?? "", all);
   // 華馬混講：語言一樣就沿用；不一樣就跟比較長的那句，並標成要確認
   if (a.lang || b.lang) {
     if (a.lang === b.lang) Object.assign(m, { lang: a.lang, langUnsure: !!(a.langUnsure || b.langUnsure) });
@@ -960,18 +962,19 @@ export function mergeCues(a: Cue, b: Cue): Cue {
   return m;
 }
 
-/** 在第 at 個字的位置把一句拆成兩句，時間依字數比例分 */
+/** 在第 at 個字的位置把一句拆成兩句，時間依字數比例分；有第二行的一起分 */
 export function splitCue(c: Cue, at: number): [Cue, Cue] | null {
   const ch = [...c.text];
   if (at <= 0 || at >= ch.length) return null;
   const left = ch.slice(0, at).join("").trim();
   const right = ch.slice(at).join("").trim();
   if (!left || !right) return null;
-  const t = c.start + (c.end - c.start) * (displayLength(left) / Math.max(1, displayLength(left) + displayLength(right)));
-  const mid = Math.round(t * 1000) / 1000;
+  const part = displayLength(left) / Math.max(1, displayLength(left) + displayLength(right));
+  const mid = Math.round((c.start + (c.end - c.start) * part) * 1000) / 1000;
   const lang = c.lang ? { lang: c.lang, langUnsure: c.langUnsure } : {};
+  const sub = c.sub === undefined ? null : splitSub(c.sub, part);
   return [
-    { start: c.start, end: mid, text: left, ...lang },
-    { start: mid, end: c.end, text: right, ...lang },
+    { start: c.start, end: mid, text: left, ...lang, ...(sub && { sub: sub[0] }) },
+    { start: mid, end: c.end, text: right, ...lang, ...(sub && { sub: sub[1] }) },
   ];
 }

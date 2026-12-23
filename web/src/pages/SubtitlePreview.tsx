@@ -41,6 +41,7 @@ import {
   toggleMark,
 } from "../lib/proofread";
 import { LANG_LABEL, LANG_NAME, nextLang } from "../lib/lang";
+import { hasRows, pullSub, pushSub, rowsText } from "../lib/twoRows";
 import { breakpoints, detectCuts, searchRanges, snapToCuts } from "../lib/shotcut";
 import { etaText, readyFor, scannedSeconds, snapWithTable } from "../lib/cutscan";
 import type { CutScanView } from "../lib/useCutScan";
@@ -152,6 +153,8 @@ const WATCH_ACTIONS: ReadonlySet<Action> = new Set<Action>(["undo", "redo", "spe
 
 /** 清單看哪些句子：要你確認的、信心中等的、全部 */
 type View = "check" | "medium" | "all";
+/** 正在改哪一行：sub 是雙語字幕的第二行 */
+type Row = "text" | "sub";
 
 export default function SubtitlePreview({
   file,
@@ -318,7 +321,7 @@ export default function SubtitlePreview({
   /** 按 M 之後的一行說明 */
   const [markMsg, setMarkMsg] = useState<string | null>(null);
   /** 開始打字時這句的樣子：離開時比較有沒有改，記進修正紀錄 */
-  const focusText = useRef<{ i: number; start: number; text: string; count: number } | null>(null);
+  const focusText = useRef<{ i: number; start: number; text: string; count: number; row: Row } | null>(null);
   const [corrCount, setCorrCount] = useState(0);
   const [panel, setPanel] = useState<"none" | "keys" | "look" | "cuts">("none");
   const [cutOpt, setCutOpt] = useState(() => loadCutOpt());
@@ -335,8 +338,10 @@ export default function SubtitlePreview({
   const caret = useRef<{ i: number; pos: number } | null>(null);
   /** 正在打字的那一句；null = 瀏覽（用快捷鍵） */
   const [typing, setTyping] = useState<number | null>(null);
+  /** 正在打的是雙語字幕的第二行 */
+  const [typingSub, setTypingSub] = useState(false);
   /** 切開或合併之後，下一次畫面更新要把游標放到哪裡 */
-  const pendingFocus = useRef<{ i: number; pos: number } | null>(null);
+  const pendingFocus = useRef<{ i: number; pos: number; row?: Row } | null>(null);
   const lastSnap = useRef(0);
   const history = useRef<{ undo: ProofCue[][]; redo: ProofCue[][] }>({ undo: [], redo: [] });
   const cuesRef = useRef(cues);
@@ -419,10 +424,12 @@ export default function SubtitlePreview({
     const f = pendingFocus.current;
     if (!f) return;
     pendingFocus.current = null;
-    focusLine(f.i, f.pos);
+    focusLine(f.i, f.pos, f.row);
   });
 
   const active = findCue(cues, time);
+  /** 雙語字幕：每句兩格 */
+  const twoRows = hasRows(cues);
   // 自動停住、正在改的時候，畫面上顯示那一句，不是下一句
   const shown = cues[editing ?? stopAt ?? active] ?? null;
   const flagged = cues.map((c, i) => (needsCheck(c) ? i : -1)).filter((i) => i >= 0);
@@ -471,14 +478,14 @@ export default function SubtitlePreview({
   const current = () => (active >= 0 ? active : Math.min(selected, cues.length - 1));
   const target = () => (selected >= 0 && selected < cues.length ? selected : current());
 
-  function edit(i: number, text: string) {
+  function edit(i: number, text: string, row: Row = "text") {
     // 打字時每停一下（超過 1 秒）存一次，復原可以一段一段回去
     const now = Date.now();
     if (now - lastSnap.current > 1000) snapshot();
     lastSnap.current = now;
     media.current?.pause();
     const next = cues.slice();
-    next[i] = { ...next[i], text };
+    next[i] = { ...next[i], [row]: text };
     onChange(next);
   }
   function updateCutOpt(p: Partial<CutOpt>) {
@@ -680,21 +687,22 @@ export default function SubtitlePreview({
     playCue(to);
   }
   /** 一次人手修正：記進修正紀錄；改的像名詞就提示加進名詞表 */
-  function noteCorrection(i: number, from: string, to: string) {
+  function noteCorrection(i: number, from: string, to: string, row: Row = "text") {
     if (from === to) return;
     const c = cuesRef.current[i];
     void logCorrection({ file: file.name, start: c?.start ?? 0, from, to, how: "typed" });
     setCorrCount((n) => n + 1);
     setGlossAdded(null);
-    setGlossHint(onAddGlossary ? suggestGlossary(from, to, glossary) : null);
+    // 名詞表記的是中文寫法：第二行（馬來文）改的字不要問要不要加
+    setGlossHint(onAddGlossary && row === "text" ? suggestGlossary(from, to, glossary) : null);
   }
   /** 離開一句時才比較有沒有改，打字途中不跳提示；切開或合併了就不算改字。人改過的字就是確認過了 */
   function finishTyping(i: number) {
     const f = focusText.current;
     focusText.current = null;
     const now = cuesRef.current;
-    if (!f || f.i !== i || now.length !== f.count || !now[i] || now[i].start !== f.start || now[i].text === f.text) return;
-    noteCorrection(i, f.text, now[i].text);
+    if (!f || f.i !== i || now.length !== f.count || !now[i] || now[i].start !== f.start || (now[i][f.row] ?? "") === f.text) return;
+    noteCorrection(i, f.text, now[i][f.row] ?? "", f.row);
     if (!needsCheck(now[i]) && !now[i].confidence) return;
     const next = now.slice();
     next[i] = confirmCue(now[i]);
@@ -729,8 +737,8 @@ export default function SubtitlePreview({
     if (history.current.undo.length > 200) history.current.undo.shift();
     history.current.redo = [];
   }
-  function focusLine(i: number, pos: number | "end" = 0) {
-    const input = list.current?.querySelector<HTMLInputElement>(`[data-i="${i}"] .cue-text`);
+  function focusLine(i: number, pos: number | "end" = 0, row: Row = "text") {
+    const input = list.current?.querySelector<HTMLInputElement>(`[data-i="${i}"] .cue-text${row === "sub" ? ".sub" : ""}`);
     if (!input) return;
     input.focus();
     const chars = [...input.value];
@@ -750,7 +758,7 @@ export default function SubtitlePreview({
     if (!r) return false;
     const next = cues.slice();
     // AI 的標記留在前半句
-    next.splice(i, 1, { ...c, ...r[0] }, { start: r[1].start, end: r[1].end, text: r[1].text, ...(c.marked ? { marked: true } : {}), ...(c.speaker ? { speaker: c.speaker } : {}) });
+    next.splice(i, 1, { ...c, ...r[0] }, { start: r[1].start, end: r[1].end, text: r[1].text, ...(twoRows ? { sub: r[1].sub ?? "" } : {}), ...(c.marked ? { marked: true } : {}), ...(c.speaker ? { speaker: c.speaker } : {}) });
     commit(next);
     setSelected(i + 1);
     pendingFocus.current = { i: i + 1, pos: 0 };
@@ -761,7 +769,7 @@ export default function SubtitlePreview({
     if (i <= 0) return false;
     const a = cues[i - 1];
     const b = cues[i];
-    const m = mergeCues(a, b);
+    const m = mergeCues(a, b, cues);
     const next = cues.slice();
     next.splice(i - 1, 2, { ...m, review: a.review ?? b.review, ...conf(a, b), ...(a.marked || b.marked ? { marked: true } : {}), ...(a.speaker ? { speaker: a.speaker } : {}) });
     commit(next);
@@ -776,8 +784,20 @@ export default function SubtitlePreview({
     if (to >= 0) pendingFocus.current = { i: to, pos: Number.MAX_SAFE_INTEGER };
     else (document.activeElement as HTMLElement | null)?.blur?.();
   }
-  function onLineKey(e: React.KeyboardEvent<HTMLInputElement>, i: number) {
+  /** 第二行的字在上下兩句之間搬：時間、第一行都不動。回傳有沒有搬 */
+  function moveSub(i: number, pos: number | null): boolean {
+    const back = pos === null ? pullSub(cues, i) : null;
+    const next = pos === null ? back?.cues : pushSub(cues, i, pos);
+    if (!next) return false;
+    commit(next);
+    const to = pos === null ? i - 1 : i + 1;
+    setSelected(to);
+    pendingFocus.current = { i: to, pos: back?.at ?? 0, row: "sub" };
+    return true;
+  }
+  function onLineKey(e: React.KeyboardEvent<HTMLInputElement>, i: number, row: Row = "text") {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 中文輸入法選字中
+    const sub = row === "sub";
     const input = e.currentTarget;
     const start = input.selectionStart ?? 0;
     const end = input.selectionEnd ?? 0;
@@ -791,12 +811,13 @@ export default function SubtitlePreview({
     }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      if (start === end && pos > 0 && pos < len) splitAt(i, pos);
+      if (sub && start === end && pos < len) moveSub(i, pos);
+      else if (!sub && start === end && pos > 0 && pos < len) splitAt(i, pos);
       else if (view !== "all" && queue.includes(i)) nextInQueue(i);
       else if (i + 1 < cues.length) {
         // 在句尾按 Enter：這句改好了，到下一句，並播出來給你聽
         setSelected(i + 1);
-        focusLine(i + 1, "end");
+        focusLine(i + 1, "end", row);
         playCue(i + 1);
       }
       return;
@@ -809,13 +830,14 @@ export default function SubtitlePreview({
     if (e.key === "Backspace" && !mod && start === 0 && end === 0) {
       // 按住倒退鍵清空這一句：清完就停，要放開再按一次才併到上一句，不然會一路吃掉前面好幾句
       if (e.repeat) return e.preventDefault();
-      if (joinWithPrev(i)) e.preventDefault();
+      if (sub ? moveSub(i, null) : joinWithPrev(i)) e.preventDefault();
       return;
     }
     if (e.key === "Delete" && start === end && pos === len && i + 1 < cues.length) {
       e.preventDefault();
       if (e.repeat) return;
-      joinWithPrev(i + 1);
+      if (sub) moveSub(i + 1, null);
+      else joinWithPrev(i + 1);
       return;
     }
     // 像在 Word 裡：行首按 ← 到上一行的行尾，行尾按 → 到下一行的行首
@@ -826,17 +848,23 @@ export default function SubtitlePreview({
         const to = back ? i - 1 : i + 1;
         setSelected(to);
         seekTo(cues[to].start + 0.01);
-        focusLine(to, back ? "end" : 0);
+        focusLine(to, back ? "end" : 0, row);
       }
       return;
     }
     if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !mod && !e.altKey) {
-      const to = e.key === "ArrowUp" ? i - 1 : i + 1;
+      const up = e.key === "ArrowUp";
+      // 兩行的字幕：先在同一句的上下兩格之間走
+      if (twoRows && up === sub) {
+        e.preventDefault();
+        return focusLine(i, pos, sub ? "text" : "sub");
+      }
+      const to = up ? i - 1 : i + 1;
       if (to < 0 || to >= cues.length) return;
       e.preventDefault();
       setSelected(to);
       seekTo(cues[to].start + 0.01);
-      focusLine(to, pos);
+      focusLine(to, pos, twoRows && up ? "sub" : "text");
       return;
     }
     if (e.key === "Escape") {
@@ -847,7 +875,7 @@ export default function SubtitlePreview({
     if (mod && (e.key === "z" || e.key === "Z")) {
       e.preventDefault();
       run(e.shiftKey ? "redo" : "undo");
-      pendingFocus.current = { i: Math.min(i, cuesRef.current.length - 1), pos };
+      pendingFocus.current = { i: Math.min(i, cuesRef.current.length - 1), pos, row };
       return;
     }
     if (mod && e.key === "y") {
@@ -867,7 +895,7 @@ export default function SubtitlePreview({
   function merge(i: number) {
     if (i < 0 || i >= cues.length - 1) return;
     const next = cues.slice();
-    const m: ProofCue = { ...mergeCues(cues[i], cues[i + 1]), ...conf(cues[i], cues[i + 1]) };
+    const m: ProofCue = { ...mergeCues(cues[i], cues[i + 1], cues), ...conf(cues[i], cues[i + 1]) };
     if (cues[i].review ?? cues[i + 1].review) m.review = cues[i].review ?? cues[i + 1].review;
     if (cues[i].marked || cues[i + 1].marked) m.marked = true;
     if (cues[i].speaker) m.speaker = cues[i].speaker;
@@ -1494,7 +1522,7 @@ export default function SubtitlePreview({
           )}
           {!overlay && shown && (
             <div className={`sub-overlay look-${look.look}`} style={{ bottom: `${look.position}%`, fontSize: `max(14px, ${look.size}cqh)` }} data-testid="sub-overlay">
-              <span>{shown.text}</span>
+              <span>{rowsText(shown)}</span>
             </div>
           )}
         </div>
@@ -1544,10 +1572,10 @@ export default function SubtitlePreview({
             <>
               <span className="mode-tag">改字中</span>
               <span>
-                <kbd>↩</kbd> 從游標切開
+                <kbd>↩</kbd> {typingSub ? "後面的字推到下一句" : "從游標切開"}
               </span>
               <span>
-                開頭按 <kbd>⌫</kbd> 併到上一句
+                開頭按 <kbd>⌫</kbd> {typingSub ? "這行收回上一句" : "併到上一句"}
               </span>
               <span>
                 <kbd>↑</kbd>
@@ -1838,6 +1866,11 @@ export default function SubtitlePreview({
             {view === "check" ? "沒有要你確認的句子了，可以直接下一步。" : "沒有信心中等的句子。"}
           </p>
         )}
+        {twoRows && (
+          <p className="two-rows-hint">
+            上面那行按 <kbd>↩</kbd> 切開，下面那行會照長度跟著切。切得不對，就在<strong>下面那行</strong>按 <kbd>↩</kbd> 把後面的字推到下一句，或在開頭按 <kbd>⌫</kbd> 收回上一句。
+          </p>
+        )}
         <div className="cue-list" ref={list} role="list">
           {rows.map(({ c, i }) => {
             const len = displayLength(c.text);
@@ -1895,8 +1928,9 @@ export default function SubtitlePreview({
                     onFocus={() => {
                       setSelected(i);
                       setTyping(i);
+                      setTypingSub(false);
                       lastSnap.current = 0;
-                      focusText.current = { i, start: c.start, text: c.text, count: cues.length };
+                      focusText.current = { i, start: c.start, text: c.text, count: cues.length, row: "text" };
                     }}
                     onBlur={() => {
                       setTyping((t) => (t === i ? null : t));
@@ -1913,6 +1947,31 @@ export default function SubtitlePreview({
                       if (i !== active) seekTo(cues[i].start + 0.01);
                     }}
                   />
+                  {twoRows && (
+                    <input
+                      className="cue-text sub"
+                      value={c.sub ?? ""}
+                      aria-label={`第 ${i + 1} 句的第二行`}
+                      placeholder="（沒有第二行）"
+                      onFocus={() => {
+                        setSelected(i);
+                        setTyping(i);
+                        setTypingSub(true);
+                        lastSnap.current = 0;
+                        focusText.current = { i, start: c.start, text: c.sub ?? "", count: cues.length, row: "sub" };
+                      }}
+                      onBlur={() => {
+                        setTyping((t) => (t === i ? null : t));
+                        finishTyping(i);
+                      }}
+                      onKeyDown={(e) => onLineKey(e, i, "sub")}
+                      onChange={(e) => edit(i, e.target.value, "sub")}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (i !== active) seekTo(cues[i].start + 0.01);
+                      }}
+                    />
+                  )}
                   {expand ? (
                     <div className="check-box">
                       <p className="why">{r && !r.resolved && r.reason ? r.reason : c.langUnsure ? "分不出這句講的是哪種語言，按左邊的語言標籤可以換" : "AI 覺得這個寫法比較合理，但沒有十足把握"}</p>

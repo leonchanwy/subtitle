@@ -8,6 +8,7 @@ import { glossaryRules, loadGlossary } from "./glossary";
 import { madeBefore, openEntry } from "./reopen";
 import { type SavedWork, loadWork, sameFile, saveWork, videoKey } from "./work";
 import type { Cue, Word } from "./transcribe";
+import { toRows } from "./twoRows";
 
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
@@ -25,6 +26,7 @@ export type PremiereJob = {
   from: "local" | "audit" | "timeline";
   language: string;
   vertical?: boolean;
+  /** 雙語字幕的 text 裡有換行：上面一行、下面一行 */
   cues: { start: number; end: number; text: string }[];
   /** 每個字的時間；Audit 和時間軸上的沒有 */
   words: Word[];
@@ -215,7 +217,7 @@ export function workFromJob(job: PremiereJob, f: File): PremiereWork {
     presetId: preset.id,
     language: LANGS[job.language] ?? "",
     mode: "rule",
-    cues: tidy(job.cues, preset.id, job.from),
+    cues: tidy(toRows(job.cues), preset.id, job.from),
     result: { words: job.words, segments: job.cues, text: job.cues.map((c) => c.text).join("\n") },
     // 面板送來之前已經把換句貼到切鏡了；網頁這邊沒有畫面，不要再移
     cutAligned: true,
