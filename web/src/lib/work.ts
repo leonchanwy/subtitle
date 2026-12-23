@@ -58,6 +58,9 @@ export type SavedWork = {
   episode?: Episode;
   /** 新流程這次跑的用量、警告和設定（結果檔除了 episode 以外的部分，不含任何 key） */
   runMeta?: Omit<RunResult, "episode">;
+  /** 這集出現的人名、在講什麼：重寫、請 Claude 改的時候要用 */
+  names?: string;
+  topic?: string;
   /** 「只跑這幾段」填的時間範圍（原文，例如 9:00–11:00） */
   rangesText?: string;
 };
@@ -246,6 +249,12 @@ async function rivalOf(w: SavedWork): Promise<{ work?: SavedWork; entry?: Histor
   if (e?.data?.kind !== "transcribe" || (e.workAt ?? 0) <= k.at) return null;
   const text = textOf(e.data);
   return text === k.text || text === textOf(w) ? null : { entry: e };
+}
+
+/** 這一份在另一個分頁改過、這一頁是舊的：要送出去之前先問 */
+export async function staleHere(): Promise<boolean> {
+  await chain;
+  return !!cache && (state.newer || !!(await rivalOf(cache)));
 }
 
 /** 兩個分頁改了同一集，選「用這一頁的」：另一頁那份另外放進紀錄，兩份都還在 */

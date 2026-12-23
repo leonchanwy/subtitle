@@ -86,7 +86,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-const heard: Heard = { cues: [{ start: 10, end: 12, text: "大家好" }, { start: 35, end: 38, text: "去神庙约会" }], missed: [] };
+const heard: Heard = { cues: [{ start: 10, end: 12, text: "大家好" }, { start: 35, end: 38, text: "去神庙约会" }], words: [], missed: [] };
 
 describe("讓電腦聽一遍", () => {
   it("打開對好 1A 的場次，直接到寫腳本那一步", () => expect(box.querySelector('[aria-current="step"]')!.textContent).toContain("寫腳本"));

@@ -12,23 +12,24 @@ export function howMany(cores = navigator.hardwareConcurrency || 4, gb = (naviga
 
 const RATE = 16000;
 
-type Hand = { hear: (id: number, pcm: Float32Array, offset: number) => Promise<Cue[]>; close: (why?: Error) => void };
+type Said = { cues: Cue[]; words: Cue[] };
+type Hand = { hear: (id: number, pcm: Float32Array, offset: number) => Promise<Said>; close: (why?: Error) => void };
 const stopped = () => new DOMException("停止", "AbortError");
 /** 多久沒回來就當它死了：一段最長 15 秒，正常幾秒就聽完；開模型要解壓兩百多 MB */
 const PATIENCE = { open: 300_000, hear: 180_000 };
 
 async function hire(manifest: Manifest, signal?: AbortSignal): Promise<Hand> {
   const w = new Worker(new URL("../../workers/sense.worker.ts", import.meta.url), { type: "module" });
-  let wait: { resolve: (c: Cue[]) => void; reject: (e: Error) => void } | null = null;
+  let wait: { resolve: (c: Said) => void; reject: (e: Error) => void } | null = null;
   const turn = (m: SenseIn, move: Transferable[] = []) => {
     let timer: ReturnType<typeof setTimeout>;
-    return new Promise<Cue[]>((resolve, reject) => {
+    return new Promise<Said>((resolve, reject) => {
       wait = { resolve, reject };
       timer = setTimeout(() => reject(new Error("聽寫程式沒有回應，可能是記憶體不夠")), PATIENCE[m.type]);
       w.postMessage(m, move);
     }).finally(() => clearTimeout(timer));
   };
-  w.onmessage = (e: MessageEvent<SenseOut>) => (e.data.type === "error" ? wait?.reject(new Error(e.data.message)) : wait?.resolve(e.data.type === "heard" ? e.data.cues : []));
+  w.onmessage = (e: MessageEvent<SenseOut>) => (e.data.type === "error" ? wait?.reject(new Error(e.data.message)) : wait?.resolve(e.data.type === "heard" ? { cues: e.data.cues, words: e.data.words ?? [] } : { cues: [], words: [] }));
   w.onerror = (e) => wait?.reject(new Error(e.message || "聽寫程式打不開"));
   // 關掉時要把還在等的也叫醒，不然會永遠等下去
   const close = (why: Error = stopped()) => {
@@ -56,7 +57,7 @@ function plain(e: unknown): Error {
 }
 
 /** missed 是怎麼都沒聽成的幾段（秒）：聽好的照樣給，不要整場白等 */
-export type Heard = { cues: Cue[]; missed: { from: number; to: number }[] };
+export type Heard = { cues: Cue[]; /** 每個字的時間 */ words: Cue[]; missed: { from: number; to: number }[] };
 
 export async function listen(pcm: Float32Array, manifest: Manifest, { onProgress, signal, hands = howMany() }: { onProgress: (p: Progress) => void; signal?: AbortSignal; hands?: number }): Promise<Heard> {
   const stop = () => {
@@ -67,7 +68,7 @@ export async function listen(pcm: Float32Array, manifest: Manifest, { onProgress
   onProgress({ step: "open", value: 0 });
   const todo = pieces(pcm);
   const total = todo.reduce((n, p) => n + p.to - p.from, 0);
-  const done: (Cue[] | null)[] = todo.map(() => null);
+  const done: (Said | null)[] = todo.map(() => null);
   const tries = todo.map(() => 0);
   const team: Hand[] = [];
   /** 別人掛掉時沒聽完的，先補這些 */
@@ -122,7 +123,7 @@ export async function listen(pcm: Float32Array, manifest: Manifest, { onProgress
       stop();
     }
     if (total && heard < total / 2) throw plain(trouble);
-    return { cues: done.flatMap((c) => c ?? []), missed: todo.filter((_, i) => !done[i]).map((p) => ({ from: p.from / RATE, to: p.to / RATE })) };
+    return { cues: done.flatMap((c) => c?.cues ?? []), words: done.flatMap((c) => c?.words ?? []), missed: todo.filter((_, i) => !done[i]).map((p) => ({ from: p.from / RATE, to: p.to / RATE })) };
   } finally {
     team.forEach((h) => h.close());
   }

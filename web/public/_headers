@@ -1,5 +1,5 @@
 /*
-  Content-Security-Policy: default-src 'self'; connect-src 'self' https://api.openai.com https://api.anthropic.com https://api.elevenlabs.io https://api.groq.com https://generativelanguage.googleapis.com https://api.grok.com https://*.cognitiveservices.azure.com https://*.api.cognitive.microsoft.com; media-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; connect-src 'self' http://127.0.0.1:* https://api.openai.com https://api.anthropic.com https://api.elevenlabs.io https://api.groq.com https://generativelanguage.googleapis.com https://api.grok.com https://*.cognitiveservices.azure.com https://*.api.cognitive.microsoft.com; media-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'
   Referrer-Policy: no-referrer
   X-Content-Type-Options: nosniff
   Permissions-Policy: camera=(), microphone=(self), screen-wake-lock=(self), geolocation=()

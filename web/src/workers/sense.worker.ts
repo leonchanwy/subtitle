@@ -2,11 +2,11 @@
 import * as ort from "onnxruntime-web/wasm";
 import cmvn from "../lib/sense/cmvn.json";
 import { type Cue, toCues } from "../lib/sense/cut";
-import { greedy, senseFeatures } from "../lib/sense/feats";
+import { greedy, senseFeatures, wordsOf } from "../lib/sense/feats";
 import { type Manifest, readModel } from "../lib/sense/store";
 
 export type SenseIn = { type: "open"; manifest: Manifest } | { type: "hear"; id: number; pcm: Float32Array; offset: number };
-export type SenseOut = { type: "ready" } | { type: "heard"; id: number; cues: Cue[] } | { type: "error"; id?: number; message: string };
+export type SenseOut = { type: "ready" } | { type: "heard"; id: number; cues: Cue[]; words?: Cue[] } | { type: "error"; id?: number; message: string };
 
 const post = (m: SenseOut) => (self as unknown as Worker).postMessage(m);
 let session: ort.InferenceSession | null = null;
@@ -33,9 +33,11 @@ self.onmessage = async (e: MessageEvent<SenseIn>) => {
     // 0 是自己認語言，14 是加標點、把數字寫成阿拉伯數字
     const r = await session!.run({ [x]: new ort.Tensor("float32", f.data, [1, f.frames, 560]), [len]: int(f.frames), [lang]: int(0), [norm]: int(14) });
     const out = r[session!.outputNames[0]];
-    const cues = toCues(greedy(out.data as Float32Array, out.dims[1], tokens), m.offset, m.offset + m.pcm.length / 16000);
+    const said = greedy(out.data as Float32Array, out.dims[1], tokens);
+    const until = m.offset + m.pcm.length / 16000;
+    const cues = toCues(said, m.offset, until);
     out.dispose();
-    post({ type: "heard", id: m.id, cues });
+    post({ type: "heard", id: m.id, cues, words: wordsOf(said, m.offset, until) });
   } catch (err) {
     post({ type: "error", ...(m.type === "hear" && { id: m.id }), message: String((err as Error)?.message ?? err) });
   }

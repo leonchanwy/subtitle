@@ -88,6 +88,13 @@ export const IconCheck = (p: { size?: number }) => (
   </Svg>
 );
 
+/** 耳朵：要用聽的 */
+export const IconEar = (p: { size?: number }) => (
+  <Svg {...p}>
+    <path d="M7 9a5 5 0 0 1 10 0c0 4-4 4.5-4 8a3 3 0 0 1-5.5 1.7" />
+    <path d="M10 9a2 2 0 0 1 4 0c0 1.6-1.6 1.9-1.6 3.4" />
+  </Svg>
+);
 export const IconPlay = (p: { size?: number }) => (
   <Svg {...p}>
     <path d="M8 5.5v13l10.5-6.5L8 5.5Z" fill="currentColor" />

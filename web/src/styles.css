@@ -3515,6 +3515,53 @@ button.watch-line:hover {
 .malay-ask .actions {
   margin: 0;
 }
+.premiere-wait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.05rem;
+}
+.premiere-wait .spinner {
+  border-color: var(--border);
+  border-top-color: var(--accent);
+}
+.free-fix {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--accent-soft, #f3f1ff);
+}
+.free-fix p {
+  margin: 0;
+}
+.free-fix .ask-claude ol {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.free-fix .ask-claude li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.free-fix .actions {
+  align-items: center;
+}
+.premiere-back {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  margin: 8px 0 20px;
+}
+.premiere-back .alert {
+  justify-self: stretch;
+}
 .final {
   display: grid;
   justify-items: center;

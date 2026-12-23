@@ -95,6 +95,23 @@ export function greedy(logits: Float32Array, frames: number, tokens: string[]): 
 }
 
 /** 詞塊接成句子：▁ 是空格 */
+/** 一個字（英文一個詞）一格、有頭有尾：校對頁切句、和另一家比對都要。一格最長算 0.6 秒，後面是停頓 */
+export function wordsOf(tokens: Token[], offset: number, until: number): { text: string; start: number; end: number }[] {
+  const out: { text: string; start: number; end: number }[] = [];
+  tokens.forEach((t, i) => {
+    const raw = t.text.replace(/<\|[^|]*\|>/g, "");
+    const text = raw.replace(/▁/g, " ");
+    if (!text.trim()) return;
+    const start = offset + t.at;
+    const next = tokens[i + 1];
+    const end = Math.max(start, Math.min(start + 0.6, next ? offset + next.at : until));
+    const last = out[out.length - 1];
+    // 英文一個詞會拆成好幾塊（par＋k），開頭的那塊才有「▁」
+    if (last && /^[a-z'’]/i.test(raw) && /[a-z'’]$/i.test(last.text)) Object.assign(last, { text: last.text + text, end });
+    else out.push({ text, start, end });
+  });
+  return out;
+}
 export const joinTokens = (t: Token[]) =>
   t
     .map((x) => x.text)

@@ -31,6 +31,8 @@ export type ComposeContext = {
    * 各批同時送，不等前一批寫完。
    */
   lean?: boolean;
+  /** 寫的人聽不到聲音（貼給訂閱的 Claude）：不附聲音、整集一次問完，指令改成靠前後文和發音推 */
+  deaf?: boolean;
 };
 
 /**
@@ -56,6 +58,10 @@ const PUNCT_RULE: Record<PunctMode, string> = {
   none: "不加任何標點，停頓用一個空格。",
 };
 
+/** 聽不到聲音的時候怎麼決定實際講了什麼 */
+const DEAF_RULE =
+  "這次沒有聲音，你只看得到字。兩家寫的不一樣，就是其中一家聽錯：把兩邊的字念出來，找發音都像、放回前後文又講得通的說法，常常兩家都不對。兩家一樣但講不通的，也照發音找。英文、馬來文、福建話、廣東話常被聽成講不通的中文字或黏在一起，念念看是不是外文。";
+
 /** 一般寫法的系統提示：任何語言、任何節目都能用 */
 function generalPrompt(ctx: ComposeContext): string {
   const out = [
@@ -63,7 +69,7 @@ function generalPrompt(ctx: ComposeContext): string {
     `影片背景：${ctx.background?.trim() || GENERAL_BACKGROUND}`,
     "",
     "先決定實際講了什麼：",
-    "1. 這次附上這段聲音。每一行先聽聲音，以聲音為準；各家寫的只是參考，不一樣或講不通的地方要仔細聽。每一行前面的時間是在這段聲音裡的位置。",
+    ctx.deaf ? `1. ${DEAF_RULE}` : "1. 這次附上這段聲音。每一行先聽聲音，以聲音為準；各家寫的只是參考，不一樣或講不通的地方要仔細聽。每一行前面的時間是在這段聲音裡的位置。",
     "2. A 平均最準。幾家都一樣也可能是同一個同音字，放回前後文講不通時，改成發音相近、講得通的詞。",
     "3. 人名、店名、品牌照名詞表寫；同一個人、同一樣東西整集寫法一致。",
     "",
@@ -77,7 +83,7 @@ function generalPrompt(ctx: ComposeContext): string {
     "8. 數字和金額照各家的寫法，整集一致；不要換算，也不要自己加貨幣符號。",
     ...(ctx.style?.length ? ["", "這個風格另外的規則：", ...ctx.style.map((s) => `- ${s}`)] : []),
     "",
-    ...(ctx.lean ? LEAN_RULES : LINE_RULES),
+    ...(ctx.lean ? leanRules(ctx.deaf) : LINE_RULES),
   ];
   return withTerms(out, ctx);
 }
@@ -90,7 +96,7 @@ export function composeSystemPrompt(ctx: ComposeContext): string {
     "",
     "先決定實際講了什麼：",
     "1. A 平均最準，B、C 各有漏聽和聽錯。幾家不一樣時，看前後文和整集的主題，選講得通的，也可以合併幾家的字；都講得通時照 A。幾家都一樣也可能是同一個同音字，放回前後文講不通時，改成發音相近、講得通的詞。",
-    "   這次附上這段聲音。每一行先聽聲音，以聲音為準；各家寫的只是參考，尤其是各家不一樣、或講不通的地方要仔細聽。每一行前面的時間是在這段聲音裡的位置。",
+    ctx.deaf ? `   ${DEAF_RULE}` : "   這次附上這段聲音。每一行先聽聲音，以聲音為準；各家寫的只是參考，尤其是各家不一樣、或講不通的地方要仔細聽。每一行前面的時間是在這段聲音裡的位置。",
     "2. 人名、店名、品牌照名詞表寫；同一個人、同一樣東西整集寫法一致。",
     "3. 照講的話寫，保留口語，不要改寫成書面語、不要潤飾、不要補沒講的話、不要摘要。",
     "",
@@ -103,16 +109,16 @@ export function composeSystemPrompt(ctx: ComposeContext): string {
     "   用詞統一：丈夫寫老公、妻子寫老婆；form 1 到 form 5 寫中一到中五（獨中生講高一、高二就照寫）；眼鏡、頭巾、帽子、手錶用「戴」，隨身拿著用「帶」。",
     "8. 人寫「他」，前後文聽得出是女生（女朋友、媽媽、姐姐）才寫「她」；東西、食物、事情、動物寫「它」。問句用全形？；不要逗號和句號，停頓用一個空格。中文和英文、數字之間空一格。",
     "",
-    ...(ctx.lean ? LEAN_RULES : LINE_RULES),
+    ...(ctx.lean ? leanRules(ctx.deaf) : LINE_RULES),
   ];
   return withTerms(out, ctx);
 }
 
 /** 只寫要改的行（ComposeContext.lean） */
 const LEAN_END = "完";
-const LEAN_RULES = [
+const leanRules = (deaf?: boolean) => [
   "只寫要改的行：",
-  "9. A 已經由程式照上面的格式整理過。每一行都要聽，A 可以直接當這一行的字幕時，這一行不要寫；A 有任何地方要改（聽錯、漏字、多字、還有外文、價錢的寫法、口吃重複、用詞不對），就寫出改好的整行。",
+  `9. A 已經由程式照上面的格式整理過。每一行都要${deaf ? "看" : "聽"}，A 可以直接當這一行的字幕時，這一行不要寫；A 有任何地方要改（聽錯、漏字、多字、還有外文、價錢的寫法、口吃重複、用詞不對），就寫出改好的整行。`,
   "   不能把兩行合併。上一行結尾或下一行開頭的字放錯行時，可以移到對的那一行，兩行都要寫出來。",
   "10. 只有雜音、沒有意思的單獨語助詞（嗯、呃），那一行寫「-」。",
   "11. 沒把握的行（幾家都講不通、人名對不上、意思是猜的），就算不改也要寫出來，編號後面加「?」。只標真的需要人聽一次的。",
@@ -477,7 +483,8 @@ export const NOT_WRITTEN = "模型沒有寫這句";
 export const unwrittenLines = (lines: LineRecord[]) => lines.filter((l) => l.status === "needs_review" && l.decision?.by === "main" && l.decision.reason === NOT_WRITTEN).map((l) => l.id);
 
 /** 分批：一批不超過 COMPOSE_BATCH 句、COMPOSE_SECONDS 秒；中間隔超過 30 秒（只跑幾段時）也分開 */
-export function composeBatches(lines: Pick<LineRecord, "start" | "end">[]): number[][] {
+export function composeBatches(lines: Pick<LineRecord, "start" | "end">[], whole = false): number[][] {
+  if (whole) return lines.length ? [lines.map((_, i) => i)] : [];
   const out: number[][] = [];
   lines.forEach((l, i) => {
     const b = out[out.length - 1];
@@ -545,7 +552,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
   // 補寫時只送沒寫成的句子；其他句已經有的寫法當前後文
   const only = o.only ? new Set(o.only) : null;
   const todo = live.map((_, i) => i).filter((i) => !only || only.has(live[i].id));
-  const batches = composeBatches(todo.map((i) => live[i])).map((b) => b.map((k) => todo[k]));
+  const batches = composeBatches(todo.map((i) => live[i]), o.deaf).map((b) => b.map((k) => todo[k]));
   let flex = !!o.flex;
   let window0 = providerOf(o.model) === "openai" && !o.ask ? o.window : undefined;
   let fullPrice = 0;
@@ -711,7 +718,7 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
   const build = async (want: number[]): Promise<Request> => {
     const first = want[0];
     const last = want[want.length - 1];
-    const clip = await wavOf(o.pcm, live[first].start, live[last].end, o.sampleRate);
+    const clip = o.deaf ? null : await wavOf(o.pcm, live[first].start, live[last].end, o.sampleRate);
     const before = live.map((_, i) => i).slice(Math.max(0, first - BEFORE), first);
     const after = live.map((_, i) => i).slice(last + 1, last + 1 + AFTER);
     // 省錢的寫法各批同時送：前文一律用整理好的 A，不看誰先寫完，題目才會每次都一樣（指紋才對得上）
@@ -720,9 +727,9 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       ...(before.length ? [lean ? "前文（只供參考，不用寫）：" : "前文（已經寫好，只供參考，不用再寫）：", ...before.map((i) => `${i + 1}|${told(i)}`), ""] : []),
       ...(after.length ? ["後文（只供參考，不用寫）：", ...after.map((i) => row(i)), ""] : []),
       lean ? `要看的 ${want.length} 行（只寫要改的）：` : `要寫的 ${want.length} 行：`,
-      ...want.map((i) => row(i, clip.start)),
+      ...want.map((i) => row(i, clip?.start)),
     ].join("\n");
-    return { system, user, wav: clip.b64 };
+    return { system, user, ...(clip ? { wav: clip.b64 } : {}) };
   };
   /** 讀回覆，回傳還沒寫到的行 */
   const read = (want: number[], text: string): number[] => {

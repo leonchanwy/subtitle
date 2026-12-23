@@ -11,7 +11,9 @@ import { IDLE, type WatchLog, addSeconds, noteLine, redoLines, undoLines, watchS
 import { saveWatched } from "../lib/work";
 import type { Card } from "../lib/cards";
 import type { ShortLook } from "../lib/shortStyle";
-import { displayLength, mergeCues, splitCue } from "../lib/presets";
+import { displayLength, mergeCues } from "../lib/presets";
+import { splitPlace, splitSpoken } from "../lib/splitTime";
+import type { Word } from "../lib/transcribe";
 import type { ReviewedCue } from "../lib/review";
 import type { Glossary } from "../lib/glossary";
 import { downloadText } from "../lib/srt";
@@ -108,12 +110,12 @@ export function findCue(cues: { start: number; end: number }[], t: number): numb
   return -1;
 }
 
-/** 在某個時間點把一句切成兩句，文字依時間比例分 */
-export function splitCueAt(c: ReviewedCue, t: number): [ReviewedCue, ReviewedCue] | null {
+/** 在某個時間點把一句切成兩句：那時候講到哪個字就從哪裡分；沒有每個字的時間就照時間比例 */
+export function splitCueAt(c: ReviewedCue, t: number, words: Word[] = []): [ReviewedCue, ReviewedCue] | null {
   if (t <= c.start + 0.05 || t >= c.end - 0.05) return null;
   const chars = [...c.text];
-  const at = Math.round(chars.length * ((t - c.start) / (c.end - c.start)));
-  const r = splitCue(c, Math.min(chars.length - 1, Math.max(1, at)));
+  const at = splitPlace(c, t, words) ?? Math.round(chars.length * ((t - c.start) / (c.end - c.start)));
+  const r = splitSpoken(c, Math.min(chars.length - 1, Math.max(1, at)));
   if (!r) return null;
   const mid = Math.round(t * 1000) / 1000;
   return [
@@ -171,9 +173,12 @@ export default function SubtitlePreview({
   glossary,
   onAddGlossary,
   watch,
+  words,
 }: {
   file: File;
   cues: ProofCue[];
+  /** 轉錄給的每個字的時間：切開一句時切在真正開口的那一刻 */
+  words?: Word[];
   onChange: (c: ProofCue[]) => void;
   look: PreviewLook;
   onLook: (l: PreviewLook) => void;
@@ -208,6 +213,8 @@ export default function SubtitlePreview({
     /** 上次看到第幾秒 */
     seen: number;
     onSeen: (t: number) => void;
+    /** 電腦剛聽寫的，還沒有人、也沒有 AI 看過 */
+    raw?: boolean;
     /** 開始看之前先確認的東西 */
     intro?: ReactNode;
     /** 開始看的時候順便做的（套用卡片上還沒按的名字） */
@@ -739,7 +746,7 @@ export default function SubtitlePreview({
   /** 像文字編輯器：Enter 從游標處切成下一句 */
   function splitAt(i: number, pos: number) {
     const c = cues[i];
-    const r = splitCue(c, pos);
+    const r = splitSpoken(c, pos, words, cutScan?.table?.cuts);
     if (!r) return false;
     const next = cues.slice();
     // AI 的標記留在前半句
@@ -871,7 +878,7 @@ export default function SubtitlePreview({
   function splitAtCaret(i: number) {
     const c = cues[i];
     const at = caret.current?.i === i ? caret.current.pos : Math.ceil([...c.text].length / 2);
-    const r = splitCue(c, at);
+    const r = splitSpoken(c, at, words, cutScan?.table?.cuts);
     if (!r) return;
     const next = cues.slice();
     const keep = { ...(c.marked ? { marked: true } : {}), ...(c.speaker ? { speaker: c.speaker } : {}) };
@@ -989,7 +996,7 @@ export default function SubtitlePreview({
       case "split": {
         const i = findCue(cues, time);
         if (i < 0) break;
-        const r = splitCueAt(cues[i], time);
+        const r = splitCueAt(cues[i], time, words);
         if (!r) break;
         const next = cues.slice();
         // 標記兩半都留著，之後回來看時不會漏掉
@@ -1304,7 +1311,7 @@ export default function SubtitlePreview({
   function watchSplit(i: number, text: string, pos: number) {
     if (watchEdit.current !== i) return;
     const c = cuesRef.current[i];
-    const r = splitCue({ ...c, text: text.trim() }, pos);
+    const r = splitSpoken({ ...c, text: text.trim() }, pos, words, cutScan?.table?.cuts);
     if (!r) return;
     logLine(i, c, "edit");
     watchEndEdit();
@@ -1773,6 +1780,7 @@ export default function SubtitlePreview({
           time={time}
           duration={duration}
           speed={speed}
+          raw={watch.raw}
           intro={watch.intro}
           helper={watch.helper}
           later={watch.later}

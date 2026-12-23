@@ -1,0 +1,394 @@
+// 從 Premiere 面板打開的「在網頁改字幕」：拿聲音和字幕 → 校對頁 → 放回去。面板用假的（fetch），句子是編的。
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { LinkError, type PremiereJob, fetchJob, linkFromHash, loadSession, readJob, saveSession, workFromJob } from "../lib/premiereLink";
+import { loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
+import { listHistory } from "../lib/history";
+import { clearWork, keepFile, loadWork, saveWork, workSaved } from "../lib/work";
+
+// 第二個免費的耳朵：測試不跑真的模型
+const ear = vi.hoisted(() => ({ heard: [] as { text: string; start: number; end: number }[], times: 0 }));
+vi.mock("../lib/audio", async (real) => ({ ...(await real<typeof import("../lib/audio")>()), decodeToMono16k: async () => new Float32Array(16000) }));
+vi.mock("../lib/sense/store", async (real) => ({ ...(await real<typeof import("../lib/sense/store")>()), findModel: async () => ({ version: "t", size: 1, sha256: "", parts: [] }), hasModel: async () => true }));
+vi.mock("../lib/sense/listen", async (real) => ({ ...(await real<typeof import("../lib/sense/listen")>()), listen: async () => (ear.times++, { cues: [{ start: 0, end: 3, text: "聽到了" }], words: ear.heard, missed: [] }) }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+window.scrollTo = () => {};
+const K = "a1".repeat(24);
+const HASH = `#/premiere?p=51234&k=${K}`;
+const say = (text: string, at: number) => [...text].map((ch, i) => ({ text: ch, start: at + i * 0.2, end: at + (i + 1) * 0.2 }));
+const JOB: PremiereJob = {
+  v: 1,
+  name: "EP42_full/精剪",
+  made: 1_760_000_000_000,
+  seconds: 600,
+  from: "local",
+  language: "zh",
+  vertical: false,
+  cues: [
+    { start: 0, end: 1.8, text: "今天我們去夜市吃飯" },
+    { start: 2, end: 3, text: "什麽都好吃" },
+  ],
+  words: [...say("今天我們", 0), ...say("去夜市吃飯", 0.8), ...say("什麽都好吃", 2)],
+  cuts: [2],
+};
+
+let container: HTMLDivElement;
+let root: Root;
+const real = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+/** 假的面板 */
+const panel = { token: K, job: JOB as unknown, up: true, permission: "granted" as string | null, reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" } as unknown, posts: [] as { url: string; srt: string }[], asked: [] as string[] };
+
+beforeEach(() => {
+  Object.assign(panel, { token: K, job: JOB, up: true, permission: "granted", reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" }, posts: [], asked: [] });
+  localStorage.clear();
+  sessionStorage.clear();
+  localStorage.setItem("atsub.preset", "long");
+  URL.createObjectURL = (() => "blob:test") as typeof URL.createObjectURL;
+  URL.revokeObjectURL = () => {};
+  Object.defineProperty(navigator, "permissions", {
+    configurable: true,
+    value: {
+      query: async ({ name }: { name: string }) => {
+        if (panel.permission === null || name === "loopback-network") throw new TypeError("沒有這一種");
+        return { state: panel.permission };
+      },
+    },
+  });
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (!String(url).startsWith("http://127.0.0.1:")) throw new Error("測試不能連出去：" + url);
+    panel.asked.push(String(url).split("/").pop()!);
+    if (!panel.up) throw new TypeError("Failed to fetch");
+    if (!String(url).startsWith(`http://127.0.0.1:51234/${panel.token}/`)) return new Response("", { status: 404 });
+    if (init?.method === "POST") {
+      panel.posts.push({ url: String(url), srt: (JSON.parse(String(init.body)) as { srt: string }).srt });
+      return new Response(JSON.stringify(panel.reply));
+    }
+    return String(url).endsWith("/audio") ? new Response(new Uint8Array([1, 2, 3])) : new Response(JSON.stringify(panel.job));
+  }) as typeof fetch;
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(async () => {
+  act(() => root.unmount());
+  container.remove();
+  Object.assign(globalThis, { fetch: real.fetch });
+  URL.createObjectURL = real.create;
+  URL.revokeObjectURL = real.revoke;
+  Reflect.deleteProperty(navigator, "permissions");
+  window.location.hash = "";
+  clearWork();
+  await workSaved();
+  keepFile(null);
+  sessionStorage.clear();
+  vi.restoreAllMocks();
+});
+
+const text = () => container.textContent ?? "";
+const wait = async (cond: () => boolean, ms = 4000) => {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error("等太久：" + text().slice(0, 500));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 15))));
+  }
+};
+const pause = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+const open = async (hash = HASH) => {
+  window.location.hash = hash;
+  await act(async () => root.render(<App />));
+};
+const button = (name: RegExp) => [...container.querySelectorAll("button")].filter((b) => name.test(b.textContent ?? "") && !b.disabled);
+const press = (b: HTMLElement) => act(async () => b.click());
+const line = (n: number) => container.querySelector<HTMLInputElement>(`input[aria-label="第 ${n} 句"]`)!;
+const type = (el: HTMLInputElement, v: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+describe("從 Premiere 打開", () => {
+  it("拿到聲音和字幕就直接進整份清單；切句切在真正開口的時間；放回去的是改好的那一份", async () => {
+    localStorage.setItem("atsub.preset", "ccy-long");
+    await open();
+    await wait(() => !!line(1));
+    expect(window.location.hash).toBe("#/transcribe/2");
+    expect(window.location.href).not.toContain(K); // 密碼不留在網址
+    expect(text()).toContain("Premiere「EP42_full/精剪」");
+    expect([line(1).value, line(2).value]).toEqual(["今天我們去夜市吃飯", "什麼都好吃"]); // 用字表套過了
+    expect(localStorage.getItem("atsub.proofView")).toBeNull(); // 平常的習慣沒有被改掉
+
+    line(1).setSelectionRange(4, 4);
+    await act(async () => void line(1).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    expect([line(1).value, line(2).value]).toEqual(["今天我們", "去夜市吃飯"]);
+    await type(line(3), "什麼都很好吃");
+
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    expect(panel.posts).toHaveLength(1);
+    expect(panel.posts[0].srt).toContain("00:00:00,000 --> 00:00:00,800\n今天我們\n");
+    expect(panel.posts[0].srt).toContain("00:00:00,800 --> 00:00:01,800\n去夜市吃飯\n");
+    expect(panel.posts[0].srt).toContain("什麼都很好吃");
+    expect(text()).toContain("可以關掉這一頁了");
+    await act(async () => void (await new Promise((r) => setTimeout(r, 600))));
+    expect(loadWork()?.downloaded).toBe(true); // 關掉不會再問「還沒下載」
+  });
+
+  it("放回去之後又改：要說、可以再放一次", async () => {
+    await open();
+    await wait(() => !!line(1));
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    await press(button(/回去看字幕/)[0]);
+    await type(line(1), "改過的");
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => panel.posts.length === 2);
+    expect(panel.posts[1].srt).toContain("改過的");
+  });
+
+  it("面板說放不上去：看得到為什麼，字還在，可以再按", async () => {
+    panel.reply = { ok: false, text: "Premiere 正在送審或交片，等它做完再按一次。" };
+    await open();
+    await wait(() => !!line(1));
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("正在送審或交片"));
+    expect(text()).not.toContain("可以關掉這一頁了");
+    panel.reply = { ok: true, text: "2 句字幕已經放上時間軸。" };
+    await press(button(/再放一次/)[0]);
+    await wait(() => text().includes("已經放上時間軸"));
+    // 面板關掉了也說得清楚
+    panel.up = false;
+    await press(button(/回去看字幕/)[0]);
+    await type(line(1), "又改");
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("連不到 Premiere 的面板"));
+    expect(button(/下載 SRT/).length).toBeGreaterThan(0);
+  });
+
+  it("改到一半重新整理：聲音再拿一次，改過的字不會被面板那份蓋掉", async () => {
+    await open();
+    await wait(() => !!line(1));
+    await type(line(1), "我改過的");
+    await act(async () => void (await new Promise((r) => setTimeout(r, 700))));
+    act(() => root.unmount());
+    keepFile(null); // 重新整理：影片檔不在記憶體了
+    root = createRoot(container);
+    await open("#/transcribe/2");
+    await wait(() => !!line(1));
+    expect(line(1).value).toBe("我改過的");
+    expect(panel.asked.filter((x) => x === "audio")).toHaveLength(2);
+  });
+
+  it("還沒按允許、按過不准、面板關了：各說各的；照著改完權限重新整理，還知道要連誰", async () => {
+    panel.token = "c3".repeat(24); // 沒有連成功過的一份
+    panel.up = false;
+    panel.permission = "prompt";
+    await open(`#/premiere?p=51234&k=${panel.token}`);
+    await wait(() => text().includes("還沒有按到「允許」"));
+    panel.permission = "denied";
+    act(() => root.unmount());
+    root = createRoot(container);
+    await open("#/premiere"); // 重新整理：網址裡已經沒有密碼了
+    await wait(() => text().includes("還沒有准這個網站"));
+    panel.permission = "granted";
+    await press(button(/再試一次/)[0]);
+    await wait(() => text().includes("連不到 Premiere 的面板"));
+    panel.up = true;
+    await press(button(/再試一次/)[0]);
+    await wait(() => !!line(1));
+  });
+
+  it("中間做過別支影片，再打開：從紀錄接回改過的字，不是面板那份原稿；每個字的時間也補回來", async () => {
+    await open();
+    await wait(() => !!line(1));
+    await type(line(1), "我改過的一句話");
+    await pause(700);
+    // 做別支：自動存檔那一格換人
+    saveWork({ fileName: "別支.mp4", fileSize: 9, fileModified: 9, step: 2, presetId: "long", language: "zh", mode: "rule", cues: [{ start: 0, end: 1, text: "好" }], downloaded: false });
+    await workSaved();
+    act(() => root.unmount());
+    keepFile(null);
+    sessionStorage.clear();
+    root = createRoot(container);
+    await open();
+    await wait(() => !!line(1));
+    expect(line(1).value).toBe("我改過的一句話");
+    expect(loadWork()?.result?.words.length).toBe(JOB.words.length);
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => panel.posts.length === 1);
+    expect(panel.posts[0].srt).toContain("我改過的一句話");
+  });
+
+  it("別的分頁換過自動存檔，這個分頁重新整理：回到自己那一份", async () => {
+    await open();
+    await wait(() => !!line(1));
+    await type(line(1), "分頁一改的");
+    await pause(700);
+    saveWork({ fileName: "EP02.mp3", fileSize: 9, fileModified: 9, step: 2, presetId: "long", language: "zh", mode: "rule", cues: [{ start: 0, end: 1, text: "好" }], downloaded: false });
+    await workSaved();
+    act(() => root.unmount());
+    keepFile(null);
+    root = createRoot(container);
+    await open("#/transcribe/2");
+    await wait(() => !!line(1));
+    expect(line(1).value).toBe("分頁一改的");
+  });
+
+  it("沒有改過就不再送一次，時間軸不會多一條一樣的", async () => {
+    await open();
+    await wait(() => !!line(1));
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    await press(button(/回去看字幕/)[0]);
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await pause(80);
+    expect(panel.posts).toHaveLength(1);
+    expect(text()).toContain("已經放上時間軸");
+  });
+
+  it("還差一步（要自己拖）：不說可以關掉，有下載的按鈕", async () => {
+    panel.reply = { ok: true, todo: true, text: "還差一步：字幕軌建不起來，把它拖到時間軸最開頭。" };
+    await open();
+    await wait(() => !!line(1));
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("還差一步"));
+    expect(text()).not.toContain("可以關掉這一頁了。");
+    expect(button(/下載 SRT 自己放/)).toHaveLength(1);
+  });
+
+  it("只有兩步、沒有「回到準備」；電腦剛聽的不打勾說沒有要確認；紀錄寫的是誰聽的", async () => {
+    await open();
+    await wait(() => !!line(1));
+    expect([...container.querySelectorAll(".stepper-label")].map((x) => x.textContent)).toEqual(["看一遍", "放回 Premiere"]);
+    expect(button(/回到準備/)).toHaveLength(0);
+    await press(button(/^看一遍/).at(-1)!);
+    expect(text()).toContain("電腦轉的，要從頭聽一遍");
+    expect(text()).not.toContain("沒有要確認的了");
+    await press(button(/放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    await pause(900);
+    await workSaved();
+    expect((await listHistory()).map((e) => e.service)).toEqual(["這台 Mac 免費轉"]);
+  });
+
+  describe("請 Claude 改一遍（免費）", () => {
+    let board = "";
+    beforeEach(() => {
+      localStorage.setItem("atsub.preset", "ccy-long");
+      board = "";
+      Object.assign(ear, { heard: [...say("今天我們去爺市吃飯", 0), ...say("什麼都好吃", 2)], times: 0 });
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void (board = t), readText: async () => board } });
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    });
+    afterEach(() => void Reflect.deleteProperty(navigator, "clipboard"));
+    const ready = async () => {
+      await open();
+      await wait(() => button(/^\s*開始$/).length === 1);
+      await press(button(/^\s*開始$/)[0]);
+      await wait(() => button(/複製(一次)?，打開 Claude/).length === 1);
+    };
+
+    it("再聽一遍 → 複製 → 貼回來：字換掉、沒把握的列在「要你確認」、放回去的是改好的", async () => {
+      panel.job = { ...JOB, names: "Zaza、小胖", topic: "夜市", words: [...say("今天我們去夜市吃飯", 0), ...say("什麼都好吃", 5)] };
+      ear.heard = [...say("今天我們去爺市吃飯", 0), ...say("什麼都好吃", 5)];
+      await ready();
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      const rows = board.split("\n").filter((l) => /^\d+ /.test(l));
+      const market = rows.find((l) => l.includes("夜市"))!;
+      expect(market).toMatch(/A.*夜市.* ┃ B.*爺市/);
+      expect(board).toMatch(/名詞表（正確寫法）：.*Zaza.*小胖/);
+      expect(board).toContain("這集在講：夜市");
+      const code = /代碼 \w+/.exec(board)![0];
+      board = `${code}\n${parseInt(market)}|一起去夜市吃飯\n${rows.length}?|什麼都很好吃\n完`;
+      await press(button(/貼上 Claude 的回答/)[0]);
+      await wait(() => text().includes("Claude 改好了。有 1 句它沒把握"));
+      await press(button(/^全部/)[0]);
+      const lines = [...container.querySelectorAll<HTMLInputElement>("input.cue-text")].map((x) => x.value);
+      expect(lines).toContain("一起去夜市吃飯");
+      expect(lines.at(-1)).toBe("什麼都很好吃");
+      await press(button(/^放回 Premiere/).at(-1)!);
+      await wait(() => panel.posts.length === 1);
+      expect(panel.posts[0].srt).toContain("一起去夜市吃飯");
+      await pause(900);
+      await workSaved();
+      expect((await listHistory())[0].service).toBe("這台 Mac 免費轉 ＋ 訂閱的 Claude");
+    });
+
+    it("貼錯了說得出是什麼錯，字沒有動；重新整理不用再聽一次", async () => {
+      await ready();
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      await press(button(/貼上 Claude 的回答/)[0]); // 還沒去問，剪貼簿是指令自己
+      await wait(() => text().includes("不是它的回答"));
+      expect(line(1).value).toBe("今天我們去夜市吃飯");
+      await pause(700);
+      act(() => root.unmount());
+      keepFile(null);
+      root = createRoot(container);
+      await open("#/transcribe/2");
+      await wait(() => button(/打開 Claude/).length > 0);
+      expect(ear.times).toBe(1);
+    });
+
+    it("自己改過字才貼：先問，不要就留著自己的", async () => {
+      await ready();
+      await type(line(1), "我自己改的");
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      board = "1|Claude 改的\n完";
+      const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+      await press(button(/貼上 Claude 的回答/)[0]);
+      expect(ask).toHaveBeenCalledOnce();
+      expect(line(1).value).toBe("我自己改的");
+    });
+
+    it("時間軸上人校對過的，不叫 Claude 整份重寫", async () => {
+      panel.job = { ...JOB, from: "timeline", words: [] };
+      await open();
+      await wait(() => !!line(1));
+      expect(text()).not.toContain("免費草稿");
+    });
+  });
+
+  it("沒有號碼密碼、或別人亂給的網址：不會去連", async () => {
+    await open("#/premiere?p=80&k=xyz");
+    await wait(() => text().includes("連不到 Premiere 的面板"));
+    expect(panel.asked).toEqual([]);
+  });
+});
+
+describe("兩邊講好的格式", () => {
+  it("網址", () => {
+    expect(linkFromHash(HASH)).toEqual({ port: 51234, token: K });
+    for (const bad of ["", "#/premiere", `#/premiere?p=0&k=${K}`, `#/premiere?p=70000&k=${K}`, "#/premiere?p=5000&k=../x", `#/premiere?p=5000.5&k=${K}`]) expect(linkFromHash(bad)).toBeNull();
+  });
+  it("壞的資料不收，怪的時間拿掉", () => {
+    for (const bad of [null, 1, {}, { ...JOB, v: 2 }, { ...JOB, cues: [] }, { ...JOB, seconds: "x" }]) expect(() => readJob(bad)).toThrow(LinkError);
+    const j = readJob({ ...JOB, cues: [{ start: 5, end: 6, text: "後" }, { start: 0, end: 1, text: "前" }, { start: 3, end: 2, text: "反" }, { start: 1, end: 2, text: " " }, null], words: "x", cuts: [9, 1, NaN, -1], from: "怪" });
+    expect([j.cues.map((c) => c.text), j.words, j.cuts, j.from]).toEqual([["前", "後"], [], [1, 9], "timeline"]);
+  });
+  it("別的程式剛好用同一個號碼（404）：當成面板關了", async () => {
+    await expect(fetchJob({ port: 51234, token: "b".repeat(48) })).rejects.toMatchObject({ why: "gone" });
+  });
+  it("電腦聽的套名詞表，時間軸上人校對過的一個字都不動；直式、三分鐘以內當短片", () => {
+    localStorage.setItem("atsub.preset", "ccy-long");
+    saveGlossary("ccy-long", mergeEntries(loadGlossary("ccy-long"), [{ group: "brands", zh: "夜市王", ms: "", misheard: ["夜市"] }], "merge").glossary);
+    const f = new File(["x"], "a.mp3", { lastModified: 1 });
+    expect(workFromJob(JOB, f).cues.map((c) => c.text)).toEqual(["今天我們去夜市王吃飯", "什麼都好吃"]);
+    expect(workFromJob({ ...JOB, from: "timeline" }, f).cues.map((c) => c.text)).toEqual(JOB.cues.map((c) => c.text));
+    expect(workFromJob({ ...JOB, vertical: true }, f).presetId).toBe("short-show");
+    expect(workFromJob({ ...JOB, vertical: undefined, seconds: 60 }, f).presetId).toBe("short-show");
+    expect(workFromJob(JOB, f).presetId).toBe("ccy-long");
+  });
+  it("這個分頁選了別支影片：之後重新整理不會跳回 Premiere 那一份", async () => {
+    const other = new File(["x"], "別支.mp4", { lastModified: 9 });
+    saveSession({ port: 51234, token: K, name: "EP42", video: "EP42.mp3|3|1", cuts: [] });
+    saveWork({ fileName: other.name, fileSize: other.size, fileModified: 9, step: 2, presetId: "long", language: "zh", mode: "rule", cues: [{ start: 0, end: 1, text: "好" }], downloaded: false });
+    keepFile(other);
+    localStorage.setItem("atsub.proofView", "list");
+    await open("#/transcribe/2");
+    await wait(() => !!line(1));
+    expect(loadSession()).toBeNull();
+    expect([panel.asked, text().includes("放回 Premiere")]).toEqual([[], false]);
+  });
+});
