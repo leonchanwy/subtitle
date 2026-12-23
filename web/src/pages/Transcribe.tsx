@@ -1673,6 +1673,7 @@ export default function Transcribe() {
   }, [cues, exportLines, result, step]);
   /** 挑短片：只拿留下來的那幾段，時間從 0 開始。寫什麼語言和主要的下載按鈕一樣，不帶顏色（短片的字是白的） */
   function highlightSrt(h: Highlight, whole: boolean) {
+    if (twoRows) return cuesToSrt(linesIn(cues.map((c, i) => ({ ...c, i })), h, whole, (c) => clipCues[c.i]).filter((c) => !isBlank(c)));
     const said = new Map(clipCues.map((c) => [c.id, c]));
     const lines = linesIn(bilingualFlow ? linesFor({ ...episode!, lines: exportLines }, to) : exportLines, h, whole, (l) => said.get(l.id) ?? l);
     return linesToSrt(lines, bilingualFlow ? "bilingual" : zhMain && out.kind === "zh" ? "zh" : "source", bilingualFlow ? otherRows() : {});
@@ -2671,7 +2672,8 @@ export default function Transcribe() {
             kind={kind}
             maxChars={segOpt.maxChars}
             jumpTo={jump}
-            overlay={preset.look ? { look: preset.look, cards: shortCards, roles: usesRoles, name: preset.label } : undefined}
+            // 字卡只排一行：雙語字幕用平常的預覽，兩行都看得到
+            overlay={preset.look && !twoRows ? { look: preset.look, cards: shortCards, roles: usesRoles, name: preset.label } : undefined}
             cutScan={cutScan}
             autoAlign={autoCutAlignOf(preset)}
             aligned={cutAligned !== null}
@@ -3030,7 +3032,7 @@ export default function Transcribe() {
               save={(list) => saveHighlights(file, list)}
             />
           )}
-          {preset.look && (
+          {preset.look && !twoRows && (
             <Advanced title="字卡（Beta）" summary={extras.length ? `已加 ${extras.length} 張` : "黃色大字、人名標籤，匯出給 Premiere"}>
             <div className="premiere-export">
               <div className="actions">

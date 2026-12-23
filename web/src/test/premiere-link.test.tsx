@@ -319,6 +319,39 @@ describe("從 Premiere 打開", () => {
     expect(panel.posts[1].srt).toContain("真的超好吃\nMemang sedap gila\n");
   });
 
+  it("雙語的短片：預覽兩行都看得到；只排一行的字卡包不給", async () => {
+    panel.job = { ...JOB, from: "timeline", vertical: true, seconds: 60, words: [], cuts: [], cues: [{ start: 0, end: 2, text: "我們去夜市\nKami pergi pasar malam" }, { start: 2, end: 3, text: "真的很好吃\nMemang sedap" }] };
+    await open();
+    await wait(() => !!line(1));
+    expect(container.querySelector(".stage")!.textContent).toContain("Kami pergi pasar malam");
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    expect(text()).not.toContain("字卡");
+  });
+
+  it("雙語長片挑短片：短片的字幕也是兩行", async () => {
+    let zip: Blob | null = null;
+    URL.createObjectURL = ((b: Blob) => ((zip = b), "blob:test")) as typeof URL.createObjectURL;
+    panel.job = { ...JOB, from: "timeline", words: [], cuts: [], cues: Array.from({ length: 100 }, (_, i) => ({ start: i * 3, end: i * 3 + 3, text: `第${i}句\nAyat ${i}` })) };
+    await open();
+    await wait(() => !!line(1));
+    // 之前挑好的一支：30 秒到 60 秒
+    await pause(700);
+    saveWork({ ...loadWork()!, highlights: [{ start: 30, end: 60, title: "測試短片", hook: "", why: "" }] } as never);
+    await workSaved();
+    act(() => root.unmount());
+    root = createRoot(container);
+    keepFile(null);
+    await open();
+    await wait(() => !!line(1));
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => button(/下載每一支的字幕/).length > 0);
+    await press(button(/下載每一支的字幕/)[0]);
+    await wait(() => !!zip);
+    const body = new TextDecoder().decode(new Uint8Array(await (zip as unknown as Blob).arrayBuffer()));
+    expect(body).toContain("第10句\nAyat 10\n");
+  });
+
   it("還差一步（要自己拖）：不說可以關掉，有下載的按鈕", async () => {
     panel.reply = { ok: true, todo: true, text: "還差一步：字幕軌建不起來，把它拖到時間軸最開頭。" };
     await open();
