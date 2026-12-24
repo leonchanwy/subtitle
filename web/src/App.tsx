@@ -148,9 +148,13 @@ export default function App() {
           </span>
           Audit 網頁版
         </a>
-        <button className="icon-btn" aria-label="API Key" onClick={() => openKeys()}>
-          <IconKey size={18} />
-        </button>
+        {path !== "premiere" || keyCount || badKeys ? (
+          <button className="icon-btn" aria-label="API Key" onClick={() => openKeys()}>
+            <IconKey size={18} />
+          </button>
+        ) : (
+          <span />
+        )}
       </header>
       {menuOpen && <div className="backdrop mobile-only" onClick={() => setMenuOpen(false)} />}
       <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
@@ -183,13 +187,16 @@ export default function App() {
             </div>
           ))}
         </nav>
-        <div className="sidebar-foot">
-          <button className="key-btn" onClick={() => openKeys()}>
-            <IconKey size={18} />
-            <span>API Key</span>
-            <span className={`pill ${badKeys ? "warn" : keyCount ? "ok" : ""}`}>{badKeys ? `${badKeys} 把不能用` : keyCount ? `已填 ${keyCount}` : "未填"}</span>
-          </button>
-        </div>
+        {/* 從 Premiere 打開的那一頁不用 key：不顯示「未填」，才不會像還有一件事沒做 */}
+        {(path !== "premiere" || !!keyCount || !!badKeys) && (
+          <div className="sidebar-foot">
+            <button className="key-btn" onClick={() => openKeys()}>
+              <IconKey size={18} />
+              <span>API Key</span>
+              <span className={`pill ${badKeys ? "warn" : keyCount ? "ok" : ""}`}>{badKeys ? `${badKeys} 把不能用` : keyCount ? `已填 ${keyCount}` : "未填"}</span>
+            </button>
+          </div>
+        )}
       </aside>
       <main className="content">
         {/* 字幕做到一半切到別頁：那一頁留在背景跑完，付過錢的結果才不會不見 */}

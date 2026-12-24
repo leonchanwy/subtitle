@@ -3,6 +3,11 @@ import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
 
 export type ApiProvider = "OpenAI" | "Claude" | "Gemini";
+/** 想用的那家沒有 key，就用已經填了 key 的那一家，不要叫人為了這一頁再去弄一把 */
+export function aiWithKey(keys: { anthropic: string; openai: string; google: string }, prefer: ApiProvider): ApiProvider {
+  const has: Record<ApiProvider, string> = { Claude: keys.anthropic, OpenAI: keys.openai, Gemini: keys.google };
+  return has[prefer] ? prefer : (["Claude", "OpenAI", "Gemini"] as const).find((p) => has[p]) ?? prefer;
+}
 
 // 測試時可以換成假的 fetch / 網址
 type ClientOverrides = { baseURL?: string; fetch?: typeof fetch };
@@ -40,6 +45,8 @@ export const CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-ha
 export const DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5";
 /** 雙語字幕翻譯預設用 Claude Opus 5.5 */
 export const DEFAULT_TRANSLATE_MODEL = "claude-opus-5-5";
+/** 從校對好的中文寫馬來文：盲評沒有比較差，便宜約四十倍 */
+export const MALAY_MODEL = "gpt-6-luna";
 /** 錯字修正預設用 Claude Sonnet 5.5 */
 export const DEFAULT_CORRECT_MODEL = "claude-sonnet-5-5";
 /** 有伺服器端備援（拒絕時改用其他模型重答）的模型 */
@@ -179,9 +186,14 @@ export function isCorsOrNetworkError(e: unknown): boolean {
   return s.includes("failed to fetch") || s.includes("connection error") || s.includes("networkerror");
 }
 
-export function friendlyError(e: unknown): string {
-  if (e instanceof AuthenticationError || isAuthError(e)) return "API key 無效，請檢查左側的 key 是否正確。";
-  if (e instanceof QuotaExceededError || isQuotaError(e)) return "API 額度已用完，請到該服務的後台確認帳單與額度。";
+/** 手上可能有兩三把 key：說清楚是哪一家的、是 key 錯還是錢用完，才知道去哪裡處理 */
+export const badKeyMessage = (who = "") => (who ? `${who} 說這把 key 不能用（API key 無效）。按「API Key」換一把再試。` : "API key 無效。按「API Key」檢查一下再試。");
+export const quotaMessage = (who = "") => (who ? `${who} 的額度用完了，key 沒有問題。加值後再按一次。` : "這家服務的額度用完了，key 沒有問題。加值後再按一次。");
+
+/** who：現在用的是哪一家（Claude、OpenAI、Gemini） */
+export function friendlyError(e: unknown, who = ""): string {
+  if (e instanceof AuthenticationError || isAuthError(e)) return badKeyMessage(who);
+  if (e instanceof QuotaExceededError || isQuotaError(e)) return quotaMessage(who);
   if (isCorsOrNetworkError(e)) return "連不到 API 服務，請確認網路連線，或稍後再試。";
   return String((e as { message?: string })?.message ?? e).slice(0, 200);
 }

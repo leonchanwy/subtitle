@@ -4,7 +4,7 @@ import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Prog
 import { IconSpell } from "../icons";
 import { correctCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, friendlyError } from "../lib/llm";
 import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, buildSrt, correctAll, defaultTerms, loadTerms, saveTerms, systemPrompt, validateSrt } from "../lib/corrector";
 import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
 import { recordCorrect, takePendingOpen } from "../lib/history";
@@ -12,8 +12,9 @@ import { recordCorrect, takePendingOpen } from "../lib/history";
 export default function Correct() {
   const { keys } = useKeys();
   const [terms, setTerms] = useState(() => loadTerms().join("\n"));
-  const [provider, setProvider] = useState<ApiProvider>("Claude");
-  const [model, setModel] = useState(DEFAULT_CORRECT_MODEL);
+  const modelOf = (p: ApiProvider) => (p === "Claude" ? DEFAULT_CORRECT_MODEL : p === "Gemini" ? DEFAULT_GEMINI_MODEL : DEFAULT_CORRECTOR_MODEL);
+  const [provider, setProvider] = useState<ApiProvider>(() => aiWithKey(keys, "Claude"));
+  const [model, setModel] = useState(() => modelOf(provider));
   const apiKey = provider === "Claude" ? keys.anthropic : provider === "Gemini" ? keys.google : keys.openai;
   const [handoff] = useState(() => takeHandoff());
   // 從「紀錄」打開：帶回上次修正的結果和手動改的地方
@@ -59,7 +60,7 @@ export default function Correct() {
       setDownloaded(false);
       record(r.cues, {});
     } catch (e) {
-      setError(friendlyError(e));
+      setError(friendlyError(e, provider));
     } finally {
       setRunning(false);
     }
@@ -94,7 +95,7 @@ export default function Correct() {
             value={provider}
             onChange={(v) => {
               setProvider(v);
-              setModel(v === "Claude" ? DEFAULT_CORRECT_MODEL : v === "Gemini" ? DEFAULT_GEMINI_MODEL : DEFAULT_CORRECTOR_MODEL);
+              setModel(modelOf(v));
             }}
             disabled={running}
             options={[

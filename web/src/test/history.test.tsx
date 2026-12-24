@@ -473,8 +473,8 @@ describe("紀錄頁", () => {
     const [xi, si] = Array.from(container.querySelectorAll<HTMLInputElement>("input[type=file]"));
     await pickFile(xi, new File([xml], "edit.xml"));
     await pickFile(si, new File([srt], "sample.srt"));
-    await click(btn("開始同步"));
-    await wait(() => container.textContent!.includes("同步完成"));
+    await click(btn("開始貼齊"));
+    await wait(() => /貼齊了 \d+ 條/.test(container.textContent!));
     let list: HistoryEntry[] = [];
     await wait(() => (void listHistory().then((l) => (list = l)), list.length === 1));
     expect(list[0]).toMatchObject({ tool: "timesync", sourceName: "sample.srt", lines: 45 });
@@ -483,7 +483,7 @@ describe("紀錄頁", () => {
     await go("#/resize");
     await wait(() => !!container.querySelector("input[type=file]"));
     await pickFile(container.querySelector<HTMLInputElement>("input[type=file]")!, new File(["1\n00:00:00,000 --> 00:00:01,000\n上面\n下面\n"], "bi.srt"));
-    await click(btn("轉成 XML"));
+    await click(btn("做好檔案"));
     await wait(() => container.textContent!.includes("轉換完成"));
     await wait(() => (void listHistory().then((l) => (list = l)), list.length === 2));
     expect(list[0]).toMatchObject({ tool: "resize", sourceName: "bi.srt", lines: 1 });

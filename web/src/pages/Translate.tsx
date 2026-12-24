@@ -10,7 +10,9 @@ import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_OPENAI_MODEL,
   GEMINI_MODELS,
+  MALAY_MODEL,
   OPENAI_SUGGESTED_MODELS,
+  aiWithKey,
   friendlyError,
   isReasoningModel,
   listOpenAIChatModels,
@@ -19,7 +21,7 @@ import {
 import { MIXED_ZH_STYLE, type SpokenLang, keepSpokenLines } from "../lib/lang";
 import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
 import { glossaryEntries, glossaryPairs, loadGlossary } from "../lib/glossary";
-import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs, isCcy } from "../lib/presets";
+import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs, doesCcy, isCcy } from "../lib/presets";
 import { type TranslateFlag, type ZhMsSetup, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type Handoff, type Subtitle, type Translation, ORIGINAL_ROW, baseName, cleanText, downloadText, formatSrtRows, parseSrt, readFileText, takeHandoff } from "../lib/srt";
@@ -95,16 +97,22 @@ export default function Translate() {
   return <SrtTranslate handoff={handoff} reopen={reopen} />;
 }
 
+/** 收起來時寫的：長的只寫開頭，手機才不會被撐寬 */
+const briefStyle = (s: string) => (s.length > 14 ? `${s.slice(0, 13)}…` : s);
+
 /** 使用者上傳 SRT（或從錯字修正、舊流程接過來）時的翻譯 */
 function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: ReturnType<typeof takePendingOpen<"translate">> }) {
   const { keys } = useKeys();
-  const [provider, setProvider] = useState<ApiProvider>("Claude");
+  const [provider, setProvider] = useState<ApiProvider>(() => aiWithKey(keys, "Claude"));
+  /** 自己選過 AI 就不再替他換 */
+  const [pickedAi, setPickedAi] = useState(false);
   const apiKey = provider === "OpenAI" ? keys.openai : provider === "Gemini" ? keys.google : keys.anthropic;
 
   const [openaiModels, setOpenaiModels] = useState<string[]>(OPENAI_SUGGESTED_MODELS);
   const [model, setModel] = useState(DEFAULT_TRANSLATE_MODEL);
   // 從影音轉字幕（CCY 長影片）接過來時，預設翻成馬來文、下載 CCY 雙語格式
-  const ccy = isCcy(handoff?.preset);
+  // 直接打開這一頁、上次長片也是做 CCY 的人一樣：語言、標準、寫法、AI 要一起換，只換語言會把校對好的中文重寫一遍
+  const [ccy] = useState(() => (handoff?.preset || handoff?.langs ? isCcy(handoff.preset) : !reopen && doesCcy()));
   // 華馬混講：講的那個語言保留原話，只翻另一種語言
   const [mixed, setMixed] = useState(!!handoff?.langs);
   const [lang1, setLang1] = useState(ccy || handoff?.langs ? "馬來語" : "廣東話口語");
@@ -120,6 +128,17 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
   // 標準只用在中文 ↔ 馬來文：中文行保留原樣，只翻馬來文
   const zhMsPair = hasMalay && (lang1 === ZH || lang2 === ZH);
   const useStandard = standard && zhMsPair;
+  /** 選成「馬來語＋繁體中文」就是要中馬雙語：一起套上標準和寫法，不想要可以取消勾選 */
+  const pickLang = (which: 1 | 2, v: string) => {
+    const other = which === 1 ? lang2 : lang1;
+    (which === 1 ? setLang1 : setLang2)(v);
+    if (mixed || zhMsPair || !((v === MS && other === ZH) || (v === ZH && other === MS))) return;
+    setStandard(true);
+    ((which === 1) === (v === MS) ? setPrompt1 : setPrompt2)(CCY_MALAY_STYLE);
+  };
+  useEffect(() => {
+    if (!pickedAi) setProvider(aiWithKey(keys, useStandard ? "OpenAI" : "Claude"));
+  }, [pickedAi, useStandard, keys]);
   // 馬來文的人稱語體、後半句小寫：存在 CCY 長影片的規則裡
   const [register, setRegister] = useState<MalayRegister>(() => registerOf(getPreset("ccy-long").malay));
   const [contLower, setContLower] = useState(() => getPreset("ccy-long").malay?.contLower === true);
@@ -171,7 +190,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
         const rec = OPENAI_SUGGESTED_MODELS.filter((m) => list.includes(m));
         list = [...rec, ...list.filter((m) => !rec.includes(m))];
         setOpenaiModels(list);
-        setModel((m) => (list.includes(m) ? m : list.includes(DEFAULT_OPENAI_MODEL) ? DEFAULT_OPENAI_MODEL : list[0]));
+        setModel((m) => (list.includes(m) ? m : list.includes(openaiDefault) ? openaiDefault : list[0]));
       })
       .catch(() => {
         if (!cancelled) setOpenaiModels(OPENAI_SUGGESTED_MODELS);
@@ -181,9 +200,10 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     };
   }, [provider, keys.openai]);
 
+  const openaiDefault = useStandard ? MALAY_MODEL : DEFAULT_OPENAI_MODEL;
   useEffect(() => {
-    setModel(provider === "Claude" ? DEFAULT_TRANSLATE_MODEL : provider === "Gemini" ? DEFAULT_GEMINI_MODEL : openaiModels.includes(DEFAULT_OPENAI_MODEL) ? DEFAULT_OPENAI_MODEL : openaiModels[0]);
-  }, [provider]);
+    setModel(provider === "Claude" ? DEFAULT_TRANSLATE_MODEL : provider === "Gemini" ? DEFAULT_GEMINI_MODEL : openaiModels.includes(openaiDefault) ? openaiDefault : openaiModels[0]);
+  }, [provider, openaiDefault]);
 
   const stats = useSrtStats(file);
   // 套用標準時每批送規則、語體和用到的對照表，每條多秒數和上限，只回傳馬來文，太長的再修一次
@@ -244,7 +264,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);
       else setNotice(`完成，共 ${subs.length} 條，花了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒。`);
     } catch (e) {
-      setError(friendlyError(e));
+      setError(friendlyError(e, provider));
     } finally {
       setRunning(false);
       abort.current = null;
@@ -287,7 +307,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
       <PageHeader icon={<IconGlobe size={24} />} title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。下載時自己選第一行、第二行放什麼。" />
 
       {handoff?.langs && <Alert kind="info">已接上剛才的混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文；講英文的句子中文和馬來文都用翻譯。下載時預設就是上中文、下馬來文的深藍字。</Alert>}
-      {ccy && !handoff?.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：中文行照原樣保留、只翻馬來文，下載時預設就是上中文、下馬來文的深藍字。</Alert>}
+      {ccy && handoff && !handoff.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：中文行照原樣保留、只翻馬來文，下載時預設就是上中文、下馬來文的深藍字。</Alert>}
       <Section step={1} title="上傳字幕">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
       </Section>
@@ -295,14 +315,14 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
       <Section step={2} title="翻成哪兩種語言">
         <div className="row">
           <Field label="第一種語言">
-            <select value={lang1} onChange={(e) => setLang1(e.target.value)} disabled={running}>
+            <select value={lang1} onChange={(e) => pickLang(1, e.target.value)} disabled={running}>
               {LANGUAGE_OPTIONS.map((l) => (
                 <option key={l}>{l}</option>
               ))}
             </select>
           </Field>
           <Field label="第二種語言">
-            <select value={lang2} onChange={(e) => setLang2(e.target.value)} disabled={running}>
+            <select value={lang2} onChange={(e) => pickLang(2, e.target.value)} disabled={running}>
               {LANGUAGE_OPTIONS.map((l) => (
                 <option key={l}>{l}</option>
               ))}
@@ -394,11 +414,11 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
           <Segmented
             label="AI 服務"
             value={provider}
-            onChange={setProvider}
+            onChange={(v) => (setPickedAi(true), setProvider(v))}
             disabled={running}
             options={[
-              { value: "Claude", label: "Claude（推薦）", sub: modelPrice(costFor(DEFAULT_TRANSLATE_MODEL), stats) },
-              { value: "OpenAI", label: "OpenAI", sub: modelPrice(costFor(DEFAULT_OPENAI_MODEL), stats) },
+              { value: "Claude", label: useStandard ? "Claude" : "Claude（推薦）", sub: modelPrice(costFor(DEFAULT_TRANSLATE_MODEL), stats) },
+              { value: "OpenAI", label: useStandard ? "OpenAI（推薦）" : "OpenAI", sub: modelPrice(costFor(openaiDefault), stats) },
               { value: "Gemini", label: "Gemini", sub: modelPrice(costFor(DEFAULT_GEMINI_MODEL), stats) },
             ]}
           />
@@ -424,7 +444,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
           )}
           <PriceLine fn={costFor(model)} stats={stats} model={model} />
         </Field>
-        <Advanced title="翻譯風格" summary={`${prompt1}／${prompt2}`}>
+        <Advanced title="翻譯風格" summary={useStandard ? "馬來文照 CCY 的寫法" : `${briefStyle(prompt1)}／${briefStyle(prompt2)}`}>
           <div className="row">
             <Field label={`${lang1}的風格`}>
               <input value={prompt1} onChange={(e) => setPrompt1(e.target.value)} disabled={running} />

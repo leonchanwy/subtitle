@@ -82,6 +82,9 @@ describe("錯字修正用 Gemini", () => {
     const srt = "1\n00:00:00,000 --> 00:00:01,000\n你好\n\n";
     const e = await correctAll("Gemini", "bad", "gemini-helium", srt, []).catch((x) => x);
     expect(friendlyError(e)).toContain("API key 無效");
+    // 手上有兩三把 key 的人要知道是哪一家
+    expect(friendlyError(e, "Gemini")).toMatch(/^Gemini 說這把 key 不能用/);
+    expect(friendlyError(new Error("insufficient_quota"), "OpenAI")).toMatch(/^OpenAI 的額度用完了，key 沒有問題/);
   });
 });
 

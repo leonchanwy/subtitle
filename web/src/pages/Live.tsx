@@ -223,7 +223,7 @@ function Shoot({ s, step: asked }: { s: Session; step: number | null }) {
       const files: ZipEntry[] = [{ name: NOTES_FILE, content: backupJson(s) }, { name: "現場筆記.txt", content: notesText(s) + (warn && `\n${warn}\n`) }, ...audio];
       downloadZip(makeZip(files), backupName(s));
       if (!short.length) await patchSession(s.id, (x) => ({ ...x, backupAt: Date.now() }));
-      setPacked(short.length ? { ok: false, text: `已經下載，但是${warn}其他都在。` } : { ok: true, text: `下載好了：${backupName(s)}。請放進這一集的 Drive 資料夾${s.sync ? "" : "；剪輯做好 1A 之後，再回來對時間"}。${laughing ? "還在找大家笑的地方，找完請再下載一次。" : ""}` });
+      setPacked(short.length ? { ok: false, text: `已經下載，但是${warn}其他都在。` } : { ok: true, text: `下載好了：${backupName(s)}。請放進這一集的 Drive 資料夾${s.sync ? "" : "，跟剪輯師說一聲。1A 做好之後，你或剪輯師都可以在這一頁打開它來對時間"}。${laughing ? "還在找大家笑的地方，找完請再下載一次。" : ""}` });
     } catch (e) {
       setPacked({ ok: false, text: `下載不了：${(e as Error)?.message ?? e}。先不要關掉這個分頁，再按一次。` });
     } finally {
@@ -598,7 +598,7 @@ function WrapUp({ s, save }: { s: Session; save: ReactNode }) {
           <IconArrowRight size={18} />
         </button>
       </div>
-      <p className="hint">錄音只在這台電腦的瀏覽器裡，請下載一份放進 Drive。剪輯做好 1A 之後，再回到這一場。</p>
+      <p className="hint">錄音只在這台電腦的瀏覽器裡，請下載一份放進 Drive，跟剪輯師說一聲。1A 做好之後，你或剪輯師打開這一份就能對時間。</p>
     </Section>
   );
 }

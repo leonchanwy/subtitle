@@ -65,6 +65,15 @@ export function settlePreset(used: boolean | null = false, before = hasSettings(
   }
 }
 
+/** 上次長片是做 CCY 的人：別的頁面打開時也直接用 CCY 的設定 */
+export function doesCcy(): boolean {
+  try {
+    return localStorage.getItem(kindKey("long")) === "ccy-long";
+  } catch {
+    return false;
+  }
+}
+
 /** 從存檔讀到的 id：新的照用，舊的換成新的，認不得的回傳 null */
 export function normalizePresetId(v: unknown): PresetId | null {
   if (typeof v !== "string") return null;
