@@ -3538,6 +3538,7 @@ button.watch-line:hover {
   gap: 10px;
   font-size: 1.05rem;
 }
+.ask-waiting .spinner,
 .premiere-wait .spinner {
   border-color: var(--border);
   border-top-color: var(--accent);
@@ -3569,6 +3570,24 @@ button.watch-line:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+.ask-claude.direct {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ask-claude.direct .alert {
+  flex-basis: 100%;
+}
+.ask-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ask-time {
+  font-variant-numeric: tabular-nums;
 }
 .free-fix .actions {
   align-items: center;

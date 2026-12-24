@@ -45,10 +45,10 @@ let container: HTMLDivElement;
 let root: Root;
 const real = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
 /** 假的面板 */
-const panel = { token: K, job: JOB as unknown, up: true, permission: "granted" as string | null, reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" } as unknown, posts: [] as { url: string; srt: string }[], asked: [] as string[] };
+const panel = { token: K, job: JOB as unknown, up: true, permission: "granted" as string | null, reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" } as unknown, posts: [] as { url: string; srt: string }[], asked: [] as string[], /** 面板接得到公司的 Claude 額度：收到指令、回答案 */ claude: null as null | ((prompt: string) => Promise<{ ok: boolean; text: string }>) };
 
 beforeEach(() => {
-  Object.assign(panel, { token: K, job: JOB, up: true, permission: "granted", reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" }, posts: [], asked: [] });
+  Object.assign(panel, { token: K, job: JOB, up: true, permission: "granted", reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" }, posts: [], asked: [], claude: null });
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem("atsub.preset", "long");
@@ -68,6 +68,12 @@ beforeEach(() => {
     panel.asked.push(String(url).split("/").pop()!);
     if (!panel.up) throw new TypeError("Failed to fetch");
     if (!String(url).startsWith(`http://127.0.0.1:51234/${panel.token}/`)) return new Response("", { status: 404 });
+    if (String(url).endsWith("/claude")) return panel.claude ? new Response(JSON.stringify({ ready: true })) : new Response("", { status: 404 });
+    if (String(url).endsWith("/ask")) {
+      const answer = await panel.claude!((JSON.parse(String(init!.body)) as { prompt: string }).prompt);
+      if (init!.signal?.aborted) throw new DOMException("", "AbortError");
+      return new Response("  " + JSON.stringify(answer));
+    }
     if (init?.method === "POST") {
       panel.posts.push({ url: String(url), srt: (JSON.parse(String(init.body)) as { srt: string }).srt });
       return new Response(JSON.stringify(panel.reply));
@@ -1068,6 +1074,81 @@ describe("從 Premiere 打開", () => {
       await press(button(/貼上 Claude 的回答/)[0]);
       expect(ask).toHaveBeenCalledOnce();
       expect(line(1).value).toBe("我自己改的");
+    });
+
+    describe("面板接得到公司的 Claude 額度：不用複製貼上", () => {
+      // 每次都是新的一份：「可以直接問」照密碼記，「問過了」照檔案記
+      let n = 0;
+      const mine = async () => {
+        panel.token = String(++n).padStart(48, "b");
+        panel.job = { ...(panel.job as PremiereJob), made: JOB.made + n * 1000 };
+        await open(`#/premiere?p=51234&k=${panel.token}`);
+      };
+      const malay = (p: string, ...rows: string[]) => ({ ok: true, text: [/代碼 \w+/.exec(p)![0], ...rows, "完"].join("\n") });
+      const sub = (i: number) => container.querySelector<HTMLInputElement>(`input[aria-label="第 ${i} 句的第二行"]`);
+      const two = { ...JOB, from: "timeline", words: [], cuts: [], cues: [{ start: 0, end: 2, text: "我們去夜市吃飯" }, { start: 2, end: 3, text: "你吃過嗎？" }] };
+
+      it("選了免費的：聽好自己請 Claude 改，一次都不用再按，字直接換掉", async () => {
+        const got: string[] = [];
+        panel.claude = async (p) => (got.push(p), { ok: true, text: "1|今天我們去夜市吃宵夜\n完" });
+        await mine();
+        await wait(() => button(/^用免費的$/).length === 1);
+        expect(container.querySelector(".free-fix")!.textContent).toContain("不用複製貼上");
+        expect(container.querySelector(".free-fix")!.textContent).not.toContain("訂閱");
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => text().includes("Claude 改好了"));
+        expect(line(1).value).toBe("今天我們去夜市吃宵夜");
+        expect([got.length, board]).toEqual([1, ""]);
+        expect(got[0]).toContain("夜市");
+      });
+
+      it("加馬來文：按一下就等，寫好直接變上下兩格；做不成說原因，可以再試、可以改回複製貼上", async () => {
+        panel.job = two;
+        const says = [{ ok: false, text: "Claude 現在太忙，等幾分鐘再按。" }];
+        panel.claude = async (p) => says.shift() ?? malay(p, "1|Kami makan di pasar malam", "2|Pernah makan?");
+        await mine();
+        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
+        expect(button(/複製給 Claude/)).toHaveLength(0);
+        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => text().includes("Claude 現在太忙"));
+        expect(sub(1)).toBeNull();
+        expect(button(/^改用複製貼上$/)).toHaveLength(1);
+        await press(button(/^再試一次$/)[0]);
+        await wait(() => text().includes("寫好 2 句馬來文"));
+        await press(button(/^全部/)[0]);
+        expect([sub(1)!.value, sub(2)!.value]).toEqual(["Kami makan di pasar malam", "Pernah makan?"]);
+      });
+
+      it("改用複製貼上：原本的兩步回來", async () => {
+        panel.job = two;
+        panel.claude = async () => ({ ok: false, text: "這個月的 Claude 額度用完了。" });
+        await mine();
+        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
+        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => button(/^改用複製貼上$/).length === 1);
+        await press(button(/^改用複製貼上$/)[0]);
+        await press(button(/複製給 Claude 寫馬來文/)[0]);
+        expect(board).toMatch(/\n1\|\d+\|我們去夜市吃飯\n/);
+        board = malay(board, "1|Kami makan di pasar malam", "2|Pernah makan?").text;
+        await press(button(/貼上 Claude 的回答/)[0]);
+        await wait(() => text().includes("寫好 2 句馬來文"));
+      });
+
+      it("等的時候又改了字：收下的是照現在的字幕，不會把剛改的蓋回去", async () => {
+        panel.job = two;
+        let finish = () => {};
+        panel.claude = (p) => new Promise((r) => (finish = () => r(malay(p, "1|Kami makan di pasar malam", "2|Pernah makan?"))));
+        await mine();
+        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
+        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => text().includes("Claude 正在寫"));
+        await press(button(/^全部/)[0]);
+        await type(line(2), "你有吃過嗎？");
+        await act(async () => finish());
+        await wait(() => !!sub(1)?.value);
+        expect(line(2).value).toBe("你有吃過嗎？");
+        expect(sub(1)!.value).toBe("Kami makan di pasar malam");
+      });
     });
 
     it("加馬來文：複製 → 貼回來就變成上下兩格，放回去是雙語；復原、不要了都退得回只有中文", async () => {
