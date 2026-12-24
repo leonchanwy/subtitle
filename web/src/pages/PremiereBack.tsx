@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components";
 import { IconAlert, IconCheck, IconFilm } from "../icons";
 import { pickNotes } from "../lib/notes";
-import { LinkError, type PremiereSession, loadSession, panelHere, permission, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
+import { LinkError, type PremiereSession, keepDid, loadSession, panelHere, permission, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
 
 export type Premiere = {
   session: PremiereSession;
@@ -58,8 +58,11 @@ export function usePremiere(file: File | null): Premiere | null {
       setSession(next);
     },
     note(v) {
-      const next = { ...session, ...v };
-      saveSession(next);
+      // 連著記兩件事，第二次要從最新的接下去。這一份已經交給別的分頁了，就只記決定，不要又當成自己的
+      const now = loadSession();
+      const next = { ...(now ?? session), ...v };
+      if (now) saveSession(next);
+      else keepDid(next);
       setSession(next);
     },
     refuse: (text) => setNow({ state: "failed", text }),
@@ -99,7 +102,8 @@ export default function PremiereBack({ premiere: p, onSend, onDownload, disabled
     const t = setInterval(() => void panelHere(p.session).then((here) => here && send.current()), 4000);
     return () => clearInterval(t);
   }, [p.away, disabled, p.session.token]); // eslint-disable-line react-hooks/exhaustive-deps
-  const again = done && p.state === "ok" && p.times > 0 && p.times === before;
+  // 從面板再打開的那一頁：上次在別的分頁放過、字沒有改，也一樣沒有送，要說
+  const again = (done && p.state === "ok" && p.times > 0 && p.times === before) || (p.state === "idle" && !!p.session.sent && !changed);
   // 面板說的第一句是「放好了」，後面每一句都是回 Premiere 還要做的事：一行一件，不要跟綠色的混在一起
   const [first = "", ...rest] = p.text.split(/(?<=。)/).filter((x) => x.trim());
   const todo = rest.filter((x) => /眼睛|樣式|看一下|拖/.test(x));

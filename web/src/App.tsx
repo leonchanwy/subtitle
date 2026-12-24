@@ -8,8 +8,8 @@ import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
 import { getRunState, setRunState, useBusy, useListening, useRunState } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
-import { onClaimed } from "./lib/oneTab";
-import { leftPremiere, movedPremiere, premiereTabHas, premiereTabName, premiereWorking, usePremiereName, usePremierePath } from "./lib/premiereTab";
+import { onClaimed, saveTyped, takeTyping } from "./lib/oneTab";
+import { leftPremiere, movedPremiere, premiereAsking, premiereTabHas, premiereTabName, premiereWorking, usePremiereName, usePremierePath } from "./lib/premiereTab";
 import { useRecording } from "./lib/live/recorder";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
@@ -145,7 +145,10 @@ export default function App() {
   const solo = path === "premiere" || (path === "transcribe" && !!premiereName);
   async function leave() {
     const { canLeaveNow, leavePremiere } = await import("./lib/leavePremiere");
-    if (premiereWorking()) {
+    if (getRunState() === "running") {
+      // 那一頁會留在背景做完（App 下面的 Transcribe）：不能說「先停在這裡」，錢會照花
+      if (!window.confirm("付費的還在做。離開不會停，會在背景做完，錢照算。\n要停的話，先按「停止」。\n要離開嗎？")) return;
+    } else if (premiereWorking() || premiereAsking()) {
       if (!window.confirm("AI 還沒改完，離開就先停在這裡。\n只是要去剪片的話不用離開，直接切回 Premiere。\n要離開嗎？")) return;
     } else if (!canLeaveNow() && !window.confirm("字幕還沒放回 Premiere。\n改過的字會留著：回面板按「再打開網頁」就能接著改。\n要離開嗎？")) return;
     leftPremiere(premiereName); // 換頁之前先記：首頁一打開就要說怎麼回來
@@ -159,19 +162,36 @@ export default function App() {
     () =>
       onClaimed({
         has: premiereTabHas,
-        busy: (force) => getRunState() === "running" || (premiereWorking() && !force),
+        busy: async (force) => {
+          if (getRunState() === "running") return { why: "paid" };
+          if (await (await import("./lib/leavePremiere")).notSaved()) return { why: "unsaved" };
+          return !force && (premiereWorking() || premiereAsking()) ? { why: "ai", what: premiereAsking() } : null;
+        },
         give: async () => {
-          (document.activeElement as HTMLElement | null)?.blur?.(); // 改到一半的那一句也算數
-          await new Promise((r) => setTimeout(r)); // 等畫面收下那一句
+          const { handOver, notSaved } = await import("./lib/leavePremiere");
+          // 已經走到別的工具（翻成雙語、修錯字）：那一頁的事照做，只是不再管 Premiere 這一份
+          if (!["premiere", "transcribe"].includes(currentPath())) {
+            await handOver();
+            return null;
+          }
+          await takeTyping();
+          saveTyped();
+          if (await notSaved()) return { why: "unsaved" }; // 這一頁原封不動留著
           movedPremiere(premiereTabName());
-          flushSync(() => setPath("")); // 收掉的時候會再存一次
+          flushSync(() => setPath("")); // 收掉的時候會記下看到哪裡
           window.history.replaceState(null, "", "#/");
-          await (await import("./lib/leavePremiere")).handOver();
+          await handOver();
+          (await import("./lib/work")).keepFile(null);
           setTimeout(() => window.close(), 200);
+          return null;
         },
       }),
     [],
   );
+  // 交出去的時候才載入會太慢；網站剛好換版的話還會載不到
+  useEffect(() => {
+    if (premiereName) void import("./lib/leavePremiere");
+  }, [premiereName]);
   const menu = (
     <button className="icon-btn" aria-label="開啟選單" onClick={() => setMenuOpen((v) => !v)}>
       ☰

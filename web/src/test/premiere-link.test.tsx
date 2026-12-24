@@ -8,7 +8,7 @@ import { clearDoorAsks } from "../lib/doorAsk";
 import type { PanelSay } from "../lib/panelSay";
 import { askAgain } from "../lib/panelAsk";
 import { forgetAsked } from "../pages/AskClaude";
-import { getRunState } from "../lib/busy";
+import { getRunState, setRunState } from "../lib/busy";
 import { loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
 import { listHistory } from "../lib/history";
 import { kvGet, kvSet } from "../lib/store";
@@ -520,13 +520,143 @@ describe("從 Premiere 打開", () => {
     expect(line(1).value).toBe("我改到一半的");
   });
 
+  type Heard = { ask?: string; from?: string; force?: boolean; to?: string; say?: string; why?: string; what?: string };
+  let tabs: BroadcastChannel[] = [];
   /** 假裝另一個分頁：收得到、也說得出話 */
   const otherTab = () => {
     const c = new BroadcastChannel("atsub.premiere-tab");
-    const heard: { ask?: string; from?: string; force?: boolean; to?: string; say?: string }[] = [];
+    tabs.push(c);
+    const heard: Heard[] = [];
     c.onmessage = (e) => void heard.push(e.data);
-    return { c, heard };
+    /** 來要這一份，回舊的那一頁最後怎麼說 */
+    const ask = async (force = false): Promise<Heard> => {
+      const n = heard.length;
+      c.postMessage({ ask: panel.token, from: "乙", force });
+      await wait(() => heard.slice(n).some((m) => m.to === "乙" && m.say !== "wait"));
+      return heard.slice(n).find((m) => m.to === "乙" && m.say !== "wait")!;
+    };
+    return { c, heard, ask };
   };
+  afterEach(() => {
+    for (const c of tabs) c.close();
+    tabs = [];
+  });
+  /** 面板的按鈕每次都開新的分頁：分頁裡記的都沒有，瀏覽器裡存的還在 */
+  const newTab = async () => {
+    await workSaved();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    sessionStorage.clear();
+    keepFile(null);
+    await open();
+  };
+
+  it("邊播邊看改到一半，切回 Premiere 再從面板打開：正在打的那一句也存得到（背景的分頁沒有游標）", async () => {
+    const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    const { ask } = otherTab();
+    await open();
+    await wait(() => button(/^(不等了，)?我自己改$/).length === 1);
+    await press(button(/^(不等了，)?我自己改$/)[0]);
+    await wait(() => button(/開始看/).length > 0);
+    await press(button(/開始看/)[0]);
+    await wait(() => !!container.querySelector("button.watch-line.now"));
+    await press(container.querySelector<HTMLButtonElement>("button.watch-line.now")!);
+    const box = container.querySelector<HTMLTextAreaElement>(".watch-line.editing textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "人打到一半的這句");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    // 只是去查名字：不存，回來接著改
+    await act(async () => void box.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    await pause(600);
+    expect(container.querySelector(".watch-line.editing textarea")).not.toBeNull();
+    expect(JSON.stringify(loadWork()?.cues)).not.toContain("人打到一半的這句");
+    expect(await ask()).toMatchObject({ say: "gone" });
+    expect(JSON.stringify(loadWork()?.cues)).toContain("人打到一半的這句");
+    await wait(() => close.mock.calls.length === 1);
+  });
+
+  it("有字存不進瀏覽器、或另一頁改過還沒選：不交出去、不關掉，叫人先去處理", async () => {
+    const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    const { ask } = otherTab();
+    await openList();
+    await pause(700);
+    const w = (await kvGet<{ savedAt: number; cues: { text: string }[] }>("work.transcribe"))!;
+    await kvSet("work.transcribe", { ...w, savedAt: Date.now() + 5000, cues: w.cues.map((x, i) => (i ? { ...x, text: "另一頁改的" } : x)) });
+    await type(line(1), "這一頁後來改的");
+    await pause(900);
+    for (const force of [false, true]) expect(await ask(force)).toMatchObject({ say: "busy", why: "unsaved" });
+    await pause(300);
+    expect(close).not.toHaveBeenCalled();
+    expect(loadSession()).not.toBeNull();
+    expect(line(1).value).toBe("這一頁後來改的");
+  });
+
+  it("從「其他」走到別的工具（修錯字）：面板再打開，那一頁照舊，不會被換成首頁叫人關掉", async () => {
+    const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    const { ask } = otherTab();
+    await openList();
+    await pause(700);
+    await act(async () => void (window.location.hash = "#/correct"));
+    await wait(() => !!container.querySelector("aside"));
+    expect(await ask()).toMatchObject({ say: "gone" });
+    await pause(300);
+    expect(window.location.hash).toBe("#/correct");
+    expect(text()).not.toContain("這一頁可以關掉");
+    expect(close).not.toHaveBeenCalled();
+    expect(loadSession()).toBeNull();
+  });
+
+  it("放回去過、沒有再改，從面板再打開按「放回」：說這次沒有再放、怎麼再放一條，不會按了沒反應", async () => {
+    await openList();
+    await type(line(1), "改過的字");
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    await pause(700);
+    await newTab();
+    await wait(() => button(/^整份清單$/).length > 0);
+    await press(button(/^整份清單$/)[0]);
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("這次沒有再放：字和上次放的一樣"));
+    expect(panel.posts).toHaveLength(1);
+    await press(button(/再放一次$/)[0]);
+    await wait(() => panel.posts.length === 2);
+  });
+
+  it("新的那一頁拿不到聲音：改過的字先讓人拿得走，不會看起來像不見了", async () => {
+    await openList();
+    await type(line(1), "我改過的一句");
+    await pause(700);
+    const now = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init?: RequestInit) => (String(url).endsWith("/audio") ? new Response("", { status: 404 }) : now(url, init))) as typeof fetch;
+    await newTab();
+    await wait(() => text().includes("連不到 Premiere"));
+    expect(button(/^下載改到一半的字幕$/)).toHaveLength(1);
+    expect(text()).toContain("你改過的字都還在這個瀏覽器裡");
+  });
+
+  it("瀏覽器共用的那一格存不進去：重新整理還是記得「我自己改」", async () => {
+    ear.heard = say("今天我們去夜市", 0);
+    ear.slow = true;
+    await open();
+    await wait(() => button(/^不等了，我自己改$/).length === 1);
+    await press(button(/^不等了，我自己改$/)[0]);
+    ear.slow = false;
+    await pause(600);
+    localStorage.removeItem("atsub.premiere.did");
+    const times = ear.times;
+    await workSaved();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    keepFile(null);
+    await open(); // 重新整理：分頁自己記的還在
+    await wait(() => loadSession() !== null && button(/開始看|整份清單/).length > 0);
+    await pause(300);
+    expect(ear.times).toBe(times);
+    expect(container.querySelector(".making")).toBeNull();
+    ear.heard = [];
+  });
 
   it("面板又打開一次同一份：這一頁停著等人，就把改到一半的字存好、交給新的那一頁，自己收掉", async () => {
     const close = vi.spyOn(window, "close").mockImplementation(() => {});
@@ -566,14 +696,22 @@ describe("從 Premiere 打開", () => {
     expect(JSON.stringify(loadWork()?.cues)).toContain("我自己改的字");
   });
 
-  it("面板說是改好放回去過的那一份：不當成草稿，不會自己從頭改", async () => {
+  it("面板說是改好放回去過的那一份：不當成草稿，不會自己從頭改；以前在這裡打開過、紀錄刪掉了也一樣", async () => {
     panel.job = { ...JOB, edited: true, way: "paid" };
-    await open();
-    await wait(() => loadSession() !== null);
-    await pause(400);
-    expect(loadSession()).toMatchObject({ self: true });
-    expect(loadSession()?.way).toBeUndefined();
-    expect(container.querySelector(".making")).toBeNull();
+    for (const again of [false, true]) {
+      if (again) {
+        // 只記得放回去過，沒說過「我自己改」；自動存檔已經換成別支影片了
+        const [[id, did]] = JSON.parse(localStorage.getItem("atsub.premiere.did")!) as [string, { video: string }][];
+        localStorage.setItem("atsub.premiere.did", JSON.stringify([[id, { video: did.video, sent: "x" }]]));
+        clearWork();
+        await newTab();
+      } else await open();
+      await wait(() => loadSession() !== null);
+      await pause(400);
+      expect(loadSession()).toMatchObject({ self: true, ...(again ? { sent: "x" } : {}) });
+      expect(loadSession()?.way).toBeUndefined();
+      expect(container.querySelector(".making")).toBeNull();
+    }
   });
 
   it("放不上去（面板在忙）：跟面板說回來再按一次，不會變成「網頁可能關掉了」", async () => {
@@ -600,10 +738,10 @@ describe("從 Premiere 打開", () => {
       heard.push(e.data);
       if (!e.data.ask) return;
       told.push(e.data.force);
-      c.postMessage({ to: e.data.from, say: e.data.force ? "gone" : "busy" });
+      c.postMessage({ to: e.data.from, ...(e.data.force ? { say: "gone" } : { say: "busy", why: "ai", what: "請 Claude 寫馬來文" }) });
     };
     await open();
-    await wait(() => text().includes("在另一個分頁做到一半，AI 還沒改完"));
+    await wait(() => text().includes("在另一個分頁做到一半，Claude 還在做「請 Claude 寫馬來文」"));
     expect(loadSession()).toBeNull();
     expect(panel.asked.filter((x) => x === "audio")).toHaveLength(0);
     await press(button(/^找不到那一頁，在這裡重新做$/)[0]);
@@ -1682,6 +1820,83 @@ describe("從 Premiere 打開", () => {
           expect(paid).toHaveLength(1); // 聽過的不再付
         }, 40000);
 
+        const quota = () => new Response(JSON.stringify({ error: { message: "You exceeded your current quota", code: "insufficient_quota" } }), { status: 429 });
+
+        it("付費的停住之後改用聽好的那一份：馬上接著請 Claude，不會一直寫「停掉了」；再打開也不會又停住", async () => {
+          write = quota;
+          panel.job = { ...JOB, way: "paid" };
+          let asks = 0;
+          panel.claude = () => (asks++, new Promise(() => {}));
+          const k = (panel.token = "f1".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => /沒有寫成，字幕沒有變/.test(text()), 20000);
+          await newTab(k);
+          await wait(() => button(/^用聽好的那份$/).length === 1);
+          await press(button(/^用聽好的那份$/)[0]);
+          await wait(() => asks === 1);
+          expect(paid).toHaveLength(1);
+          expect(text()).not.toContain("停掉了，或沒有做完");
+          await pause(700);
+          await newTab(k);
+          await wait(() => asks === 2 || text().includes("Claude 正在寫"));
+          expect(text()).not.toContain("停掉了，或沒有做完");
+        }, 40000);
+
+        it("付費的在同一頁沒做成：最大顆的是接著做付費的，不是悄悄改跑免費的；也可以自己改", async () => {
+          write = quota;
+          panel.job = { ...JOB, way: "paid" };
+          const k = (panel.token = "f2".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => /沒有寫成，字幕沒有變/.test(text()), 20000);
+          expect(button(/^再試一次$/)).toHaveLength(0);
+          expect(button(/^改用免費的$/)).toHaveLength(1);
+          expect(button(/^我自己改$/)).toHaveLength(1);
+          write = () => null;
+          await press(button(/^接著做（/)[0]);
+          await wait(() => text().includes("付費 AI 寫好了"), 9000);
+          expect([paid.length, ear.times]).toEqual([1, 0]);
+        }, 40000);
+
+        it("付費的還在做就離開：說清楚不會停、錢照算；首頁也不會叫人回面板再打開", async () => {
+          let go = () => {};
+          write = () => new Promise<Response>((ok) => (go = () => ok(quota()))) as unknown as Response;
+          panel.job = { ...JOB, way: "paid" };
+          const k = (panel.token = "f3".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => gpt === 1, 9000);
+          const sure = vi.spyOn(window, "confirm").mockReturnValue(true);
+          await press(button(/^離開，回首頁$/)[0]);
+          expect(sure.mock.calls[0][0]).toContain("離開不會停，會在背景做完，錢照算");
+          await wait(() => text().includes("付費的還在背景做，這一頁先不要關"));
+          expect(text()).not.toContain("收好了");
+          write = quota;
+          await act(async () => go());
+          await wait(() => getRunState() !== "running", 20000);
+          setRunState("off"); // 沒做成的那一頁還留在背景，不要帶到下一個測試
+        }, 40000);
+
+        it("離開之後再打開接著做：這集的人名、影片名稱還在，寫好的不會當成另一種設定重付", async () => {
+          write = quota;
+          panel.job = { ...JOB, way: "paid", names: "Zaza", topic: "夜市" };
+          const k = (panel.token = "f4".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => /沒有寫成，字幕沒有變/.test(text()), 20000);
+          const before = [loadWork()?.names, loadWork()?.topic];
+          await wait(() => getRunState() !== "running", 5000);
+          vi.spyOn(window, "confirm").mockReturnValue(true);
+          await press(button(/^離開，回首頁$/)[0]);
+          await wait(() => loadSession() === null);
+          await pause(300);
+          await newTab(k);
+          await wait(() => button(/^接著做（/).length === 1);
+          expect([loadWork()?.names, loadWork()?.topic]).toEqual(before);
+          expect(before[0]).toContain("Zaza");
+          write = () => null;
+          await press(button(/^接著做（/)[0]);
+          await wait(() => text().includes("付費 AI 寫好了"), 9000);
+          expect(paid).toHaveLength(1);
+        }, 40000);
+
         it("說過「我自己改」，從面板再打開一頁：還是自己改，AI 不會又從頭跑；面板知道沒有改過", async () => {
           ear.slow = true;
           panel.says = [];
@@ -2149,6 +2364,34 @@ describe("從 Premiere 打開", () => {
         await press(button(/^全部/)[0]);
         expect([sub(1)!.value, sub(2)!.value]).toEqual(["Kami makan di pasar malam", "Pernah makan?"]);
       });
+
+      it("馬來文還在寫的時候從面板再打開：請人去那一頁等，不會收掉、不會又用一次額度；寫好照樣收下", async () => {
+        const close = vi.spyOn(window, "close").mockImplementation(() => {});
+        panel.job = two;
+        let finish = () => {};
+        const got: string[] = [];
+        panel.claude = (p) => (got.push(p), new Promise((r) => (finish = () => r({ ok: true, text: `${/代碼 \w+/.exec(p)![0]}\n1|Kami makan di pasar malam\n2|Pernah makan?\n完` }))));
+        await mine();
+        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
+        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => got.length === 1);
+        await pause(100);
+        const c = new BroadcastChannel("atsub.premiere-tab");
+        const heard: { to?: string; say?: string; why?: string; what?: string }[] = [];
+        c.onmessage = (e) => void heard.push(e.data);
+        c.postMessage({ ask: panel.token, from: "乙", force: false });
+        await wait(() => heard.some((m) => m.to && m.say !== "wait"));
+        expect(heard.at(-1)).toMatchObject({ say: "busy", why: "ai", what: "請 Claude 寫馬來文" });
+        await act(async () => finish());
+        await wait(() => JSON.stringify(loadWork()?.cues).includes("Kami makan di pasar malam"));
+        await pause(100);
+        // 收好了就可以交
+        c.postMessage({ ask: panel.token, from: "乙", force: false });
+        await wait(() => heard.at(-1)?.say === "gone");
+        await wait(() => close.mock.calls.length === 1);
+        expect(got).toHaveLength(1);
+        c.close();
+      }, 20000);
 
       it("改用複製貼上：原本的兩步回來", async () => {
         panel.job = two;

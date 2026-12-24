@@ -94,9 +94,9 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   const paying = better?.paying ?? null;
   /** of：這份指令是照哪一次聽的做的。換成花錢聽的那一刻，舊的還在，不能拿去問 */
   const [made, setMade] = useState<{ of: ChunkResult; text: string; notes: string } | null>(null);
-  /** 打開的時候就是停著的：這一頁自己做到一半的不算 */
-  const [stopped, setStopped] = useState(tried && done === null);
-  const halted = stopped && !!full;
+  /** 付費的開始過、還沒做完：在這一頁停掉的、從面板再打開的都算 */
+  const [stopped, setStopped] = useState(tried);
+  const halted = stopped && !!full && done === null;
   const prompt = made && made.of === second && !halted ? made.text : "";
   const noteText = notes?.text ?? "";
   /** 換了文字稿、新的題目還沒做好：先不能按，不然拿去問的是舊的 */
@@ -184,13 +184,16 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   }, [!startPaid]); // eslint-disable-line react-hooks/exhaustive-deps
   const paidOn = !!full?.running;
   useEffect(() => {
-    if (paidOn) onPaidFirst?.("paid"); // 面板選的、在這裡按的都算：開始過了
+    if (!paidOn) return;
+    setStopped(true);
+    onPaidFirst?.("paid"); // 面板選的、在這裡按的都算：開始過了
   }, [paidOn]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 不等了，自己改：聽到一半的、Claude 寫到一半的都停 */
   const leave = () => {
     ear.current?.abort();
     forgetAsked(id);
     setError("");
+    setStopped(false);
     onTurn(false);
   };
 
@@ -339,7 +342,11 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
                     if (w.ready) {
                       ear.current?.abort();
                       forgetAsked(id);
-                      if (w.id === "better") onTurn(true); // 聽好了接著請 Claude 改
+                      if (w.id === "better") {
+                        setStopped(false); // 不接著做全付費的了
+                        onTurn(true); // 聽好了接著請 Claude 改
+                        if (tried || stopped) onPaidFirst?.("free");
+                      }
                     }
                     w.go();
                   }}
@@ -451,7 +458,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
             "now",
             "付費的 AI 聽和寫",
             <div className="free-again">
-              <small>停掉了，或沒有做完。付過的會留著，不會再收一次。</small>
+              <small>停掉了，或沒有做完。聽好的、寫好的會留著，不用再付；停的時候正在聽、正在寫的那一段，可能會再算一次錢。</small>
               <button type="button" className="btn primary" onClick={full!.start ?? full!.getKey}>
                 {full!.start ? `接著做（${full!.price}）` : `先存 ${full!.lack.join("、")} key`}
               </button>
@@ -467,6 +474,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
               >
                 改用免費的
               </button>
+              {meWay}
             </div>,
           )
         ) : waitPaid && !full?.running ? (

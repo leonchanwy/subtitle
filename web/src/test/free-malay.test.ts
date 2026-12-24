@@ -104,7 +104,7 @@ describe("收回答", () => {
     expect(needMalay(r.cues, asksOf(doc))).toEqual([]);
     const fixed = r.cues.map((c, i) => (i === 4 ? { ...c, text: "這是什麼糕" } : c));
     expect(needMalay(fixed, asksOf(doc))).toEqual([4]);
-    expect(JSON.parse(sessionStorage.getItem("atsub.malayAsked")!).at(-1)).toMatchObject({ doc, cannot: [4], whole: true });
+    expect(JSON.parse(localStorage.getItem("atsub.malayAsked")!).at(-1)).toMatchObject({ doc, cannot: [4], whole: true });
   });
   it("中文那行本來就要人聽的：原因留著，拿掉馬來文之後也還在", () => {
     const review = { status: "unsure" as const, suggestion: "我們去夜市吃飯", original: "我們去爺市吃飯", alt: "", reason: "兩家聽到的差很多" };

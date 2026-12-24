@@ -3,6 +3,7 @@
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { IconAlert, IconArrowLeft, IconArrowRight, IconCheck, IconClock, IconEar, IconHold, IconPencil, IconPlay, IconReplay, IconSplit } from "../icons";
 import { LANG_NAME } from "../lib/lang";
+import { handing } from "../lib/oneTab";
 import type { ProofCue } from "../lib/proofread";
 
 type Lang = NonNullable<ProofCue["lang"]>;
@@ -238,8 +239,8 @@ export default function WatchPanel({
                   aria-label={`改第 ${i + 1} 句`}
                   onChange={(e) => setDraft(e.target.value.replace(/\n/g, " "))}
                   onBlur={() => {
-                    // 只是切到別的視窗查名字：回來接著改
-                    if (document.hasFocus()) onSave(i, draft, false);
+                    // 只是切到別的視窗查名字：回來接著改。這一份要交給新的分頁了：現在就存
+                    if (document.hasFocus() || handing()) onSave(i, draft, false);
                   }}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 中文輸入法選字中

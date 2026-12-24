@@ -6,11 +6,19 @@ import { IconFilm, IconReplay } from "../icons";
 import { getRunState } from "../lib/busy";
 import { pickedNotes } from "../lib/notes";
 import { LinkError, type PremiereLink, didBefore, fetchAudio, fetchJob, linkFromHash, loadLink, loadSession, permission, resumeWork, saveLink, saveSession, workFromJob } from "../lib/premiereLink";
-import { claimTab } from "../lib/oneTab";
+import { type Busy, claimTab } from "../lib/oneTab";
 import { downloadText } from "../lib/srt";
 import { hydrateWork, keepFile, loadWork, saveWork, savedSrt, videoKey, workName } from "../lib/work";
 
-type State = { step: "ask" | "audio" | "elsewhere"; name?: string; paid?: boolean } | { step: "stuck"; why: LinkError["why"]; text?: string };
+type State = { step: "ask" | "audio" | "elsewhere"; name?: string; busy?: Busy } | { step: "stuck"; why: LinkError["why"]; text?: string };
+
+/** 另一個分頁為什麼不能交過來 */
+const elsewhere = (b?: Busy) =>
+  b?.why === "paid"
+    ? "在另一個分頁做到一半，用的是付費的，要等它做完，不然錢會白花。去那一頁等就好，這一頁可以關掉。"
+    : b?.why === "unsaved"
+      ? "在另一個分頁改過，有字還沒有存好。先去那一頁，照上面黃色的那一條做，再回來按「再試一次」。"
+      : `在另一個分頁做到一半，${b?.what ? `Claude 還在做「${b.what}」` : "AI 還沒改完"}。去那一頁等就好，這一頁可以關掉。`;
 
 /** Safari 不准 https 的網站連這台電腦，也不會問 */
 const onlySafari = () => /Safari\//.test(navigator.userAgent) && !/Chrom(e|ium)\/|Edg\//.test(navigator.userAgent);
@@ -19,6 +27,8 @@ export default function Premiere() {
   const [link] = useState<PremiereLink | null>(() => linkFromHash(window.location.hash) ?? loadLink() ?? loadSession());
   const [state, setState] = useState<State>({ step: "ask" });
   const [asking, setAsking] = useState(false);
+  /** 面板說這一份是什麼時候做的：聲音拿不到的時候，用來認自動存檔裡是不是同一份 */
+  const [made, setMade] = useState(0);
   const turn = useRef(0);
 
   /** force：另一個分頁還在做，也要改用這一頁 */
@@ -33,13 +43,14 @@ export default function Premiere() {
     try {
       const job = await fetchJob(link);
       if (!mine()) return;
-      const got = await claimTab(link.token, force);
+      const busy = await claimTab(link.token, force);
       if (!mine()) return;
-      if (got === "busy") {
+      if (busy) {
         setAsking(false);
-        return setState({ step: "elsewhere", name: job.name, paid: force });
+        return setState({ step: "elsewhere", name: job.name, busy });
       }
       setAsking(false);
+      setMade(job.made);
       setState({ step: "audio", name: job.name });
       const file = await fetchAudio(link, job);
       await hydrateWork();
@@ -52,12 +63,15 @@ export default function Premiere() {
       const picked = pickedNotes(video);
       const notes = picked === undefined ? job.notes : picked;
       // 重新整理、從面板再打開一頁：說過要自己改的、放回去過的、付費的開始過了，都還記得
-      const was = didBefore(link.token, video);
-      const same = was ? { self: was.self, sent: was.sent, way: was.way, tried: was.tried } : job.edited ? { self: true } : { way: job.way };
+      // 這個分頁自己記的最新（共用的那一格可能存不進去）；沒有才看以前在別的分頁做過的
+      const mineWas = loadSession();
+      const was = mineWas?.token === link.token && mineWas.video === video ? mineWas : didBefore(link.token, video);
+      const same = was ? { self: was.self || job.edited, sent: was.sent, way: was.way, tried: was.tried } : job.edited ? { self: true } : { way: job.way };
       saveSession({ ...same, port: link.port, token: link.token, name: job.name, video, cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}), ...(notes ? { notes } : {}) });
       keepFile(file);
       window.location.replace("#/transcribe/2");
     } catch (e) {
+      await hydrateWork().catch(() => {});
       if (!mine()) return;
       setAsking(false);
       const err = e instanceof LinkError ? e : new LinkError("bad");
@@ -83,7 +97,7 @@ export default function Premiere() {
   // 改到一半重新整理、面板卻關掉了：字都還在，先讓人拿得走
   const s = loadSession();
   const w = loadWork();
-  const kept = s && w && videoKey(w) === s.video ? w : null;
+  const kept = w && (s ? videoKey(w) === s.video : w.fileModified === made) ? w : null;
 
   return (
     <div>
@@ -91,16 +105,16 @@ export default function Premiere() {
       <section className="card wizard-card" aria-label="連到 Premiere">
         {state.step === "elsewhere" ? (
           <>
-            <Alert kind="info">
-              「{state.name}」在另一個分頁做到一半，{state.paid ? "用的是付費的，要等它做完，不然錢會白花" : "AI 還沒改完"}。去那一頁等就好，這一頁可以關掉。
-            </Alert>
-            {!state.paid && (
-              <div className="actions">
+            <Alert kind={state.busy?.why === "unsaved" ? "warn" : "info"}>「{state.name}」{elsewhere(state.busy)}</Alert>
+            <div className="actions">
+              {state.busy?.why === "ai" ? (
                 <button type="button" className="btn" onClick={() => void run(true)}>
                   找不到那一頁，在這裡重新做
                 </button>
-              </div>
-            )}
+              ) : (
+                again
+              )}
+            </div>
           </>
         ) : state.step !== "stuck" ? (
           <>
@@ -137,7 +151,7 @@ export default function Premiere() {
         ) : (
           <>
             <Alert kind="warn">
-              {state.why === "bad" ? (state.text ?? "Premiere 給的東西看不懂，可能是面板太舊。請先更新面板，再按一次「在網頁改」。") : "連不到 Premiere 的面板。可能是面板關掉了，或這一份已經收起來了。回到 Premiere，在「剪輯」分頁的「聲音轉字幕」按「再打開網頁」，改過的字會接著用。"}
+              {state.why === "bad" ? (state.text ?? "Premiere 給的東西看不懂，可能是面板太舊。請先更新面板，再按一次「在網頁改」。") : "連不到 Premiere 的面板。可能是面板關掉了，或這一份已經收起來了。回到 Premiere，在「剪輯」分頁按「再打開網頁」，改過的字會接著用。"}
             </Alert>
             <div className="actions">
               {link && again}

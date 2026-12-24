@@ -91,7 +91,7 @@ const didList = (): [string, Did][] => {
     return [];
   }
 };
-function keepDid(s: PremiereSession) {
+export function keepDid(s: PremiereSession) {
   const id = hashString(s.token);
   const did: Did = { video: s.video, self: s.self, sent: s.sent, way: s.way, tried: s.tried };
   try {
@@ -364,6 +364,8 @@ export async function resumeWork(job: PremiereJob, f: File): Promise<"here" | "h
   await openEntry(e);
   const back = loadWork();
   if (!back || !sameFile(f, back)) return null;
-  if (!back.result?.words.length) saveWork({ ...back, result: workFromJob(job, f).result });
+  // 紀錄裡沒有的從面板給的補回來。人名、影片名稱也要：付費的寫到一半，少了它就當成另一種設定，寫好的會整份重付
+  const plain = workFromJob(job, f);
+  saveWork({ ...back, ...(back.result?.words.length ? {} : { result: plain.result }), names: back.names ?? plain.names, topic: back.topic ?? plain.topic });
   return "history";
 }

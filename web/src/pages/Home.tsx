@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Alert } from "../components";
+import { useRunState } from "../lib/busy";
 import { leftPremiere, movedPremiere } from "../lib/premiereTab";
 import { IconDownload, IconEye, IconPlay, IconUpload } from "../icons";
 
@@ -15,6 +16,7 @@ const STEPS = [
 export default function Home() {
   // 剛從 Premiere 那一頁離開的：說一次怎麼回去，換頁就不見
   const [left] = useState(() => leftPremiere());
+  const going = useRunState() === "running";
   const [moved] = useState(() => movedPremiere());
   useEffect(() => () => void (leftPremiere(""), movedPremiere("")), []);
   return (
@@ -22,7 +24,7 @@ export default function Home() {
       {moved && <Alert kind="info">「{moved}」在新的分頁打開了，去那一頁接著改。這一頁可以關掉。</Alert>}
       {left && (
         <Alert kind="success">
-          「{left}」收好了。要接著改，回 Premiere 的面板按「再打開網頁」。
+          {going ? `「${left}」付費的還在背景做，這一頁先不要關。做好了，左邊的「影音轉字幕」看得到。` : `「${left}」收好了。要接著改，回 Premiere 的面板按「再打開網頁」。`}
         </Alert>
       )}
       <section className="hero">

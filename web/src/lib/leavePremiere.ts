@@ -30,10 +30,14 @@ export async function leavePremiere(): Promise<void> {
   keepFile(null);
 }
 
-/** 同一份在新的分頁打開了：存好就放手，字留在自動存檔，新的那一頁直接接著用 */
+/** 有改過的字存不進去、或另一頁也改過還沒選要用哪一份：這時候收掉，那些字就不見了 */
+export const notSaved = async (): Promise<boolean> => {
+  await workSaved();
+  return workState().failed || workState().newer;
+};
+/** 同一份在新的分頁打開了：放手，字留在自動存檔，新的那一頁直接接著用 */
 export async function handOver(): Promise<void> {
   await workSaved();
   saveSession(null);
   forgetLink();
-  keepFile(null);
 }
