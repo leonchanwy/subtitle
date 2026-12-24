@@ -576,6 +576,16 @@ describe("從 Premiere 打開", () => {
     }
   });
 
+  it("在面板把這一份收起來了：直接說放不上去、給下載，不會叫人一直等", async () => {
+    await openList();
+    panel.token = "e5".repeat(24); // 這一份的門還在，可是認不得了
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("這一份在 Premiere 已經收起來了，沒有放上去"));
+    expect(text()).not.toContain("這裡會自己放回去");
+    expect(button(/下載 SRT 自己放/)).toHaveLength(1);
+    expect(panel.posts).toHaveLength(0);
+  });
+
   it("看一遍的畫面：每一句跟面板要一格；舊的面板沒有就照舊，只問一次", async () => {
     const shot = () => container.querySelector<HTMLImageElement>(".stage-frame");
     const asks = () => panel.asked.filter((x) => x.startsWith("frame"));
