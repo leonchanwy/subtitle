@@ -2094,8 +2094,11 @@ export default function Transcribe() {
   const stopsNow = useMemo(() => (premiere && !making && step === PROOF ? stopsFor(cues, issues, okCues, out.kind !== "source", canAskSuspects ? suspects : []).size : 0), [premiere, making, step, cues, issues, okCues, out.kind, canAskSuspects, suspects]);
   usePanelSay(
     premiere && !making && step === PROOF && result ? premiere.session : null,
-    seen > 1 && minutes ? { stage: "watch", value: Math.min(1, seen / (minutes * 60)) } : { stage: "ready", note: `${cues.length} 句${stopsNow ? `，${stopsNow} 句要你看，播到會自動停` : ""}` },
+    { ...(seen > 1 && minutes ? { stage: "watch" as const, value: Math.min(1, seen / (minutes * 60)) } : { stage: "ready" as const, note: `${cues.length} 句${stopsNow ? `，${stopsNow} 句要你看，播到會自動停` : ""}` }), ...(isDraft && premiere?.session.from !== "timeline" ? { raw: true as const } : {}) },
   );
+  // 沒放上去（面板在忙、開著別的專案）：人已經切回 Premiere 了，要叫他回來再按一次。面板關著的會自己再試，不用叫
+  const notBack = !!premiere && step === downloadStep && premiere.state === "failed" && !premiere.away;
+  usePanelSay(notBack ? premiere.session : null, notBack ? { stage: "turn", note: "字幕還沒放回 Premiere，回網頁再按一次" } : null);
   /** 請訂閱的 Claude 在每句下面寫馬來文 */
   const canMalay = !!premiere && !bilingualFlow && cues.some((c) => /\p{Script=Han}/u.test(c.text));
   function malayNext() {
@@ -3048,7 +3051,8 @@ export default function Transcribe() {
               take={takeFree}
               edited={handEdited}
               paidFirst={premiere.session.way === "paid"}
-              onPaidFirst={() => premiere.note({ way: undefined })}
+              onPaidFirst={(how) => premiere.note({ way: undefined, tried: how === "paid" })}
+              tried={!!premiere.session.tried}
               on={fixing}
               onTurn={(on) => {
                 setTurnedOn(on);

@@ -5,7 +5,7 @@ import { Alert, CopyButton, PageHeader } from "../components";
 import { IconFilm, IconReplay } from "../icons";
 import { getRunState } from "../lib/busy";
 import { pickedNotes } from "../lib/notes";
-import { LinkError, type PremiereLink, fetchAudio, fetchJob, linkFromHash, loadLink, loadSession, permission, resumeWork, saveLink, saveSession, workFromJob } from "../lib/premiereLink";
+import { LinkError, type PremiereLink, didBefore, fetchAudio, fetchJob, linkFromHash, loadLink, loadSession, permission, resumeWork, saveLink, saveSession, workFromJob } from "../lib/premiereLink";
 import { claimTab } from "../lib/oneTab";
 import { downloadText } from "../lib/srt";
 import { hydrateWork, keepFile, loadWork, saveWork, savedSrt, videoKey, workName } from "../lib/work";
@@ -51,9 +51,9 @@ export default function Premiere() {
       // 人選過的（自己貼的、不要給 Claude 看）比面板帶來的優先
       const picked = pickedNotes(video);
       const notes = picked === undefined ? job.notes : picked;
-      // 重新整理：說過要自己改的、放回去過的，都還記得
-      const was = loadSession();
-      const same = was?.token === link.token && was.video === video ? { self: was.self, sent: was.sent, way: was.way } : { way: job.way };
+      // 重新整理、從面板再打開一頁：說過要自己改的、放回去過的、付費的開始過了，都還記得
+      const was = didBefore(link.token, video);
+      const same = was ? { self: was.self, sent: was.sent, way: was.way, tried: was.tried } : job.edited ? { self: true } : { way: job.way };
       saveSession({ ...same, port: link.port, token: link.token, name: job.name, video, cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}), ...(notes ? { notes } : {}) });
       keepFile(file);
       window.location.replace("#/transcribe/2");

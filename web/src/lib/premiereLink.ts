@@ -9,13 +9,14 @@ import { glossaryRules, loadGlossary } from "./glossary";
 import { madeBefore, openEntry } from "./reopen";
 import { type SavedWork, loadWork, sameFile, saveWork, videoKey } from "./work";
 import { type EpisodeNotes, readNotes } from "./notes";
+import { hashString } from "./pipeline/stages";
 import type { HeardPart } from "./pipeline/settle";
 import type { Cue, Word } from "./transcribe";
 import { toRows } from "./twoRows";
 
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
-export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes; /** 人說不要等 Claude、要自己改：重新整理也不要又自己開始 */ self?: boolean; /** 面板選了付費的、還沒開始；開始了就拿掉，重新整理不會又花一次 */ way?: "paid"; /** 上次放回去的那一份（hashString）：重新整理之後沒改過，就不要再放一條一樣的 */ sent?: string };
+export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes; /** 人說不要等 Claude、要自己改：重新整理也不要又自己開始 */ self?: boolean; /** 面板選了付費的、還沒開始；開始了就拿掉，重新整理不會又花一次 */ way?: "paid"; /** 付費的開始過：停掉或沒做成之後從面板再打開一頁，要停下來讓人選，不能自己又開始、也不能悄悄改走免費的 */ tried?: boolean; /** 上次放回去的那一份（hashString）：重新整理之後沒改過，就不要再放一條一樣的 */ sent?: string };
 
 /** 面板給的那一份。時間都是秒，從送來的聲音的開頭算 */
 export type PremiereJob = {
@@ -42,6 +43,8 @@ export type PremiereJob = {
   notes?: EpisodeNotes;
   /** 在面板按了「最準的（付費）」：打開就直接做付費的，不用再按一次（面板上寫了價錢） */
   way?: "paid";
+  /** 已經改好放回去過的那一份：不是草稿了，不要又自己請 AI 從頭改 */
+  edited?: boolean;
   /** 時間軸上那條字幕本來上的顏色（#RRGGBB）：自己下載 SRT 時要帶著；放回去的由面板加 */
   color?: string;
 };
@@ -72,8 +75,36 @@ export function saveSession(s: PremiereSession | null) {
   } catch {
     // 存不了：重新整理之後要從面板再打開一次
   }
+  if (s) keepDid(s);
   tellPremiereTab();
 }
+
+/** 人在這一份做過的決定：說過要自己改、放回去的是哪一版、付費的開始過沒有。
+ *  面板每次都開新的分頁，只記在分頁裡的話，新的那一頁會從頭請 AI 再改一次、付費的再付一次 */
+type Did = Pick<PremiereSession, "video" | "self" | "sent" | "way" | "tried">;
+const DID = "atsub.premiere.did";
+const didList = (): [string, Did][] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(DID) ?? "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+function keepDid(s: PremiereSession) {
+  const id = hashString(s.token);
+  const did: Did = { video: s.video, self: s.self, sent: s.sent, way: s.way, tried: s.tried };
+  try {
+    localStorage.setItem(DID, JSON.stringify([[id, did], ...didList().filter(([x]) => x !== id)].slice(0, 30)));
+  } catch {
+    // 記不下來：新的分頁會再問一次
+  }
+}
+/** 這一份以前做過的決定；第一次打開是 null */
+export const didBefore = (token: string, video: string): Did | null => {
+  const d = didList().find(([x]) => x === hashString(token))?.[1];
+  return d?.video === video ? d : null;
+};
 export function loadLink(): PremiereLink | null {
   try {
     const v = JSON.parse(sessionStorage.getItem(LINK_KEY) ?? "null") as PremiereLink | null;
@@ -173,6 +204,7 @@ export function readJob(v: unknown): PremiereJob {
     ...(typeof j.topic === "string" && j.topic.trim() ? { topic: j.topic.trim().slice(0, 200) } : {}),
     ...(readNotes(j.notes) ? { notes: readNotes(j.notes) } : {}),
     ...(j.way === "paid" ? { way: "paid" as const } : {}),
+    ...(j.edited === true ? { edited: true } : {}),
     ...(typeof j.color === "string" && /^#[0-9a-f]{6}$/i.test(j.color) ? { color: j.color } : {}),
   };
 }

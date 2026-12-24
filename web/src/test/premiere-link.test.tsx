@@ -548,6 +548,51 @@ describe("從 Premiere 打開", () => {
     c.close();
   });
 
+  it("自己改過字、離開了，從面板再打開：不會又自己請 AI 從頭改，也不會蓋掉", async () => {
+    await openList();
+    await type(line(1), "我自己改的字");
+    await pause(700);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await press(button(/^離開，回首頁$/)[0]);
+    await wait(() => loadSession() === null);
+    await pause(300);
+    localStorage.removeItem("atsub.premiere.did"); // 就算「我自己改」那個決定沒記住，紀錄裡也看得出人改過
+    const times = ear.times;
+    await open();
+    await wait(() => loadSession() !== null);
+    await pause(400);
+    expect(container.querySelector(".making")).toBeNull();
+    expect(ear.times).toBe(times);
+    expect(JSON.stringify(loadWork()?.cues)).toContain("我自己改的字");
+  });
+
+  it("面板說是改好放回去過的那一份：不當成草稿，不會自己從頭改", async () => {
+    panel.job = { ...JOB, edited: true, way: "paid" };
+    await open();
+    await wait(() => loadSession() !== null);
+    await pause(400);
+    expect(loadSession()).toMatchObject({ self: true });
+    expect(loadSession()?.way).toBeUndefined();
+    expect(container.querySelector(".making")).toBeNull();
+  });
+
+  it("放不上去（面板在忙）：跟面板說回來再按一次，不會變成「網頁可能關掉了」", async () => {
+    panel.says = [];
+    const k = (panel.token = "d4".repeat(24));
+    panel.reply = { ok: false, text: "面板正在送審，等它做完再按一次。" };
+    await openList(`#/premiere?p=51234&k=${k}`);
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("面板正在送審"));
+    await wait(() => panel.says!.at(-1)?.stage === "turn");
+    expect(panel.says!.at(-1)!.note).toBe("字幕還沒放回 Premiere，回網頁再按一次");
+    panel.reply = { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" };
+    const n = panel.says!.length;
+    await press(button(/再放一次$/)[0]);
+    await wait(() => text().includes("已經放上時間軸"));
+    await pause(100);
+    expect(panel.says!.length).toBe(n);
+  });
+
   it("另一個分頁的 AI 還在做：不從頭再來一次，請人去那一頁；找不到才在這裡重做", async () => {
     const { c, heard } = otherTab();
     const told: boolean[] = [];
@@ -1078,6 +1123,7 @@ describe("從 Premiere 打開", () => {
           clearWork();
           await workSaved();
           sessionStorage.clear();
+          localStorage.removeItem("atsub.premiere.did"); // 第二圈當成第一次打開；不清的話它記得「我自己改」
           root = createRoot(container);
           Object.assign(box, { state: "none", more: {}, said: [] });
         }
@@ -1605,6 +1651,55 @@ describe("從 Premiere 打開", () => {
           await wait(() => text().includes("付費 AI 寫好了"), 9000);
           expect([paid.length, gpt, ear.times]).toEqual([1, 1, 0]);
           expect(loadSession()?.way).toBeUndefined();
+        });
+
+        /** 面板的按鈕每次都開新的分頁：分頁裡記的都沒有，瀏覽器裡存的還在 */
+        const newTab = async (k: string) => {
+          await workSaved();
+          await act(async () => root.unmount());
+          root = createRoot(container);
+          sessionStorage.clear();
+          keepFile(null);
+          await open(`#/premiere?p=51234&k=${k}`);
+        };
+        it("付費的沒做成，從面板再打開一頁：停下來讓人選，不會自己又付一次，也不會悄悄改走免費的", async () => {
+          write = () => new Response(JSON.stringify({ error: { message: "You exceeded your current quota", code: "insufficient_quota" } }), { status: 429 });
+          panel.job = { ...JOB, way: "paid" };
+          panel.says = [];
+          const k = (panel.token = "c1".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => /沒有寫成，字幕沒有變/.test(text()), 20000);
+          expect(paid).toHaveLength(1);
+          const tries = gpt;
+          await newTab(k);
+          await wait(() => button(/^改用免費的$/).length === 1);
+          await pause(300);
+          expect([paid.length, gpt, ear.times]).toEqual([1, tries, 0]);
+          expect(panel.says!.at(-1)).toMatchObject({ stage: "stuck", note: "付費的沒有做完，回網頁選要接著做，還是改用免費的" });
+          write = () => null;
+          await press(button(/^接著做（/)[0]);
+          await wait(() => text().includes("付費 AI 寫好了"), 9000);
+          expect(paid).toHaveLength(1); // 聽過的不再付
+        }, 40000);
+
+        it("說過「我自己改」，從面板再打開一頁：還是自己改，AI 不會又從頭跑；面板知道沒有改過", async () => {
+          ear.slow = true;
+          panel.says = [];
+          const k = (panel.token = "c2".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => button(/^不等了，我自己改$/).length === 1);
+          await press(button(/^不等了，我自己改$/)[0]);
+          await wait(() => !!container.querySelector("[data-i], .watch-main"));
+          ear.slow = false;
+          ear.heard = say("今天我們去夜市", 0);
+          const times = ear.times;
+          await newTab(k);
+          await wait(() => panel.says!.at(-1)?.stage === "ready");
+          await pause(300);
+          expect(container.querySelector(".making")).toBeNull();
+          expect(ear.times).toBe(times);
+          expect(panel.says!.at(-1)!.raw).toBe(true);
+          ear.heard = [];
         });
 
         it("在面板按了付費的、可是沒有 key：不會偷偷改走免費的；存好就自己開始，也可以改用免費的", async () => {
