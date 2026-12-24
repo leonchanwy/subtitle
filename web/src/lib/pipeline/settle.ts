@@ -25,8 +25,10 @@ export function settle(parts: HeardPart[], main: TimedWord[], conv: (s: string) 
     if (!said.length) return [];
     const near = units.filter((u) => u.mid >= start - EDGE && u.mid <= end + EDGE);
     const guess = said.map((c, i) => ({ key: keyOf(c), mid: start + ((end - start) * (i + 0.5)) / said.length }));
-    // 平均分的時間不準，對的時候不看差幾秒，只看順序
-    const map = alignUnits(near, guess, end - start + 2 * EDGE);
+    // 平均分的時間不準（一段四十秒，中間停一下就差十幾秒），對的時候幾乎只看順序。
+    // 差幾秒照算的話，明明一樣的字會配不起來，後面整串往後推好幾行（2026-12-24 上線後在真資料抓到）
+    const loose = (u: { key: string; mid: number }[]) => u.map((x) => ({ ...x, mid: x.mid * 0.1 }));
+    const map = alignUnits(loose(near), loose(guess), end - start + 2 * EDGE);
     const same = map.map((k, i) => k >= 0 && near[k].key === guess[i].key);
     const at: (number | null)[] = map.map((k, i) => (same[i] && (same[i - 1] || same[i + 1] || said.length < 8) ? near[k].mid : null)); // 只有孤零零一個字一樣，多半是碰巧
     const fixed = at.flatMap((t, i) => (t === null ? [] : [{ i, t }]));
