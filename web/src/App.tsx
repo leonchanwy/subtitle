@@ -165,7 +165,7 @@ export default function App() {
             <div key={g.id} className="nav-group">
               <div className="nav-title">{g.label}</div>
               {ROUTES.filter((r) => r.group === g.id).map((r) => (
-                <a key={r.path} href={`#/${r.path}`} className={path === r.path ? "active" : ""} aria-current={path === r.path ? "page" : undefined}>
+                <a key={r.path} href={r.path === "transcribe" && path !== "transcribe" && runState === "done" ? "#/transcribe/2" : `#/${r.path}`} className={path === r.path ? "active" : ""} aria-current={path === r.path ? "page" : undefined}>
                   <span className="nav-icon" aria-hidden>
                     {r.icon}
                   </span>

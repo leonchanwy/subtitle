@@ -68,6 +68,8 @@ export type PendingRun = {
   jobs: Record<string, SavedJob>;
   /** 每一批都送出去了：剩下的只要等，不用再付錢 */
   parked: boolean;
+  /** 從 Premiere 來的：檔案是面板給的，剪輯師電腦裡沒有，不要在「準備」頁叫人選同一支接著做 */
+  premiere?: boolean;
 };
 
 const PREFIX = "run.pending.";

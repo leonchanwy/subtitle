@@ -67,7 +67,7 @@ function NotifyLine() {
 type WakeLock = { release(): Promise<void> };
 
 /** 跑的時候：分頁標題寫進度、請電腦不要睡著；人在別的分頁時跑完，標題寫好了，回來就恢復 */
-export function useRunSignals(running: boolean, progress: number, label: string | null, failed: boolean) {
+export function useRunSignals(running: boolean, progress: number, label: string | null, failed: boolean, failedAt = "#/transcribe") {
   const title = useRef("");
   const was = useRef(false);
   useEffect(() => {
@@ -79,7 +79,7 @@ export function useRunSignals(running: boolean, progress: number, label: string 
     }
     if (!was.current) return;
     was.current = false;
-    notify(failed ? "字幕沒做完" : "字幕做好了", failed ? "點一下回去看原因" : "點一下回去看一遍", failed ? "#/transcribe" : "#/transcribe/2");
+    notify(failed ? "字幕沒做完" : "字幕做好了", failed ? "點一下回去看原因" : "點一下回去看一遍", failed ? failedAt : "#/transcribe/2");
     const back = title.current;
     if (!document.hidden) {
       document.title = back;

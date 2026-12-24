@@ -3573,13 +3573,55 @@ button.watch-line:hover {
 .free-fix .actions {
   align-items: center;
 }
-.free-better {
+.locked {
+  display: contents;
+}
+.locked[inert] > * {
+  opacity: 0.5;
+}
+.free-fix .ways {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.free-fix .ways li {
+  display: grid;
+  grid-template-columns: 176px 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.free-fix .ways .btn {
+  justify-content: center;
+  width: 100%;
+}
+.free-fix .ways small {
+  display: block;
+  margin-top: 2px;
+}
+.free-fix .way-left {
+  margin-left: 8px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.free-fix .ways-note {
+  color: var(--muted);
+}
+.free-fix .ways-more {
+  display: grid;
+  gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-  font-size: 14px;
 }
-.free-better .btn {
-  margin: 2px 4px 2px 0;
+@media (max-width: 640px) {
+  .free-fix .ways li {
+    grid-template-columns: 1fr;
+  }
 }
 .premiere-back {
   display: grid;
