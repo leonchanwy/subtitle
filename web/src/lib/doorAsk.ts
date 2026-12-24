@@ -70,6 +70,7 @@ const watch = (f: () => void) => {
 
 export const doorAsk = (id: string): DoorAsk | undefined => asks.get(id);
 export const useDoorAskOf = (id: string) => useSyncExternalStore(watch, () => asks.get(id));
+export const doorGoing = () => going;
 export const useDoorAsks = () => useSyncExternalStore(watch, () => going);
 export function showDoorAsk(id: string): () => void {
   shown.set(id, (shown.get(id) ?? 0) + 1);

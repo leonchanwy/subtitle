@@ -32,19 +32,22 @@ export type MalayAsk = {
 };
 
 const KEY = "atsub.malayAsked";
-/** 重新整理網頁也要認得；存不下就只記在這一頁 */
-const asked: MalayAsk[] = (() => {
+/** 重新整理、從面板再打開一頁都要認得（複製給 Claude 之後，答案常常貼在新的那一頁）；存不下就只記在這一頁 */
+const stored = (): MalayAsk[] => {
   try {
-    const v = JSON.parse(sessionStorage.getItem(KEY) ?? "[]") as MalayAsk[];
+    const v = JSON.parse(localStorage.getItem(KEY) ?? "[]") as MalayAsk[];
     return Array.isArray(v) ? v : [];
   } catch {
     return [];
   }
-})();
+};
+const asked: MalayAsk[] = stored();
 function keep() {
   asked.splice(0, asked.length - 4);
   try {
-    sessionStorage.setItem(KEY, JSON.stringify(asked));
+    // 別的分頁問過的也留著
+    const others = stored().filter((a) => !asked.some((b) => b.code === a.code));
+    localStorage.setItem(KEY, JSON.stringify([...others, ...asked].slice(-4)));
   } catch {
     // 存不下：這一頁沒關就還在
   }

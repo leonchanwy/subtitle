@@ -12,6 +12,8 @@ export type PanelSay = {
   left?: number;
   /** 給人看的一句話：要按什麼、為什麼沒做成 */
   note?: string;
+  /** ready、watch：AI 沒有改過，是電腦轉的草稿。面板才不會說「改好了」 */
+  raw?: true;
 };
 
 let deaf = "";
@@ -26,8 +28,8 @@ export function tellPanel(l: PremiereLink, s: PanelSay): void {
   const same = last.token === l.token && last.stage === s.stage && last.note === (s.note ?? "");
   if (same && Date.now() - last.at < EVERY) return;
   last = { token: l.token, stage: s.stage, note: s.note ?? "", at: Date.now() };
-  const { stage, value, left, note } = s;
-  const body = JSON.stringify({ stage, ...(value !== undefined ? { value: Math.round(value * 1000) / 1000 } : {}), ...(left ? { left: Math.round(left) } : {}), ...(note ? { note: note.slice(0, 200) } : {}) });
+  const { stage, value, left, note, raw } = s;
+  const body = JSON.stringify({ stage, ...(value !== undefined ? { value: Math.round(value * 1000) / 1000 } : {}), ...(left ? { left: Math.round(left) } : {}), ...(note ? { note: note.slice(0, 200) } : {}), ...(raw ? { raw } : {}) });
   void fetch(`http://127.0.0.1:${l.port}/${l.token}/say`, { method: "POST", cache: "no-store", credentials: "omit", headers: { "Content-Type": "application/json" }, body }).then(
     (r) => {
       if (r.status === 404) deaf = l.token;

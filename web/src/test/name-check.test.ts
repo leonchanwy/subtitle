@@ -24,6 +24,7 @@ describe("這集的名字", () => {
   });
   it("常見字、整句英文、's 不算；全名算進單獨的名字", () => {
     expect(forms([...many("Then 我們走", 4), ...many("They 來了", 3), ...many("Actually 還好", 3), ...many("Nasi Lemak 好吃", 3), ...many("This is a very long line", 4)])).toEqual([]);
+    expect(forms([...many("Eh 等一下", 2), ...many("Kamu 是誰", 2), ...many("Tunggu 一下", 2), ...many("Abang Rahim 來了", 2)])).toEqual([["Abang Rahim", "Abang Rahim 2"]]);
     expect(forms([...many("Luqman 的", 5), ...many("Luqman's 房間", 2)])).toEqual([["Luqman", "Luqman 7"]]);
     expect(forms(["Kayden 好", "美食專家 Kayden Yong"])).toEqual([["Kayden", "Kayden 2"]]);
     expect(similarName("Zaza", "Fatin")).toBe(false);

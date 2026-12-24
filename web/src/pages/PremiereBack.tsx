@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components";
 import { IconAlert, IconCheck, IconFilm } from "../icons";
 import { pickNotes } from "../lib/notes";
-import { LinkError, type PremiereSession, loadSession, panelHere, permission, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
+import { LinkError, type PremiereSession, keepDid, loadSession, panelHere, permission, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
 
 export type Premiere = {
   session: PremiereSession;
@@ -19,7 +19,7 @@ export type Premiere = {
   /** 換一份給 Claude 看的文字稿，或不給它看 */
   setNotes: (n: PremiereSession["notes"]) => void;
   /** 記在這個分頁：不等 Claude 了、要自己改；上次放回去的是哪一份 */
-  note: (v: Pick<PremiereSession, "self" | "sent" | "way">) => void;
+  note: (v: Pick<PremiereSession, "self" | "sent" | "way" | "tried">) => void;
 };
 
 /** 送出去了才斷線：可能已經放好了，不能自己再送一次 */
@@ -28,7 +28,7 @@ const CLOSED = "這一份在 Premiere 已經收起來了，沒有放上去。請
 const WHY: Record<LinkError["why"], string> = {
   asked: "剛才還沒有按到「允許」。再按一次，網址下面跳出小視窗時按「允許」。",
   blocked: "瀏覽器沒有准這個網站連到 Premiere。按網址左邊的小圖示，把「這部裝置上的其他應用程式」打開，再按一次。",
-  gone: "連不到 Premiere 的面板。打開 Premiere 和 Sweetice 面板，這裡會自己放回去，不用再按。面板開著還是不行，就在面板的「聲音轉字幕」按「再打開網頁」，改過的字會接著用。面板上沒有這一份了，就下載 SRT 自己放。",
+  gone: "連不到 Premiere 的面板。打開 Premiere 和 Sweetice 面板，這裡會自己放回去，不用再按。面板開著還是不行，就在面板的「剪輯」按「再打開網頁」，改過的字會接著用。面板上沒有這一份了，就下載 SRT 自己放。",
   bad: "Premiere 那邊沒有說放好了沒有，請回去看一下時間軸。",
 };
 
@@ -58,8 +58,11 @@ export function usePremiere(file: File | null): Premiere | null {
       setSession(next);
     },
     note(v) {
-      const next = { ...session, ...v };
-      saveSession(next);
+      // 連著記兩件事，第二次要從最新的接下去。這一份已經交給別的分頁了，就只記決定，不要又當成自己的
+      const now = loadSession();
+      const next = { ...(now ?? session), ...v };
+      if (now) saveSession(next);
+      else keepDid(next);
       setSession(next);
     },
     refuse: (text) => setNow({ state: "failed", text }),
@@ -99,7 +102,8 @@ export default function PremiereBack({ premiere: p, onSend, onDownload, disabled
     const t = setInterval(() => void panelHere(p.session).then((here) => here && send.current()), 4000);
     return () => clearInterval(t);
   }, [p.away, disabled, p.session.token]); // eslint-disable-line react-hooks/exhaustive-deps
-  const again = done && p.state === "ok" && p.times > 0 && p.times === before;
+  // 從面板再打開的那一頁：上次在別的分頁放過、字沒有改，也一樣沒有送，要說
+  const again = (done && p.state === "ok" && p.times > 0 && p.times === before) || (p.state === "idle" && !!p.session.sent && !changed);
   // 面板說的第一句是「放好了」，後面每一句都是回 Premiere 還要做的事：一行一件，不要跟綠色的混在一起
   const [first = "", ...rest] = p.text.split(/(?<=。)/).filter((x) => x.trim());
   const todo = rest.filter((x) => /眼睛|樣式|看一下|拖/.test(x));
