@@ -257,11 +257,35 @@ export async function askPanel(l: PremiereLink, prompt: string, signal?: AbortSi
   const r = await knock(l, "ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt }), signal }).catch(() => {
     throw new Error(says);
   });
-  const v = (await r.json().catch(() => null)) as { ok?: unknown; text?: unknown } | null;
+  const v = (await r.json().catch(() => null)) as { ok?: unknown; text?: unknown; usd?: unknown } | null;
   if (typeof v?.text !== "string") throw new Error(says);
   if (v.ok !== true) throw new Error(v.text);
+  if (num(v.usd) && v.usd > 0) addSpent(l.token, v.usd);
   return v.text;
 }
+
+/** 這一份一共用了多少公司額度（美元，伺服器估的）：改字幕、寫馬來文、找怪句子加起來。舊的面板、算不出來的沒有 */
+const SPENT = "atsub.premiere.spent";
+const spentList = (): [string, number][] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(SPENT) ?? "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+export const spentOn = (token: string): number => spentList().find(([x]) => x === hashString(token))?.[1] ?? 0;
+function addSpent(token: string, usd: number) {
+  const id = hashString(token);
+  const all = spentOn(token) + usd;
+  try {
+    localStorage.setItem(SPENT, JSON.stringify([[id, all], ...spentList().filter(([x]) => x !== id)].slice(0, 30)));
+  } catch {
+    // 記不下來：不說就好
+  }
+}
+/** 和面板上寫的一樣（sweetice-premiere 的 core/check-list.ts） */
+export const spentText = (usd: number): string => (usd <= 0 ? "" : usd < 0.01 ? "用了不到 US$0.01 的公司額度。" : `大約用了 US$${usd.toFixed(2)} 的公司額度。`);
 
 /** 面板在這台 Mac 用 Whisper 再聽一遍的狀況（面板那半：cep-plugin/src/web-edit.ts 的 more）。舊的面板、沒裝的都是 missing */
 export type MacEar = { state: "missing" | "ready" | "running" | "done" | "failed"; value: number; parts: HeardPart[]; /** 沒聽成的原因 */ text?: string };
