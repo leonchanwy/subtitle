@@ -122,7 +122,7 @@ describe("看一遍之前，先請 Claude 找怪怪的句子", () => {
     await click("貼上 Claude 的回答");
     await wait(() => text().includes("Claude 找了 1 句覺得怪的"), "收下");
     expect(left()).not.toBe(before);
-    expect(left()).toMatch(/還有 \d+ 句要看/);
+    expect(left()).toMatch(/\d+ 句要你看/);
     expect(JSON.parse(localStorage.getItem("atsub.suspects")!)[0].list).toHaveLength(1);
     await click("不要了");
     await wait(() => left() === before, "拿掉");

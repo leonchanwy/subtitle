@@ -152,9 +152,8 @@ export default function WatchPanel({
           )}
           {helper}
         </div>
-        <button type="button" className="btn primary big watch-main" {...stay} onClick={onMain}>
+        <button type="button" className="btn primary big watch-main" data-key="空白鍵" {...stay} onClick={onMain}>
           <IconPlay size={22} /> {pendingNames ? `改好這 ${pendingNames} 個名字，開始看` : time > 1 ? `從 ${mmss(time)} 接著看` : intro ? "名字好了，開始看" : "開始看"}
-          <kbd aria-hidden>空白鍵</kbd>
         </button>
         {skip}
       </section>
@@ -174,14 +173,12 @@ export default function WatchPanel({
           {later}
         </div>
         {left > 0 && (
-          <button type="button" className="btn primary big watch-main" {...stay} onClick={onLeft}>
+          <button type="button" className="btn primary big watch-main" data-key="空白鍵" {...stay} onClick={onLeft}>
             <IconPlay size={22} /> 去看那 {left} 句
-            <kbd aria-hidden>空白鍵</kbd>
           </button>
         )}
-        <button type="button" className={left ? "btn" : "btn primary big watch-main"} {...stay} onClick={next.onClick} disabled={next.disabled}>
+        <button type="button" className={left ? "btn" : "btn primary big watch-main"} data-key={left ? undefined : "空白鍵"} {...stay} onClick={next.onClick} disabled={next.disabled}>
           {next.icon} {next.label}
-          {!left && <kbd aria-hidden>空白鍵</kbd>}
         </button>
         {next.also && (
           <button type="button" className="btn watch-quiet" {...stay} onClick={next.also.onClick} disabled={next.disabled}>

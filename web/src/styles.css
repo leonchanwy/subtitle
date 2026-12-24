@@ -3402,7 +3402,9 @@ button.check-item:hover {
   font-size: 13.5px;
   font-weight: 400;
 }
-.watch-main kbd {
+/* 按鍵用樣式畫：按鈕念出來還是「開始看」 */
+.watch-main[data-key]::after {
+  content: attr(data-key);
   margin-left: 4px;
   padding: 1px 7px;
   border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
