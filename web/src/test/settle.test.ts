@@ -11,6 +11,13 @@ describe("一整段的字對到每一句", () => {
     expect(cut(w, 9)).toEqual(["今天我们去夜市吃饭", "什么都很好吃"]);
     expect(w.map((x) => x.start)).toEqual([...w.map((x) => x.start)].sort((a, b) => a - b));
   });
+  it("一段四十幾秒、話都擠在前面：字照主稿真的講的時間，不會整串往後推", () => {
+    const first = "然後多少錢啊如果我認識的話我看他送我什麼";
+    const main = [...say(first, 0, 0.2), ...say("我就送回一樣的東西", 40, 0.2)];
+    const w = settle([{ start: 0, end: 44, text: first + "我就送回一樣的東西" }], main);
+    expect(w.filter((x) => x.start < 5).map((x) => x.text).join("")).toBe(first);
+    expect(w.filter((x) => x.start >= 39.9).map((x) => x.text).join("")).toBe("我就送回一樣的東西");
+  });
   it("字的順序不會倒：句尾對到的時間比這一段還晚、兩段互相伸進對方，也照講的順序", () => {
     const main = say("今天我們去吃好吃的東西啦", 0, 0.18);
     const one = settle([{ start: 0, end: 1.9, text: "今天我們去吃好吃的東西那個" }], main);
