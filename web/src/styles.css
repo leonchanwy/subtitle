@@ -3604,6 +3604,19 @@ button.watch-line:hover {
 .ask-time {
   font-variant-numeric: tabular-nums;
 }
+.ep-notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ep-notes label {
+  flex-basis: 100%;
+}
+.ep-notes textarea {
+  width: 100%;
+  margin-top: 4px;
+}
 .free-fix .actions {
   align-items: center;
 }

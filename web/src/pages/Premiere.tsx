@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, CopyButton, PageHeader } from "../components";
 import { IconFilm, IconReplay } from "../icons";
 import { getRunState } from "../lib/busy";
+import { pickedNotes } from "../lib/notes";
 import { LinkError, type PremiereLink, fetchAudio, fetchJob, linkFromHash, loadLink, loadSession, permission, resumeWork, saveLink, saveSession, workFromJob } from "../lib/premiereLink";
 import { downloadText } from "../lib/srt";
 import { hydrateWork, keepFile, loadWork, saveWork, savedSrt, videoKey, workName } from "../lib/work";
@@ -38,7 +39,11 @@ export default function Premiere() {
       const old = await resumeWork(job, file).catch(() => null);
       if (!mine()) return;
       if (!old) saveWork(workFromJob(job, file));
-      saveSession({ port: link.port, token: link.token, name: job.name, video: videoKey({ fileName: file.name, fileSize: file.size, fileModified: file.lastModified }), cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}) });
+      const video = videoKey({ fileName: file.name, fileSize: file.size, fileModified: file.lastModified });
+      // 人選過的（自己貼的、不要給 Claude 看）比面板帶來的優先
+      const picked = pickedNotes(video);
+      const notes = picked === undefined ? job.notes : picked;
+      saveSession({ port: link.port, token: link.token, name: job.name, video, cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}), ...(notes ? { notes } : {}) });
       keepFile(file);
       window.location.replace("#/transcribe/2");
     } catch (e) {

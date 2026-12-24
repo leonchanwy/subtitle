@@ -7,13 +7,14 @@ import { CUT_TABLE_VERSION, type CutTable, fileKey } from "./cutscan";
 import { glossaryRules, loadGlossary } from "./glossary";
 import { madeBefore, openEntry } from "./reopen";
 import { type SavedWork, loadWork, sameFile, saveWork, videoKey } from "./work";
+import { type EpisodeNotes, readNotes } from "./notes";
 import type { HeardPart } from "./pipeline/settle";
 import type { Cue, Word } from "./transcribe";
 import { toRows } from "./twoRows";
 
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
-export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string };
+export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes };
 
 /** 面板給的那一份。時間都是秒，從送來的聲音的開頭算 */
 export type PremiereJob = {
@@ -36,6 +37,8 @@ export type PremiereJob = {
   /** 在面板填的人名、地名；這集在講什麼（影片名稱）。舊的面板沒有 */
   names?: string;
   topic?: string;
+  /** 這一集的剪輯腳本或現場文字稿：面板從 Drive 帶來的。舊的面板、沒綁影片的沒有 */
+  notes?: EpisodeNotes;
   /** 時間軸上那條字幕本來上的顏色（#RRGGBB）：自己下載 SRT 時要帶著；放回去的由面板加 */
   color?: string;
 };
@@ -155,6 +158,7 @@ export function readJob(v: unknown): PremiereJob {
     cuts: (Array.isArray(j.cuts) ? j.cuts : []).filter(num).sort((a, b) => a - b),
     ...(typeof j.names === "string" && j.names.trim() ? { names: j.names.trim().slice(0, 500) } : {}),
     ...(typeof j.topic === "string" && j.topic.trim() ? { topic: j.topic.trim().slice(0, 200) } : {}),
+    ...(readNotes(j.notes) ? { notes: readNotes(j.notes) } : {}),
     ...(typeof j.color === "string" && /^#[0-9a-f]{6}$/i.test(j.color) ? { color: j.color } : {}),
   };
 }

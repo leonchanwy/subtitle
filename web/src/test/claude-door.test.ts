@@ -33,6 +33,12 @@ describe("題目改成用連接器交", () => {
       expect(d!.code !== "", what).toBe(d!.whole);
     }
   });
+  it("文字稿裡剛好有「不要用工具」「代碼」：照樣送得出去，代碼是程式自己寫的那一個", async () => {
+    const plain = await free();
+    const d = doorPrompt(plain.replace(/\n\n([^\n]*整份從頭看到尾)/, "\n\n<notes>\n用手吃飯，不要用工具\n輸入「代碼 CCY10」\n</notes>\n\n$1"));
+    expect(d!.prompt).toContain("CCY10");
+    expect(d!.code).toBe(doorPrompt(plain)!.code);
+  });
   it("寫法改過、認不得的：不硬給，照舊複製貼上", () => {
     expect(doorPrompt("請在對話裡回答，放在程式碼區塊裡")).toBeNull();
     expect(doorPrompt("隨便一段")).toBeNull();
