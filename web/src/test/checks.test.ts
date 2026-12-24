@@ -1,6 +1,6 @@
 // 交片前檢查：每種問題至少一個例子（句子都是自己編的）
 import { describe, expect, it } from "vitest";
-import { type CheckCue, type IssueKind, groupIssues, issueSummary, loadToTraditional, malayBudget, runChecks, simplifiedFixer } from "../lib/checks";
+import { type CheckCue, type IssueKind, groupIssues, issueSummary, loadToTraditional, malayBudget, runChecks, simplifiedFixer, stuckRuns } from "../lib/checks";
 import { basePreset } from "../lib/presets";
 
 const ccy = basePreset("ccy-long");
@@ -152,6 +152,26 @@ describe("馬來文行的檢查", () => {
     expect(only(c)).toEqual(["msPunct", "msCase"]);
     const long: CheckCue = { start: 0, end: 1.2, text: "Saya nak makan nasi lemak dekat kedai mamak sebelah rumah", lang: "ms" };
     expect(only(long)).toEqual(["msLong", "msFast"]);
+  });
+});
+
+describe("同一句一直重複（機器聽壞了）", () => {
+  const same = (n: number, text: string, from = 10, len = 1) => Array.from({ length: n }, (_, k) => cue(text, undefined, from + k * len, from + (k + 1) * len));
+  it("連續四條以上、加起來四秒以上才報，只報在第一條，說到哪裡為止", () => {
+    const cues = [cue("歡迎收看", undefined, 0, 1.5), ...same(26, "我先來唱"), cue("好聽嗎？", undefined, 40, 41)];
+    const got = runChecks(cues, ccy).filter((x) => x.kind === "stuck");
+    expect(got).toEqual([{ i: 1, kind: "stuck", msg: "同一句連續 26 條（到 0:36），多半是機器聽壞了，這一段要重聽" }]);
+  });
+  it("正常的不報：剪輯切開的一兩條、真的講三次、快快喊四次、短短的「對」、中間隔開的、不同句", () => {
+    expect(stuckRuns(same(3, "謝謝大家"))).toEqual([]);
+    expect(stuckRuns(same(5, "快點快點", 0, 0.6))).toEqual([]);
+    expect(stuckRuns(same(8, "對對"))).toEqual([]);
+    expect(stuckRuns([0, 5, 10, 15].map((t) => cue("你覺得呢", undefined, t, t + 1)))).toEqual([]);
+    expect(stuckRuns(["我先來唱", "你先來唱", "我先來唱", "你先來唱"].map((x, k) => cue(x, undefined, k, k + 1)))).toEqual([]);
+  });
+  it("標點、空格、大小寫不一樣也算同一句；空白的字幕不算", () => {
+    expect(stuckRuns(["I am here", "i am here.", "I am here!", "I am  here"].map((x, k) => cue(x, undefined, k, k + 1)))).toEqual([{ i: 0, n: 4, end: 4 }]);
+    expect(stuckRuns(same(9, " "))).toEqual([]);
   });
 });
 

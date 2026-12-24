@@ -8,7 +8,7 @@ import { type ProofCue, SPEEDS, needsCheck as cueNeedsCheck, otherHearings } fro
  * 交片前檢查裡，值得停下來給人看的種類。
  * 「停留太短」「只有語助詞」「重疊」不停：兩集定稿自己也這樣切（一集 250 多句），停下來只會打斷人（2026-12-22 量過）。
  */
-export const STOP_KINDS: ReadonlySet<Issue["kind"]> = new Set(["intro", "zhLong", "simplified", "variant", "money"] as const);
+export const STOP_KINDS: ReadonlySet<Issue["kind"]> = new Set(["stuck", "intro", "zhLong", "simplified", "variant", "money"] as const);
 
 /** 這句看過、說沒問題了：用時間加字認，改了字就要重新看 */
 export const stopKey = (c: Pick<ProofCue, "start" | "text">) => `${c.start.toFixed(2)}|${c.text}`;

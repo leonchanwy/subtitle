@@ -28,6 +28,11 @@ describe("哪幾句要停", () => {
     expect(stopsFor(cues, issues).get(0)).toBe("正片寫成「今天去海灘」；15 字，最多 14 字");
     expect(stopsFor(cues, issues).has(2)).toBe(false);
   });
+  it("同一句一直重複：播到第一條停一次，說過沒問題就不再停", () => {
+    const issues: Issue[] = [{ i: 0, kind: "stuck", msg: "同一句連續 26 條" }];
+    expect([...stopsFor([c(1, 2, "我先來唱"), c(2, 3, "我先來唱")], issues)]).toEqual([[0, "同一句連續 26 條"]]);
+    expect(stopsFor([c(1, 2, "我先來唱")], issues, new Set([stopKey(c(1, 2, "我先來唱"))])).size).toBe(0);
+  });
   it("說過沒問題的不再停；改了字就重新算。AI 沒把握的要真的確認過才不停", () => {
     const issues: Issue[] = [{ i: 0, kind: "zhLong", msg: "太長" }];
     const done = new Set([stopKey(cues[0]), stopKey(cues[1])]);
