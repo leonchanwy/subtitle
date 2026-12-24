@@ -115,7 +115,13 @@ export default function AskClaude<C extends Cue>({ id, cues, label, go = label, 
     setAskedNow(true);
     openApp(claudeLink(text, /Windows/.test(navigator.userAgent)).href);
   }
+  /** 瀏覽器正在問能不能看剪貼簿：那個小視窗在角落，不說的話看起來像按了沒反應 */
+  const [asksYou, setAsksYou] = useState(false);
+  /** 第幾次按貼上：等允許的時候自己貼好了，晚到的那一份就不要了 */
+  const turn = useRef(0);
   function answer(text: string) {
+    turn.current++;
+    setAsksYou(false);
     try {
       if (!take(text, asked.get(id) as C[] | undefined)) return;
     } catch (e) {
@@ -127,12 +133,26 @@ export default function AskClaude<C extends Cue>({ id, cues, label, go = label, 
     setTyping(false);
   }
   async function paste() {
+    const me = ++turn.current;
+    const slow = setTimeout(() => {
+      if (me !== turn.current) return;
+      setAsksYou(true);
+      setTyping(true); // 找不到那個視窗也有路走：自己按貼上不用允許
+    }, 1000);
     const text = await Promise.resolve(navigator.clipboard?.readText?.()).catch(() => undefined);
+    clearTimeout(slow);
+    if (me !== turn.current) return;
+    setAsksYou(false);
     if (text === undefined) return setTyping(true);
     answer(text);
   }
 
-  const typeBox = typing && <textarea autoFocus rows={2} value="" placeholder="在這裡按 Ctrl+V（Mac 按 ⌘V）" aria-label="Claude 的回答" onChange={(e) => answer(e.target.value)} />;
+  const typeBox = typing && (
+    <>
+      {asksYou && <small role="status">瀏覽器在問能不能看剪貼簿，請按左上角的「允許」。沒看到的話，直接貼在下面這一格。</small>}
+      <textarea autoFocus rows={2} value="" placeholder="在這裡按 Ctrl+V（Mac 按 ⌘V）" aria-label="Claude 的回答" onChange={(e) => answer(e.target.value)} />
+    </>
+  );
   // 看一遍的時候空白鍵、Enter 是給播放用的：按完不要把焦點留在這裡
   const stay = (e: { preventDefault(): void }) => e.preventDefault();
   const wrong = failed || now?.failed;

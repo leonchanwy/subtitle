@@ -242,6 +242,15 @@ describe("獨立的挑短片頁", () => {
     // 瀏覽器不給讀剪貼簿：自己貼。改過的要先問才換掉
     await act(async () => box.querySelector<HTMLInputElement>('[aria-label="要剪「第一支」"]')!.click());
     await click("重新挑");
+    // 還在等人按允許：說得出來，也給一格自己貼
+    let allow = (_t: string) => {};
+    clipboard.readText = () => new Promise<string>((ok) => (allow = ok));
+    await click("貼上 Claude 的回答");
+    expect(box.querySelector("textarea")).toBeNull();
+    await wait(() => text().includes("請按左上角的「允許」"), "說在等什麼");
+    expect(box.querySelector("textarea")).not.toBeNull();
+    await act(async () => allow(prompt));
+    await wait(() => !text().includes("請按左上角的「允許」") && text().includes("不是它的回答"), "允許了就照收");
     clipboard.readText = async () => { throw new Error("NotAllowedError"); };
     await click("貼上 Claude 的回答");
     await wait(() => box.querySelector("textarea"), "一格自己貼");
@@ -256,8 +265,13 @@ describe("獨立的挑短片頁", () => {
     await paste(swapped);
     expect(titles()).toEqual(["第一支", "第二支"]);
     ask.mockReturnValue(true);
+    clipboard.readText = () => new Promise<string>((ok) => (allow = ok));
+    await click("貼上 Claude 的回答");
     await paste(swapped);
     await wait(() => titles()[0] === "換一支", "換掉");
+    await act(async () => allow(answer(code)));
+    await nap(50);
+    expect(titles()[0]).toBe("換一支");
     // 存好了：同一份再放一次還在
     await put(new File([srt(110)], "同一集.srt"));
     await wait(() => text().includes("同一集・"), "再放一次");
