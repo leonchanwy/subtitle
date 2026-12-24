@@ -5,6 +5,7 @@ import { Alert, Progress } from "../components";
 import { IconCheck, IconStop } from "../icons";
 import { decodeToMono16k } from "../lib/audio";
 import { checkPasted, pastedAll } from "../lib/pipeline/freeCompose";
+import { type EpisodeNotes, readNotes } from "../lib/notes";
 import { isMalayAnswer } from "../lib/pipeline/freeMalay";
 import type { Cue } from "../lib/pipeline/highlights";
 import { type Progress as Hearing, listen } from "../lib/sense/listen";
@@ -13,7 +14,7 @@ import { type PremiereLink, hearOnMac, macEar } from "../lib/premiereLink";
 import type { ChunkResult } from "../lib/transcribe";
 import AskClaude, { forgetAsked, useOtherAsk } from "./AskClaude";
 import { useClaudeReady } from "./DoorAsk";
-import { dropPanelAsk, panelAsk } from "../lib/panelAsk";
+import { dropPanelAsk, panelAsk, usePanelAsk } from "../lib/panelAsk";
 import { usePanelClaude } from "../lib/usePanelClaude";
 
 const HAN = /\p{Script=Han}/u;
@@ -23,11 +24,11 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
   const share = (list: string[]) => list.filter((x) => HAN.test(x)).length / Math.max(1, list.length);
   return rows.length > 1 && share(rows) < 0.1 && share(cues.map((c) => c.text)) > 0.5;
 }
-/** 每分鐘還剩幾處會讓觀眾誤會的錯，兩集節目各量 24 分鐘（sweetice-research 035 第五、六段；free3 是 Mac 裝了 Whisper，第九段）。改了流程要重量，不要自己估 */
-const LEFT = { free: "約 3 處", free3: "約 2.3 處", better: "約 1.7 處", full: "約 0.8 處" };
+/** 每分鐘還剩幾處會讓觀眾誤會的錯，兩集節目各量 24 分鐘（sweetice-research 035 第五、六段；free3 是 Mac 裝了 Whisper，第九段；notes3 是再給它看這集的文字稿，第十一、十二段）。改了流程要重量，不要自己估 */
+const LEFT = { free: "約 3 處", free3: "約 2.3 處", notes3: "約 1.9 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, better, full, ask, knows, take, edited, watching = false, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, better, full, notes, onNotes, ask, knows, take, edited, watching = false, done }: {
   id: string;
   file: File;
   cues: Cue[];
@@ -45,6 +46,9 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   better?: { name: string; price: string; /** 已經付過、聽好留著的 */ kept: boolean; hear: (() => void) | null; getKey: () => void; paying: number | null; stop: () => void; error: string };
   /** 全部交給付費 AI；沒給就不顯示。沒有 key 時 start 是 null，按了去存 key */
   full?: { price: string; /** 聽的部分已經付過了 */ kept: boolean; start: (() => void) | null; /** 還缺哪幾家的 key */ lack: string[]; getKey: () => void; running: { label: string; value: number } | null; stop: () => void; error: string };
+  /** 這一集的剪輯腳本或現場文字稿：放在題目裡一起給 Claude 看 */
+  notes?: EpisodeNotes;
+  onNotes?: (n: EpisodeNotes | undefined) => void;
   ask: () => Promise<string>;
   /** 這個代碼是這一份問過的：等的時候加了名詞表，題目重做過，照樣收得下 */
   knows?: (code: string) => boolean;
@@ -70,8 +74,11 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   const [chosen, setChosen] = useState<{ had: ChunkResult | null } | null>(null);
   const paying = better?.paying ?? null;
   /** of：這份指令是照哪一次聽的做的。換成花錢聽的那一刻，舊的還在，不能拿去問 */
-  const [made, setMade] = useState<{ of: ChunkResult; text: string } | null>(null);
+  const [made, setMade] = useState<{ of: ChunkResult; text: string; notes: string } | null>(null);
   const prompt = made && made.of === second ? made.text : "";
+  const noteText = notes?.text ?? "";
+  /** 換了文字稿、新的題目還沒做好：先不能按，不然拿去問的是舊的 */
+  const stale = !!made && made.notes !== noteText;
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const ear = useRef<AbortController | null>(null);
@@ -94,12 +101,17 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   useEffect(() => {
     if (!second || done) return;
     const of = second;
-    setMade(null);
+    let late = false;
+    // 只是換文字稿：請 Claude 那一塊留在畫面上，不然它會忘記走哪一條路、自己又開始問
+    setMade((m) => (m && m.of === of && m.notes !== noteText ? m : null));
     void ask().then(
-      (text) => alive.current && setMade({ of, text }),
-      (e: unknown) => alive.current && setError((e as Error)?.message ?? String(e)),
+      (text) => !late && setMade({ of, text, notes: noteText }),
+      (e: unknown) => !late && setError((e as Error)?.message ?? String(e)),
     );
-  }, [second, done]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      late = true; // 換了一份文字稿：慢到的舊題目不要蓋過新的
+    };
+  }, [second, done, noteText]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** 請 Mac 上加裝的那個聽。沒裝就什麼都不加；有裝但沒用到，把原因留在這一份裡 */
   async function askMac(signal: AbortSignal, onProgress: (v: number) => void): Promise<Pick<ChunkResult, "more" | "missed">> {
@@ -170,6 +182,66 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
       if (alive.current) setHearing(null);
     }
   }
+
+  const [pasting, setPasting] = useState<string | null>(null);
+  /** 看過這一集文字稿的 Claude 猜得出電腦聽錯的人名、店名：錯少四分之一（sweetice-research 035 第十一、十二段） */
+  const changeNotes = (n: EpisodeNotes | undefined) => {
+    forgetAsked(id); // 複製過的是舊的題目
+    setPasting(null);
+    onNotes?.(n);
+  };
+  /** 公司的 Claude 正在寫、寫好還沒收：它看的是問的時候那一份，這時候換沒有用 */
+  const writing = usePanelAsk(id);
+  const notesBox = onNotes && !(writing && !writing.failed) && (
+    <div className="ep-notes">
+      {notes ? (
+        <small>
+          <IconCheck size={16} /> Claude 會一起看{notes.title ? `「${notes.title}」` : "你貼的文字稿"}，人名、店名猜得比較準。{" "}
+          <button type="button" className="link-btn" onClick={() => changeNotes(undefined)}>
+            不要給它看
+          </button>
+        </small>
+      ) : pasting === null ? (
+        <small>
+          有這一集的剪輯腳本或現場文字稿？{" "}
+          <button type="button" className="link-btn" onClick={() => setPasting("")}>
+            貼上來
+          </button>
+          ，人名、店名會更準。
+        </small>
+      ) : (
+        <>
+          <label>
+            在 Google 文件全選、複製，貼在這裡
+            <textarea
+              rows={4}
+              value={pasting}
+              onChange={(e) => setPasting(e.target.value)}
+              // 貼上就用，不用再按一次：「用這份」沒按到，Claude 就沒看到
+              onPaste={(e) => {
+                const text = e.clipboardData.getData("text");
+                if (!text.trim()) return;
+                e.preventDefault();
+                changeNotes(readNotes({ title: "", text: `${pasting}\n${text}` }));
+              }}
+              autoFocus
+            />
+          </label>
+          <button
+            type="button"
+            className="btn small"
+            disabled={!pasting.trim()}
+            onClick={() => changeNotes(readNotes({ title: "", text: pasting }))}
+          >
+            用這份
+          </button>{" "}
+          <button type="button" className="link-btn" onClick={() => setPasting(null)}>
+            不貼了
+          </button>
+        </>
+      )}
+    </div>
+  );
 
   /** 花錢的那兩個；已經付過的不再列 */
   const paidWays = [
@@ -256,9 +328,10 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
         <>
           {other && <p className="hint">Claude 正在做「{other}」，做完再選。</p>}
           <ol className="ways">
-            {way({ id: three ? "free3" : "free", name: "免費", how: `這台電腦用${three ? "兩個" : "另一個"}程式再聽一遍，${direct ? "再請 Claude 改，不用複製貼上" : `你訂閱的 Claude 改，${hands}`}。聲音不會傳出去。`, button: "用免費的", go: () => void hear(), main: true })}
+            {way({ id: three ? (notes ? "notes3" : "free3") : "free", name: "免費", how: `這台電腦用${three ? "兩個" : "另一個"}程式再聽一遍，${direct ? "再請 Claude 改，不用複製貼上" : `你訂閱的 Claude 改，${hands}`}。聲音不會傳出去。`, button: "用免費的", go: () => void hear(), main: true })}
             {paidWays.map(way)}
           </ol>
+          {notesBox}
           {note}
         </>
       ) : prompt ? (
@@ -278,6 +351,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
               )}
             </p>
           )}
+          {!waiting && notesBox}
           <AskClaude
             key={second.by ? "paid" : "free"}
             id={id}
@@ -289,7 +363,8 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
             go="請 Claude 改"
             start={!!chosen && second !== chosen.had}
             prompt={() => prompt}
-            busy={saving}
+            busy={saving || stale}
+            stamp={noteText}
             take={(text, _before, sure) => {
               if (isMalayAnswer(text) || onlyLatin(text, cues)) throw new Error("這是馬來文的回答，貼到下面「加馬來文」那一格。");
               checkPasted(text, prompt, knows);
