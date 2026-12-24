@@ -15,11 +15,13 @@ import {
   type ApiProvider,
   CLAUDE_MAX_TOKENS,
   anthropicClient,
+  badKeyMessage,
   geminiText,
   isAuthError,
   isQuotaError,
   isReasoningModel,
   openaiClient,
+  quotaMessage,
   supportsSamplingParams,
 } from "../llm";
 import { extractJson } from "../translator";
@@ -329,7 +331,7 @@ export function defaultAsk(o: Pick<TranslateLinesOptions, "apiKey" | "provider" 
 }
 
 /** 送一次請求；暫時的錯誤重試，key 無效、額度用完、被拒絕、取消直接丟出 */
-export async function askWithRetry(ask: AskFn, req: Parameters<AskFn>[0], o: Pick<TranslateLinesOptions, "signal" | "sleep">) {
+export async function askWithRetry(ask: AskFn, req: Parameters<AskFn>[0], o: Pick<TranslateLinesOptions, "signal" | "sleep"> & { provider?: ApiProvider }) {
   const sleep = o.sleep ?? defaultSleep;
   let last: unknown;
   for (let attempt = 1; attempt <= RETRY_ATTEMPTS; attempt++) {
@@ -344,8 +346,8 @@ export async function askWithRetry(ask: AskFn, req: Parameters<AskFn>[0], o: Pic
         outputTokens: r.outputTokens ?? estimateTokens(r.text),
       };
     } catch (e) {
-      if (e instanceof AuthenticationError || isAuthError(e)) throw new AuthenticationError("API key 無效，請檢查 key 是否正確。");
-      if (e instanceof QuotaExceededError || isQuotaError(e)) throw new QuotaExceededError("API 額度已用完！");
+      if (e instanceof AuthenticationError || isAuthError(e)) throw new AuthenticationError(badKeyMessage(o.provider));
+      if (e instanceof QuotaExceededError || isQuotaError(e)) throw new QuotaExceededError(quotaMessage(o.provider));
       if (e instanceof ClaudeRefusalError || (e as Error)?.name === "AbortError" || o.signal?.aborted) throw e;
       last = e instanceof SyntaxError ? new Error("模型沒有回傳有效的 JSON") : e;
       if (attempt < RETRY_ATTEMPTS) await sleep(Math.min(60000, Math.max(4000, 2 ** attempt * 1000)));

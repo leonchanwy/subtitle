@@ -29,7 +29,7 @@ import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episo
 import { SCRIPT_CLAUDE_MODEL, type ScriptState, confirmedPeople, mergeCandidates, mergeTerms, organizeScript, scriptForSave, scriptFromSave } from "../lib/script";
 import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
-import { useKeys } from "../lib/keys";
+import { setRemember, useKeys } from "../lib/keys";
 import { moveOk } from "../lib/watch";
 import { readyFor, snapWithTable } from "../lib/cutscan";
 import { type CutScanView, useCutScan } from "../lib/useCutScan";
@@ -132,16 +132,22 @@ const SETUP_KEY = "atsub.setupOpen";
 const VIEW_KEY = "atsub.proofView";
 type ProofView = "watch" | "list";
 /** 什麼時候要：越能等越便宜，都是同一個模型（價格和實測時間見 compose.ts 的 WINDOW_RATE） */
-const WAITS: { value: WaitChoice; label: string; sub: string; hint: string }[] = [
-  { value: "now", label: "現在就要", sub: "原價", hint: "幾分鐘就好。" },
-  { value: "2h", label: "等一下", sub: "AI 打 7 折", hint: "一樣準。通常 15–25 分鐘，最久 2 小時；等的時候可以關掉分頁，回來選同一支影片接著拿。" },
-  { value: "8h", label: "放過夜", sub: "AI 打 6 折", hint: "一樣準。最久 8 小時，下班前送出去，隔天回來選同一支影片接著拿。" },
+/** done：收起來的那一列寫的，說多久拿得到（「等一下」單獨出現會被當成網頁還在載入） */
+const WAITS: { value: WaitChoice; label: string; done: string; sub: string; hint: string }[] = [
+  { value: "now", label: "現在就要", done: "幾分鐘好", sub: "原價", hint: "幾分鐘就好。" },
+  { value: "2h", label: "等一下", done: "約 20 分鐘好", sub: "AI 打 7 折", hint: "一樣準。通常 15–25 分鐘，最久 2 小時；等的時候可以關掉分頁，回來選同一支影片接著拿。" },
+  { value: "8h", label: "放過夜", done: "明天拿", sub: "AI 打 6 折", hint: "一樣準。最久 8 小時，下班前送出去，隔天回來選同一支影片接著拿。" },
 ];
 /** 第一次做短片時問的：兩種的寫法差很多。最後一張只有看不出直橫式的檔案才出現（聲音檔、解不開畫面的影片） */
 const SHORT_CARDS: { id: PresetId; icon: React.ReactNode; label: string; tip: string }[] = [
   { id: "short-show", icon: <IconFilm size={24} />, label: "節目短片", tip: "從 CCY 長片剪出來的，寫法和長片一樣" },
   { id: "short-creative", icon: <IconSparkle size={24} />, label: "創作短片", tip: "原創 Reels、Shorts，照講的話寫，保留英文" },
   { id: "long", icon: <IconLandscape size={24} />, label: "不是短片", tip: "照一般長片做" },
+];
+/** 第一次做長片時問的：沒選過的人會默默用「一般長影片」，只聽中文、沒有節目的名詞，聽錯了要整集重做、再付一次錢 */
+const LONG_CARDS: { id: PresetId; icon: React.ReactNode; label: string; tip: string }[] = [
+  { id: "ccy-long", icon: <IconGlobe size={24} />, label: "CCY 節目", tip: "華文、馬來文混著講，做成中文加馬來文" },
+  { id: "long", icon: <IconLandscape size={24} />, label: "一般長片", tip: "講中文，照原話寫、有標點" },
 ];
 /** 之前付過錢的：只有轉錄（重寫字幕），或連送出去的工作、當時的設定都有（停下來、關掉分頁再接著做） */
 type Prior = Pick<PendingRun, "key" | "got"> & Partial<PendingRun>;
@@ -323,7 +329,7 @@ function keepFreeAsked(code: string, v: FreeKept) {
 }
 
 export default function Transcribe() {
-  const { keys } = useKeys();
+  const { keys, remember } = useKeys();
   const [step, setStep] = useState(1);
   const [file, setFile] = useState<File | null>(null);
   // 選好影片就在背景分析鏡頭切換（音檔跳過），校對時「對齊鏡頭」查表就好
@@ -375,6 +381,8 @@ export default function Transcribe() {
   });
   const wait = waits[getPreset(presetId).kind];
   const [askStyle] = useState(() => stored<string>(SHORT_PICKED_KEY, () => true, "") !== "on");
+  /** 自己選過風格、或早就在做節目的人不問 */
+  const [askLong] = useState(() => stored<string>(pickedKey("long"), () => true, "") === "" && lastPresetOf("long") === "long" && presetId !== "ccy-long");
   const [extraPrompt, setExtraPrompt] = useState("");
   const [showMore, setShowMore] = useState(false);
   // 「其他做法」（分步、依停頓）要不要展開
@@ -1818,7 +1826,14 @@ export default function Transcribe() {
   // 已經送出去等 AI 寫的時候可以關掉分頁，回來再接著拿
   const canLeave = running && parked && kept;
   const leaveNote = canLeave ? (
-    <Alert kind="info">已經全部送出去了，{wait === "8h" ? "最久 8 小時寫好" : "通常 15–25 分鐘寫好，最久 2 小時"}。可以放著，也可以關掉分頁：回來選同一支影片就會接著拿，不用再付錢。</Alert>
+    <Alert kind="info">已經全部送出去了，{wait === "8h" ? "最久 8 小時寫好" : "通常 15–25 分鐘寫好，最久 2 小時"}。可以放著，也可以關掉分頁：回來選同一支影片就會接著拿，不用再付錢。
+      {!remember && (
+        <label className="check inline">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          <span>回來時要用同一把 API key，這台電腦還沒記住。勾這裡記住，就不用再填（別人也會用的電腦不要勾）。</span>
+        </label>
+      )}
+    </Alert>
   ) : running && parked && !kept ? (
     <Alert kind="warn">已經送出去了，但這個瀏覽器存不下進度（可能是無痕模式或空間滿了）：請不要關掉分頁，關掉就接不回來。</Alert>
   ) : null;
@@ -2058,8 +2073,8 @@ export default function Transcribe() {
           { m: "opus", plan: "best", icon: <IconSparkle size={18} />, label: PLAN_LABEL.best, tip: `錯字最少・AI 聽著聲音寫`, price: `連轉錄${planPrice("best")}`, best: true },
           { m: "opus", plan: "saver", icon: <IconSparkle size={18} />, label: PLAN_LABEL.saver, tip: `更便宜，錯字多一些`, price: `連轉錄${planPrice("saver")}` },
         ] as const),
-    { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyStyle ? "分步：先定原話版，全中文版另外翻" : "只判斷有疑問的句子", price: per((m) => judgeCost(m, judgeWith)) },
-    { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "在你的電腦上算，馬上好", price: "免費" },
+    { m: "opus", plan: "steps", icon: <IconSparkle size={18} />, label: "Claude Opus", tip: ccyStyle ? "分步：先定原話版，全中文版另外翻" : "只判斷有疑問的句子", price: `${per((m) => judgeCost(m, judgeWith))}，另加轉錄` },
+    { m: "rule", icon: <IconPause size={18} />, label: "依停頓", tip: "不經過 AI，沒有人幫你改錯字", price: "只付轉錄的錢" },
   ];
   // 只擺最準確和平衡兩張；分步和依停頓收在「其他做法」，選著其中一個時自動打開
   const otherCards = modeCards.filter((o) => o.plan !== "best" && o.plan !== "saver");
@@ -2269,6 +2284,34 @@ export default function Transcribe() {
                 </div>
               </div>
             )}
+            {file && askLong && kind === "long" && !unknownShort && (
+              <div className="names-field">
+                <span className="names-label">
+                  <IconFilm size={20} />
+                  <span>這支長片是？</span>
+                </span>
+                <div className="output-cards two" role="radiogroup" aria-label="這支長片是哪一種">
+                  {LONG_CARDS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={presetId === c.id}
+                      className={`output-card ${presetId === c.id ? "selected" : ""}`}
+                      disabled={running}
+                      onClick={() => {
+                        store(pickedKey("long"), "1");
+                        pickPreset(c.id);
+                      }}
+                    >
+                      {c.icon}
+                      <strong>{c.label}</strong>
+                      <small>{c.tip}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="names-field">
               <span className="names-label">
                 <IconGlobe size={20} />
@@ -2305,7 +2348,7 @@ export default function Transcribe() {
               {mode === "opus" && shownPlan === "best" && (
                 <span>
                   <IconClock size={18} />
-                  {WAITS.find((w) => w.value === wait)!.label}
+                  {WAITS.find((w) => w.value === wait)!.done}
                 </span>
               )}
               {/* 還沒填 key 的時候照填好之後的算，不要先寫便宜的再漲價 */}
@@ -3352,12 +3395,11 @@ export default function Transcribe() {
                 </label>
               </div>
               <p className="hint">
-                一個 zip：每一層一份 SRT（01-、02- 開頭）、<code>cards.xml</code>（Final Cut Pro 7 XML，字卡排好在 1080×1920 的序列上）、<code>cards.json</code>（給 sweetice-premiere 面板）。
+                一個 zip：每一層一份 SRT（01-、02- 開頭）、<code>cards.xml</code>（字卡已經照時間排好，畫面是 1080×1920）。
               </p>
               <ol>
                 <li>先試 cards.xml：在 Premiere 選「檔案 &gt; 讀入」，會多一個序列，每張字卡是一段文字。陰影、描邊和底框帶不過去，要自己補。</li>
                 <li>位置或字形不對，就用 SRT：每一層的 .srt 讀入後拖到時間軸，各層存一個字幕軌樣式，下一支片直接套。</li>
-                <li>完整試做步驟和要回報的事項在 repo 的 web/docs/premiere-export.md。</li>
               </ol>
             </div>
             </Advanced>

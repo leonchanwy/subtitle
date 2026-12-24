@@ -9,7 +9,7 @@ import { PRICES_CHECKED, formatUsd, translateLinesCost } from "../lib/cost";
 import { loadGlossary } from "../lib/glossary";
 import { recordTranslate } from "../lib/history";
 import { useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, friendlyError } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, friendlyError } from "../lib/llm";
 import { type SrtRow, exportIssues, lineText, linesToSrt, lockNew, rowsMode } from "../lib/pipeline/lock";
 import { type LineTranslateFlag, type TranslateTarget, type ZhRowChoice, keepWords, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
@@ -63,8 +63,9 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   const [target, setTarget] = useState<TranslateTarget>(initial?.target ?? "bilingual");
   // CCY 長影片照長影片標準和定稿：雙語的中文行用全中文
   const [zhRow, setZhRow] = useState<ZhRowChoice>(initial?.zhRow ?? (ccy ? "zh" : "source"));
-  const [provider, setProvider] = useState<ApiProvider>("Claude");
-  const [model, setModel] = useState(DEFAULT_TRANSLATE_MODEL);
+  const modelOf = (p: ApiProvider) => (p === "Claude" ? DEFAULT_TRANSLATE_MODEL : p === "Gemini" ? DEFAULT_GEMINI_MODEL : DEFAULT_OPENAI_MODEL);
+  const [provider, setProvider] = useState<ApiProvider>(() => aiWithKey(keys, "Claude"));
+  const [model, setModel] = useState(() => modelOf(provider));
   const apiKey = provider === "OpenAI" ? keys.openai : provider === "Gemini" ? keys.google : keys.anthropic;
   const models = provider === "Claude" ? CLAUDE_MODELS : provider === "Gemini" ? GEMINI_MODELS : OPENAI_SUGGESTED_MODELS;
   const [running, setRunning] = useState(false);
@@ -130,7 +131,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
       else if (r.failures.length) setError(`有 ${r.failures.reduce((n, f) => n + f.ids.length, 0)} 句沒有翻成功，再按一次會只重送這些句子。`);
       setNotice(`完成：${parts.join("，")}。`);
     } catch (e) {
-      setError(friendlyError(e));
+      setError(friendlyError(e, provider));
     } finally {
       setRunning(false);
       abort.current = null;
@@ -220,7 +221,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
             value={provider}
             onChange={(p) => {
               setProvider(p);
-              setModel(p === "Claude" ? DEFAULT_TRANSLATE_MODEL : p === "Gemini" ? DEFAULT_GEMINI_MODEL : DEFAULT_OPENAI_MODEL);
+              setModel(modelOf(p));
             }}
             disabled={running}
             options={[

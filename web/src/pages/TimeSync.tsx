@@ -29,22 +29,23 @@ export default function TimeSync() {
 
   return (
     <div>
-      <PageHeader icon={<IconClock size={24} />} title="時間軸同步" desc="把字幕的開始和結束時間，對齊到剪接 XML 裡最近的剪接點。" />
+      <PageHeader icon={<IconClock size={24} />} title="時間軸同步" desc="把字幕的開頭和結尾貼齊最近的剪接點，只動半秒以內。" />
       <Section step={1} title="上傳兩個檔案">
         <div className="drop-row">
-          <FileDrop compact accept=".xml" label="剪接 XML" hint="Premiere／Final Cut 匯出的 .xml" file={xml} onFile={(f) => (setXml(f), setResult(null))} />
-          <FileDrop compact accept=".srt" label="字幕 SRT" hint="時間對不上的 .srt" file={srt} onFile={(f) => (setSrt(f), setResult(null))} />
+          <FileDrop compact accept=".xml" label="剪接 XML" hint="Premiere：檔案 > 匯出 > Final Cut Pro XML" file={xml} onFile={(f) => (setXml(f), setResult(null))} />
+          <FileDrop compact accept=".srt" label="字幕 SRT" hint="要貼齊的 .srt" file={srt} onFile={(f) => (setSrt(f), setResult(null))} />
         </div>
+        <p className="hint">影片重剪過、整段字幕都錯開的，這裡修不了：用 Premiere 的 Sweetice 面板「剪輯 › 對齊字幕」。</p>
         <Advanced title="對齊範圍" summary={`${maxDiff.toFixed(1)} 秒內才對齊`}>
           <Field label={`最大時間差：${maxDiff.toFixed(1)} 秒`} hint="字幕時間和剪接點差距在這個範圍內才會移動。">
             <input type="range" min={0.1} max={2} step={0.1} value={maxDiff} onChange={(e) => setMaxDiff(+e.target.value)} />
           </Field>
         </Advanced>
-        <RunButton running={false} disabled={!xml || !srt} onRun={run} label="開始同步" runningLabel="同步中…" />
+        <RunButton running={false} disabled={!xml || !srt} onRun={run} label="開始貼齊" runningLabel="貼齊中…" />
         {error && <Alert kind="error">{error}</Alert>}
       </Section>
       {result && (
-        <Result title="同步完成" note={`影格率 ${result.frameRate.toFixed(2)} fps，調整了 ${result.adjusted} 條字幕。`} preview={result.srt}>
+        <Result title={`貼齊了 ${result.adjusted} 條`} note={`影格率 ${result.frameRate.toFixed(2)} fps。`} preview={result.srt}>
           <button className="btn primary big" onClick={() => downloadText(result.srt, result.name)}>
             下載 {result.name}
           </button>

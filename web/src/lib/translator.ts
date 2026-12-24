@@ -5,12 +5,14 @@ import {
   type ApiProvider,
   AuthenticationError,
   QuotaExceededError,
+  badKeyMessage,
   claudeText,
   geminiText,
   isAuthError,
   isQuotaError,
   isReasoningModel,
   openaiClient,
+  quotaMessage,
   supportsSamplingParams,
 } from "./llm";
 import { parseSrtTime } from "./presets";
@@ -297,8 +299,8 @@ export class SubtitleTranslator {
         }
         return parseTranslationResponse(content, batch, o.lang1, o.lang2);
       } catch (e) {
-        if (isAuthError(e)) throw new AuthenticationError("API key 無效，請檢查 key 是否正確。");
-        if (isQuotaError(e)) throw new QuotaExceededError("API 額度已用完！");
+        if (isAuthError(e)) throw new AuthenticationError(badKeyMessage(o.provider));
+        if (isQuotaError(e)) throw new QuotaExceededError(quotaMessage(o.provider));
         lastError = e;
         if (attempt < RETRY_ATTEMPTS) await sleep(Math.min(60000, Math.max(4000, 2 ** attempt * 1000)));
       }
@@ -322,8 +324,8 @@ export class SubtitleTranslator {
         JSON.parse(extractJson(content));
         return extractJson(content);
       } catch (e) {
-        if (isAuthError(e)) throw new AuthenticationError("API key 無效，請檢查 key 是否正確。");
-        if (isQuotaError(e)) throw new QuotaExceededError("API 額度已用完！");
+        if (isAuthError(e)) throw new AuthenticationError(badKeyMessage(o.provider));
+        if (isQuotaError(e)) throw new QuotaExceededError(quotaMessage(o.provider));
         lastError = e instanceof SyntaxError ? new Error("模型沒有回傳有效的 JSON") : e;
         if (attempt < RETRY_ATTEMPTS) await sleep(Math.min(60000, Math.max(4000, 2 ** attempt * 1000)));
       }

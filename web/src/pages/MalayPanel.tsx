@@ -8,7 +8,7 @@ import { type CheckCue, malayBudget, runChecks } from "../lib/checks";
 import { aboutUsd, translateLinesCost } from "../lib/cost";
 import type { Glossary } from "../lib/glossary";
 import { type Keys, useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, friendlyError } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, MALAY_MODEL, friendlyError } from "../lib/llm";
 import { notify } from "../lib/notify";
 import { exportIssues, lineText, lockNew, setTranslation } from "../lib/pipeline/lock";
 import { type ZhRowChoice, keepWords, msWritten, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
@@ -23,7 +23,7 @@ import { lockedSystemPrompt } from "../lib/zhms";
  * 2026-12-22 拿兩集定稿各 150 句盲評（馬來文審稿角度，滿分 5）：gpt-6-luna 不思考 意思 4.81、自然 4.80，和剪輯的定稿（4.80、4.50）同級，
  * 一集約 US$0.03；gpt-6.1-terra 4.74、4.80 約 US$0.28；gpt-6.2-sol 沒有更好，約 US$0.58。所以預設用最便宜的這個。
  */
-export const MALAY_MODEL = "gpt-6-luna";
+export { MALAY_MODEL };
 const MODELS: Record<ApiProvider, string[]> = { OpenAI: [MALAY_MODEL, "gpt-6.1-terra", "gpt-6.2-sol"], Claude: CLAUDE_MODELS, Gemini: GEMINI_MODELS };
 const DEFAULT_MODEL: Record<ApiProvider, string> = { OpenAI: MALAY_MODEL, Claude: DEFAULT_TRANSLATE_MODEL, Gemini: DEFAULT_GEMINI_MODEL };
 const KEY_OF = { Claude: "anthropic", OpenAI: "openai", Gemini: "google" } as const;
@@ -157,7 +157,7 @@ export default function MalayPanel({
       else notify(`${label}寫好了`, "點一下回去下載雙語字幕", window.location.hash.startsWith("#/transcribe") ? undefined : backTo.current);
       setNotice(`AI 寫了 ${r.n} 句${label}${r.costUsd != null ? `，${aboutUsd(r.costUsd).trim()}` : ""}。`);
     } catch (e) {
-      setError(friendlyError(e));
+      setError(friendlyError(e, provider));
     } finally {
       abort.current = null;
       setRunning(false);

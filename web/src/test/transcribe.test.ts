@@ -255,11 +255,11 @@ describe("執行與錯誤處理", () => {
     expect(calls).toBe(1);
   });
 
-  it("連不上（例如瀏覽器擋 CORS）給看得懂的訊息", async () => {
+  it("連不上給看得懂的訊息，不寫工程詞", async () => {
     const down = (async () => {
       throw new TypeError("Failed to fetch");
     }) as typeof fetch;
-    await expect(transcribeChunks(getProvider("gemini"), { ...opts, model: "gemini-transcribe-1" }, chunks, { fetchImpl: down, sleep: noSleep })).rejects.toThrow(/CORS/);
+    await expect(transcribeChunks(getProvider("gemini"), { ...opts, model: "gemini-transcribe-1" }, chunks, { fetchImpl: down, sleep: noSleep })).rejects.toThrow(/^(?!.*CORS).*連不到.*換一家服務再試/);
   });
 });
 

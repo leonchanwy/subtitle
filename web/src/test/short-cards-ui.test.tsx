@@ -216,7 +216,7 @@ describe("短影片的兩個風格", () => {
     await wait(() => !!container.querySelector('section[aria-label="下載"]'));
     expect(steps()).toEqual(["準備", "看一遍", "下載"]);
     expect(container.textContent).toContain("已加 2 張");
-    expect(container.textContent).toContain("web/docs/premiere-export.md");
+    expect(container.textContent).not.toContain("premiere-export.md"); // 同事打不開的文件不要叫人去看
     await setValue(field<HTMLSelectElement>("影格率"), "25");
     await clickText("下載 Premiere 字卡包（.zip）");
     expect(vi.mocked(downloadZip)).toHaveBeenCalledTimes(1);

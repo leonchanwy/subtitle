@@ -141,7 +141,7 @@ export default function CardsStep({
       const list = await suggestCards(cues, { apiKey, style, terms, extra, signal: ctrl.signal });
       setSuggestions(list);
     } catch (e) {
-      setError((e as Error)?.name === "AbortError" ? "已停止。" : `Claude 沒有完成字卡建議：${friendlyError(e)}`);
+      setError((e as Error)?.name === "AbortError" ? "已停止。" : `Claude 沒有完成字卡建議：${friendlyError(e, "Claude")}`);
     } finally {
       setRunning(false);
     }

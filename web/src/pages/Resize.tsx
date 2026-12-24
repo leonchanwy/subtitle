@@ -29,7 +29,7 @@ export default function Resize() {
 
   return (
     <div>
-      <PageHeader icon={<IconTextSize size={24} />} title="雙語字幕大小" desc="雙語字幕的上下兩行用不同字級，輸出剪接軟體可以匯入的 TTML（XML）。" />
+      <PageHeader icon={<IconTextSize size={24} />} title="雙語字幕大小" desc="上下兩行用不同大小，做好的檔案可以放進 Premiere。" />
       <Section step={1} title="上傳雙語 SRT">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="每條字幕兩行：第一行和第二行會用不同字級" file={file} onFile={(f) => (setFile(f), setXml(null))} />
       </Section>
@@ -42,13 +42,13 @@ export default function Resize() {
             <input type="number" min={1} max={200} value={size2} onChange={(e) => (setSize2(+e.target.value), setXml(null))} />
           </Field>
         </div>
-        <RunButton running={false} disabled={!file} onRun={run} label="轉成 XML" runningLabel="轉換中…" />
+        <RunButton running={false} disabled={!file} onRun={run} label="做好檔案" runningLabel="轉換中…" />
         {error && <Alert kind="error">{error}</Alert>}
       </Section>
       {xml && file && (
         <Result title="轉換完成" note={`第一行 ${size1}px，第二行 ${size2}px`} preview={xml}>
           <button className="btn primary big" onClick={() => downloadText(xml, `${baseName(file.name)}_resized.xml`, "application/xml")}>
-            下載 XML
+            下載檔案
           </button>
         </Result>
       )}
