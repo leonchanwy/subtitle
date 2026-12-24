@@ -1066,7 +1066,7 @@ export default function Transcribe() {
     const summary: RunSummary = { text: script?.summary ?? "", by: script?.summaryBy ?? "program" };
     return {
       input: { ...pipelineInput(file!, s, summary), seconds: (minutes ?? 0) * 60 || (result!.words.at(-1)?.end ?? result!.segments.at(-1)?.end ?? 1) },
-      ears: { main: result!, second: two, toTraditional: toTrad, ...(transcriptTraditional ? { transcriptTraditional } : {}) },
+      ears: { main: result!, second: two, ...(two.more ? { more: two.more } : {}), toTraditional: toTrad, ...(transcriptTraditional ? { transcriptTraditional } : {}) },
       output,
     };
   }
@@ -2849,6 +2849,7 @@ export default function Transcribe() {
               cues={cues}
               second={second}
               onSecond={(r) => setSecond((now) => (now?.by ? now : r))}
+              mac={premiere.session.from === "local" ? premiere.session : null}
               {...(betterEar ? { better: betterEar } : {})}
               {...(fullWay ? { full: fullWay } : {})}
               onStart={() => {

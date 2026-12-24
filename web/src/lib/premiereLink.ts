@@ -7,6 +7,7 @@ import { CUT_TABLE_VERSION, type CutTable, fileKey } from "./cutscan";
 import { glossaryRules, loadGlossary } from "./glossary";
 import { madeBefore, openEntry } from "./reopen";
 import { type SavedWork, loadWork, sameFile, saveWork, videoKey } from "./work";
+import type { HeardPart } from "./pipeline/settle";
 import type { Cue, Word } from "./transcribe";
 import { toRows } from "./twoRows";
 
@@ -181,6 +182,38 @@ export async function sendBack(l: PremiereLink, srt: string): Promise<SentBack> 
   const v = (await r.json().catch(() => null)) as Partial<SentBack> | null;
   if (!v || typeof v.text !== "string") throw new LinkError("bad", "Premiere 那邊沒有說放好了沒有，請回去看一下時間軸");
   return { ok: v.ok === true, text: v.text, todo: v.todo === true };
+}
+
+/** 面板在這台 Mac 用 Whisper 再聽一遍的狀況（面板那半：cep-plugin/src/web-edit.ts 的 more）。舊的面板、沒裝的都是 missing */
+export type MacEar = { state: "missing" | "ready" | "running" | "done" | "failed"; value: number; parts: HeardPart[]; /** 沒聽成的原因 */ text?: string };
+/** start：還沒開始就開始聽；不加只是看看。問的時候面板才會一直聽，沒人問它自己會停 */
+export async function macEar(l: PremiereLink, start = false): Promise<MacEar> {
+  const v = (await knock(l, start ? "more?start=1" : "more")
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null)) as Partial<MacEar> | null;
+  const state = (["ready", "running", "done", "failed"] as const).find((x) => x === v?.state) ?? "missing";
+  return { state, value: num(v?.value) ? Math.min(1, v.value) : 0, parts: timed(v?.parts), ...(typeof v?.text === "string" && v.text ? { text: v.text.slice(0, 200) } : {}) };
+}
+/** 請這台 Mac 再聽一遍，聽完才回來。沒裝是 null；聽不成回原因（字串）：少一個耳朵照樣做，但是要說出來 */
+export async function hearOnMac(l: PremiereLink, { signal, onProgress, every = 1500 }: { signal: AbortSignal; onProgress: (value: number) => void; /** 多久問一次（毫秒） */ every?: number }): Promise<HeardPart[] | string | null> {
+  let began = false;
+  for (let quiet = 0; !signal.aborted; ) {
+    const e = await macEar(l, true);
+    if (e.state === "done") return e.parts.length ? e.parts : "沒有聽到有人講話";
+    // 一次沒問到可能只是電腦忙；連續三次才算面板不在了
+    if (e.state === "failed") return e.text ?? "原因不明";
+    if (e.state === "missing" && ++quiet >= 3) return began ? "面板關掉了，或 Premiere 沒有回應" : null;
+    if (e.state === "running") {
+      began = true;
+      quiet = 0;
+      onProgress(e.value);
+    }
+    await new Promise<void>((r) => {
+      const t = setTimeout(r, every);
+      signal.addEventListener("abort", () => (clearTimeout(t), r()), { once: true });
+    });
+  }
+  return null;
 }
 
 const get = (k: string) => {

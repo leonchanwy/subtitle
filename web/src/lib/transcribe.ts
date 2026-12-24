@@ -23,6 +23,10 @@ export type ChunkResult = {
   breaks?: { max: number; at: number[]; skip?: [number, number][]; off?: true };
   /** 從 Premiere 來的免費草稿，另外花錢請這一家聽的（FreeFix）；免費聽的沒有 */
   by?: { provider: ProviderId; model: string };
+  /** 面板在 Mac 上用別的模型聽到的，只拿來給 Claude 對照；一段一段的，沒有每個字的時間 */
+  more?: { name: string; parts: { start: number; end: number; text: string }[] }[];
+  /** Mac 上加裝了、但這一份沒用到它：為什麼。畫面要說，還可以再試 */
+  missed?: string;
 };
 export type Cue = {
   start: number;
