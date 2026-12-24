@@ -35,6 +35,7 @@ export type CheckCue = {
 export type Issue = { i: number; kind: IssueKind; msg: string };
 export type IssueKind =
   | "confirm"
+  | "stuck"
   | "zhLong"
   | "short"
   | "overlap"
@@ -57,6 +58,7 @@ export type IssueKind =
 
 export const KIND_LABEL: Record<IssueKind, string> = {
   confirm: "翻譯要確認",
+  stuck: "一直重複",
   zhLong: "中文太長",
   short: "停留太短",
   overlap: "時間重疊",
@@ -145,12 +147,32 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       }
     }
   });
+  const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+  for (const r of stuckRuns(cues)) add(r.i, "stuck", `同一句連續 ${r.n} 條（到 ${mmss(r.end)}），多半是機器聽壞了，這一段要重聽`);
   // 片頭預告重播正片的句子：很像但不完全一樣，就列出來（長影片字幕標準要求兩處一樣）
   if (p.malay) {
-    const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
     for (const pr of introPairs(cues)) {
       if (pr.diff > 0 || cues[pr.intro].text.trim() !== cues[pr.main].text.trim()) add(pr.intro, "intro", `正片 ${mmss(cues[pr.main].start)} 那句寫成「${cues[pr.main].text}」，兩處要一樣`);
     }
+  }
+  return out;
+}
+
+/**
+ * 同一句一直重複：機器聽壞了（唱歌、雜音最常見），那一段真的講了什麼都沒寫到，要重聽。
+ * 連續四條以上、加起來四秒以上才算。量過 69 集定稿 47,205 句：這樣只報 3 處，3 處都是真的壞掉；
+ * 連續兩三條一樣的有兩百多處，多半是剪輯把一條切開（觀眾看不出來）或真的講了幾次，不報（sweetice-research 040）。
+ * 只報在第一條。
+ */
+export function stuckRuns(cues: Pick<CheckCue, "start" | "end" | "text">[]): { i: number; n: number; end: number }[] {
+  const same = (s: string) => s.replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase();
+  const out: { i: number; n: number; end: number }[] = [];
+  for (let i = 0; i < cues.length; ) {
+    const key = same(cues[i].text);
+    let j = i + 1;
+    while (j < cues.length && same(cues[j].text) === key && cues[j].start - cues[j - 1].end < 2) j++;
+    if ([...key].length >= 3 && j - i >= 4 && cues[j - 1].end - cues[i].start >= 4) out.push({ i, n: j - i, end: cues[j - 1].end });
+    i = j;
   }
   return out;
 }
