@@ -15,10 +15,10 @@ import { composeReply } from "./helpers/fakeServices";
 import { hydrateWork, clearWork, keepFile, loadWork, saveWork, workSaved } from "../lib/work";
 
 // 第二個免費的耳朵：測試不跑真的模型
-const ear = vi.hoisted(() => ({ heard: [] as { text: string; start: number; end: number }[], times: 0 }));
+const ear = vi.hoisted(() => ({ heard: [] as { text: string; start: number; end: number }[], times: 0, slow: false }));
 vi.mock("../lib/audio", async (real) => ({ ...(await real<typeof import("../lib/audio")>()), decodeToMono16k: async () => new Float32Array(16000) }));
 vi.mock("../lib/sense/store", async (real) => ({ ...(await real<typeof import("../lib/sense/store")>()), findModel: async () => ({ version: "t", size: 1, sha256: "", parts: [] }), hasModel: async () => true }));
-vi.mock("../lib/sense/listen", async (real) => ({ ...(await real<typeof import("../lib/sense/listen")>()), listen: async () => (ear.times++, { cues: [{ start: 0, end: 3, text: "聽到了" }], words: ear.heard, missed: [] }) }));
+vi.mock("../lib/sense/listen", async (real) => ({ ...(await real<typeof import("../lib/sense/listen")>()), listen: async (_pcm: unknown, _m: unknown, o: { signal: AbortSignal }) => (ear.times++, ear.slow && (await new Promise((_, no) => o.signal.addEventListener("abort", () => no(new DOMException("停", "AbortError"))))), { cues: [{ start: 0, end: 3, text: "聽到了" }], words: ear.heard, missed: [] }) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 window.scrollTo = () => {};
@@ -511,6 +511,128 @@ describe("從 Premiere 打開", () => {
       expect(board).toContain("你是馬來西亞華語節目的字幕定稿員");
       expect(board).toContain("全部寫成中文");
       expect(localStorage.getItem("atsub.preset.long")).toBe("long"); // 他自己上傳影片時的風格沒有被改掉
+    });
+
+    describe("Mac 上裝了 Whisper", () => {
+      let mac: { state: string; value?: number; text?: string; parts?: { start: number; end: number; text: string }[] }[] = [];
+      let asks: string[] = [];
+      let look = true;
+      beforeEach(() => {
+        asks = [];
+        look = true;
+        ear.times = 0;
+        ear.slow = false;
+        panel.job = { ...JOB, words: [...say("今天我們去爺市吃飯", 0), ...say("什麼都好吃", 5)] };
+        ear.heard = [...say("今天我們去爺市吃飯", 0), ...say("什麼都好吃", 5)];
+        const now = globalThis.fetch;
+        globalThis.fetch = (async (url: string, init?: RequestInit) => {
+          const what = String(url).split("/").pop()!;
+          if (!what.startsWith("more")) return now(url, init);
+          asks.push(what);
+          return what === "more" && look ? new Response(JSON.stringify({ state: "ready" })) : mac.length ? new Response(JSON.stringify(mac.length > 1 ? mac.shift() : mac[0])) : new Response("", { status: 404 });
+        }) as typeof fetch;
+      });
+      const heard = { state: "done", parts: [{ start: 0, end: 6.2, text: "今天我们去夜市吃饭什么都好吃" }] };
+
+      it("按「用免費的」就一起聽：等它聽完，字對到每一句給 Claude 看；沒按之前不會開始；重新整理不用再聽", async () => {
+        mac = [{ state: "running", value: 0.3 }, { state: "running", value: 0.8 }, heard];
+        await open();
+        await wait(() => text().includes("用兩個程式再聽一遍"));
+        expect(text()).toContain("每分鐘剩約 2.3 處錯");
+        expect(asks).toEqual(["more"]);
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1, 9000);
+        await press(button(/複製(一次)?，打開 Claude/)[0]);
+        expect(board.split("\n").find((l) => l.includes("爺市"))).toMatch(/AB.*爺市.* ┃ C.*夜市吃飯/);
+        expect(board.split("\n").find((l) => /^\d+ .*什麼都好吃/.test(l))).toMatch(/ABC什麼都好吃/);
+        await pause(700);
+        act(() => root.unmount());
+        keepFile(null);
+        root = createRoot(container);
+        board = "";
+        const before = asks.length;
+        await open("#/transcribe/2");
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1);
+        await press(button(/複製(一次)?，打開 Claude/)[0]);
+        expect(board).toContain("夜市吃飯");
+        expect(asks.slice(before)).toEqual([]);
+      }, 20000);
+
+      it("聽到一半沒聽成：照兩個耳朵做，說得出原因；重新整理還在，再試一次補得回來", async () => {
+        for (const [bad, why] of [[[{ state: "running", value: 0.3 }, { state: "failed", text: "記憶體不夠" }], "沒用到 Mac 上加裝的聽寫程式（記憶體不夠）"]] as const) {
+          mac = [...bad];
+          await open();
+          await wait(() => button(/^用免費的$/).length === 1);
+          await press(button(/^用免費的$/)[0]);
+          await wait(() => button(/複製(一次)?，打開 Claude/).length === 1, 9000);
+          await press(button(/複製(一次)?，打開 Claude/)[0]);
+          expect(board.split("\n").filter((l) => /^\d+ .*┃ C/.test(l))).toEqual([]);
+          expect(board).toContain("爺市");
+          expect(text()).toContain(why);
+          await pause(700);
+          act(() => root.unmount());
+          keepFile(null);
+          root = createRoot(container);
+          await open("#/transcribe/2");
+          await wait(() => text().includes(why));
+          mac = [{ state: "running", value: 0.5 }, heard];
+          const listened = ear.times;
+          await press(button(/^再試一次$/)[0]);
+          await wait(() => !text().includes("沒用到 Mac") && button(/複製(一次)?，打開 Claude/).length === 1, 9000);
+          await press(button(/複製(一次)?，打開 Claude/)[0]);
+          expect(board).toMatch(/AB.*爺市.* ┃ C.*夜市吃飯/);
+          expect(ear.times).toBe(listened); // 瀏覽器那份不用重聽
+        }
+      }, 30000);
+
+      it("瀏覽器先聽完：可以不等 Mac，聽好的那份留著用", async () => {
+        mac = [{ state: "running", value: 0.2 }];
+        await open();
+        await wait(() => button(/^用免費的$/).length === 1);
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => button(/不等了，先用這份/).length === 1, 9000);
+        await press(button(/不等了，先用這份/)[0]);
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1);
+        expect(text()).toContain("你沒有等它聽完");
+        expect(ear.times).toBe(1);
+      }, 15000);
+
+      it("打開之後面板才關掉：說沒用到；沒裝的、舊的面板什麼都不說", async () => {
+        mac = [];
+        await open();
+        await wait(() => text().includes("用兩個程式再聽一遍"));
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1, 12000);
+        expect(text()).toContain("面板關掉了，或 Premiere 沒有回應");
+        act(() => root.unmount());
+        keepFile(null);
+        clearWork();
+        await workSaved();
+        sessionStorage.clear();
+        root = createRoot(container);
+        look = false;
+        await open();
+        await wait(() => text().includes("用另一個程式再聽一遍"));
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1, 12000);
+        expect(text()).not.toContain("Mac 上加裝");
+      }, 30000);
+
+      it("按停止：不再叫它聽，回到三個做法", async () => {
+        mac = [{ state: "running", value: 0.3 }];
+        ear.slow = true;
+        await open();
+        await wait(() => button(/^用免費的$/).length === 1);
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => asks.includes("more?start=1"));
+        await press(button(/停止/)[0]);
+        ear.slow = false;
+        await wait(() => button(/^用免費的$/).length === 1);
+        const n = asks.length;
+        await pause(2000);
+        expect(asks.length).toBe(n);
+        expect(container.querySelector(".free-fix .alert")).toBeNull();
+      }, 10000);
     });
 
     describe("想更準：花一點錢請 ElevenLabs 聽", () => {

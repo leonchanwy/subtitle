@@ -1,8 +1,11 @@
 // 免費的寫定稿：兩個免費的耳朵聽（這台 Mac 的 Qwen3、瀏覽器裡的 SenseVoice），請訂閱的 Claude 照付費版一樣的規則寫。
 // 想更準的話，瀏覽器那個換成一家付費轉錄（second.by）：它比較準，所以當主稿，這台 Mac 聽的退成對照。
+// 面板在 Mac 上裝了 Whisper 的話再多一個（C）。只換題目的寫法沒有用，要多一個夠好的耳朵。
 // 整條路和付費版一樣（run.ts）：斷句、對時間、名詞表、沒把握的標出來；只差寫的人聽不到聲音，題目和回答用貼的。
 import type { ChunkResult } from "../transcribe";
 import { type PipelineComposer, composeLines } from "./compose";
+import type { CandidateSource } from "./types";
+import { settle } from "./settle";
 import { type PipelineDeps, type PipelineInput, type PipelineRun, runPipeline } from "./run";
 
 /** 服務紀錄裡的名字：畫面靠它認出這份是免費寫的，不要再問人要不要花錢補 */
@@ -16,12 +19,16 @@ function codeOf(s: string): string {
   return (h >>> 0).toString(36);
 }
 
-function composer(give: (prompt: string) => Promise<string> | string): PipelineComposer {
+/** 多的耳朵放在 C、D；最多兩個 */
+const MORE = ["third", "fourth"] as const;
+
+function composer(give: (prompt: string) => Promise<string> | string, more: number): PipelineComposer {
+  const sources: CandidateSource[] = ["main", "second", ...MORE.slice(0, more)];
   return {
     provider: "claude",
     model: PASTED,
     label: "訂閱的 Claude",
-    sources: ["main", "second"],
+    sources,
     estimate: () => 0,
     run: (lines, o) => {
       let asked = false;
@@ -29,9 +36,10 @@ function composer(give: (prompt: string) => Promise<string> | string): PipelineC
         ...o,
         apiKey: "",
         model: PASTED,
-        sources: ["main", "second"],
+        sources,
         lean: true,
         deaf: true,
+        ...(more > 1 ? { four: true } : {}),
         // 只問一次：漏掉的行標成要人聽，不要再叫人貼第二次
         ask: async ({ system, user }) => {
           const again = asked;
@@ -47,13 +55,13 @@ function composer(give: (prompt: string) => Promise<string> | string): PipelineC
 }
 
 export type FreeInput = Omit<PipelineInput, "pcm" | "sampleRate"> & { seconds: number };
-export type FreeEars = { main: ChunkResult; second: ChunkResult | null } & Pick<PipelineDeps, "toTraditional" | "transcriptTraditional">;
+export type FreeEars = { main: ChunkResult; second: ChunkResult | null; /** 面板在 Mac 上用 Whisper 聽到的：會誤導的錯少三成（sweetice-research 035 第八、九段） */ more?: ChunkResult["more"] } & Pick<PipelineDeps, "toTraditional" | "transcriptTraditional">;
 
-function run({ seconds, ...input }: FreeInput, { main, second, ...convert }: FreeEars, give: (prompt: string) => string, signal?: AbortSignal): Promise<PipelineRun> {
+function run({ seconds, ...input }: FreeInput, { main, second, more = [], ...convert }: FreeEars, give: (prompt: string) => string, signal?: AbortSignal): Promise<PipelineRun> {
   const heard = (provider: string, r: ChunkResult) => ({ provider: r.by?.provider ?? provider, model: r.by?.model ?? provider, sendsTerms: !!r.by && input.terms.length > 0, run: async () => r });
   const [first, other] = second?.by ? [heard("", second), heard("qwen3", main)] : [heard("qwen3", main), second && heard("sensevoice", second)];
   // 不用聲音，只要知道多長：一秒一格就好
-  return runPipeline({ ...input, pcm: new Float32Array(Math.max(1, Math.ceil(seconds))), sampleRate: 1 }, { ...convert, main: first!, second: other, composer: composer(give) }, { signal });
+  return runPipeline({ ...input, pcm: new Float32Array(Math.max(1, Math.ceil(seconds))), sampleRate: 1 }, { ...convert, main: first!, second: other, more: more.slice(0, MORE.length).map(({ name, parts }, i) => ({ source: MORE[i], provider: name, model: name, heard: { words: settle(parts, main.words, convert.transcriptTraditional ?? convert.toTraditional), segments: [], text: "" } })), composer: composer(give, Math.min(more.length, MORE.length)) }, { signal });
 }
 
 /** 要貼給 Claude 的整段字 */

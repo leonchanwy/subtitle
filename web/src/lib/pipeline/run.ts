@@ -63,6 +63,8 @@ export type PipelineDeps = {
   main: PipelineTranscriber;
   /** 對照；沒有就只用主稿（judge 只標高風險、找候選以外的字） */
   second?: PipelineTranscriber | null;
+  /** 已經聽好的其他耳朵（免費的，freeCompose.ts）：照文字和時間對齊放進每句，只給 composer 看 */
+  more?: { source: "third" | "fourth"; provider: string; model: string; heard: ChunkResult }[];
   /** 第三家；沒有就跳過重聽 */
   third?: PipelineThird | null;
   /** 重聽：看過各家寫法再聽一次（第四個候選）；沒有就跳過 */
@@ -449,6 +451,10 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   const aiBreaks = cutAt ? new Set(mainCut.words.map((w) => w.start).filter((t) => cutAt.has(Math.round(t * 1000)))) : undefined;
   let lines = buildLines(toSource(mainCut, "main", deps.main), { segment: aiBreaks ? { ...segment, aiBreaks, ...(breaks!.skip ? { aiSkip: breaks!.skip } : {}) } : segment, protect: input.terms });
   if (secondCut && secondUsed) lines = attachTranscript(lines, toSource(secondCut, "second", secondUsed), norm, toSource(mainCut, "main", deps.main));
+  for (const { source, heard, ...who } of deps.more ?? []) {
+    const kept = toTrad ? traditional(tidy(heard), conv) : tidy(heard);
+    lines = attachTranscript(lines, toSource(input.collapseRepeats ? once(kept) : kept, source, who), norm, toSource(mainCut, "main", deps.main));
+  }
   done("align");
   lines = applyGlossary(lines, replacements, { toTraditional: deps.toTraditional });
   done("glossary");
