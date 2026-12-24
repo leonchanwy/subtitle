@@ -24,6 +24,7 @@ export type Premiere = {
 
 /** 送出去了才斷線：可能已經放好了，不能自己再送一次 */
 const CUT = "送到一半跟 Premiere 斷線了，不知道放好了沒有。先看一下時間軸，沒有新的字幕再按一次。";
+const CLOSED = "這一份在 Premiere 已經收起來了，沒有放上去。請下載 SRT 自己放。";
 const WHY: Record<LinkError["why"], string> = {
   asked: "剛才還沒有按到「允許」。再按一次，網址下面跳出小視窗時按「允許」。",
   blocked: "瀏覽器沒有准這個網站連到 Premiere。按網址左邊的小圖示，把「這部裝置上的其他應用程式」打開，再按一次。",
@@ -78,7 +79,7 @@ export function usePremiere(file: File | null): Premiere | null {
         return r.ok;
       } catch (e) {
         const err = e instanceof LinkError ? e : new LinkError("gone");
-        setNow({ state: "failed", text: err.message || (err.why === "gone" ? CUT : WHY[err.why]) });
+        setNow({ state: "failed", text: err.message || (err.why !== "gone" ? WHY[err.why] : err.answered ? CLOSED : CUT) });
         return false;
       } finally {
         busy.current = false;

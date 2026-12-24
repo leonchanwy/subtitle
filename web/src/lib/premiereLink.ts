@@ -105,6 +105,8 @@ export function sessionFor(f: File | null): PremiereSession | null {
 /** asked：問了還沒按「允許」；blocked：按過不准；gone：面板關了、或這一份已經收掉了；bad：給的東西看不懂 */
 export class LinkError extends Error {
   why: "asked" | "blocked" | "gone" | "bad";
+  /** 那邊有回應，只是沒有這一份了（收起來了）；沒有回應是面板關著 */
+  answered = false;
   /** says：比種類更清楚的一句話；沒有就由畫面照種類說 */
   constructor(why: LinkError["why"], says = "") {
     super(says);
@@ -138,7 +140,7 @@ export async function knock(l: PremiereLink, path: string, init: RequestInit = {
     throw new LinkError(p === "denied" ? "blocked" : p === "prompt" && !before ? "asked" : "gone");
   }
   // 別的程式剛好用了同一個號碼，或這一份已經收掉
-  if (r.status === 404 || r.status === 403) throw new LinkError("gone");
+  if (r.status === 404 || r.status === 403) throw Object.assign(new LinkError("gone"), { answered: true });
   worked = l.token;
   return r;
 }
@@ -191,11 +193,11 @@ export async function fetchAudio(l: PremiereLink, job: PremiereJob): Promise<Fil
   return new File([blob], `${job.name.replace(/[\\/:*?"<>|]+/g, "_")}.mp3`, { type: "audio/mpeg", lastModified: job.made });
 }
 
-/** 面板現在開著、這一份還在嗎 */
+/** 面板現在開著嗎：有回應就算。那一份收掉了（404）也要算，它才說得出「已經收起來了」；不能叫人一直等 */
 export const panelHere = (l: PremiereLink): Promise<boolean> =>
   knock(l, "job").then(
-    (r) => (void r.body?.cancel(), r.ok),
-    () => false,
+    (r) => (void r.body?.cancel(), true),
+    (e) => (e as LinkError).answered === true,
   );
 
 /** 放回去之後面板說的：放上時間軸了，或放不上去、為什麼。todo：收到了，但還要人自己做一步 */
