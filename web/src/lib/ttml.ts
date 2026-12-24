@@ -20,9 +20,12 @@ export function srtToTtml(srt: string, fontSize1: number, fontSize2: number): st
   </head>
   <body>
     <div>`;
-  for (const entry of srt.replace(/\r\n/g, "\n").trim().split(/\n\s*\n/)) {
+  let made = 0;
+  // CCY 雙語 SRT 每行包著字色標籤，不先拿掉會整段變成畫面上的字
+  for (const entry of srt.replace(/<\/?font\b[^>]*>/gi, "").replace(/\r\n/g, "\n").trim().split(/\n\s*\n/)) {
     const lines = entry.trim().split("\n");
-    if (lines.length < 3) continue;
+    if (lines.length < 3 || !lines[1].includes(" --> ")) continue;
+    made++;
     const index = lines[0];
     const [start, end] = lines[1].split(" --> ").map(formatTime);
     lines.slice(2).forEach((line, i) => {
@@ -30,6 +33,7 @@ export function srtToTtml(srt: string, fontSize1: number, fontSize2: number): st
       <p xml:id="caption${index}_${i + 1}" begin="${start}" end="${end}" style="${i === 0 ? "style1" : "style2"}">${escapeHtml(line)}</p>`;
     });
   }
+  if (!made) throw new Error("SRT 裡找不到字幕。");
   xml += `
     </div>
   </body>

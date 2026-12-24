@@ -1,0 +1,29 @@
+# PR 自動跑型別、測試和打包。合併到 main 就會上線，而上線的建置不跑測試，所以要在這裡先擋。
+# 公開 repo 用標準主機不收費；改成私有就會開始算錢，所以私有時自動不跑。
+name: check
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check

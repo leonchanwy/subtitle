@@ -4,12 +4,16 @@
   "version": "1.0.0",
   "type": "module",
   "description": "Audit 網頁版：在瀏覽器裡執行的 AI 字幕工具（subtitle.leonc.jp），API key 只留在使用者自己的瀏覽器",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && node scripts/fetch-model.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "check": "tsc --noEmit && vitest run && vite build",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {

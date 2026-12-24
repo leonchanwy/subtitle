@@ -39,7 +39,8 @@ function cutPoints(doc: Document): number[] {
     for (const clip of clipitems) {
       const start = child(clip, "start")?.textContent?.trim();
       const end = child(clip, "end")?.textContent?.trim();
-      if (start && start !== "0") points.push(parseInt(start, 10));
+      // 有轉場的片段 start 或 end 會寫 -1（不知道剪在哪），當成剪接點會把開頭的字幕貼到負的時間
+      if (start && start !== "0" && start !== "-1") points.push(parseInt(start, 10));
       if (end && end !== "-1") points.push(parseInt(end, 10));
     }
   }
@@ -49,7 +50,7 @@ function cutPoints(doc: Document): number[] {
 type Entry = { start: number; end: number; text: string }; // 毫秒
 
 export function parseSimpleSrt(content: string): Entry[] {
-  const re = /(\d+:\d+:\d+,\d+) --> (\d+:\d+:\d+,\d+)\n([\s\S]*?)(?=\n\n|$)/g;
+  const re = /(\d+:\d+:\d+[,.]\d+) --> (\d+:\d+:\d+[,.]\d+)[^\S\n]*\n([\s\S]*?)(?=\n\n|$)/g;
   const out: Entry[] = [];
   for (const m of content.replace(/\r\n/g, "\n").matchAll(re)) {
     out.push({ start: srtTimeToMs(m[1]), end: srtTimeToMs(m[2]), text: m[3].trim() });
@@ -59,7 +60,7 @@ export function parseSimpleSrt(content: string): Entry[] {
 
 export function srtTimeToMs(t: string): number {
   const [h, m, rest] = t.split(":");
-  const [s, ms] = rest.split(",");
+  const [s, ms] = rest.split(/[,.]/);
   return ((+h * 60 + +m) * 60 + +s) * 1000 + +ms;
 }
 
@@ -92,11 +93,25 @@ export function syncSubtitles(xmlText: string, srtText: string, maxDifferenceSec
     }
     return best !== null && min <= maxDiff ? best : null;
   };
+  const times = entries.map((e) => {
+    let start = closest(e.start) ?? e.start;
+    let end = closest(e.end) ?? e.end;
+    // 很短的一句，開頭和結尾會貼到同一個剪接點，長度變成 0、整句看不到：只貼一邊
+    if (end <= start && e.end > e.start) {
+      if (start < e.end) end = e.end;
+      else start = e.start;
+    }
+    return { start, end };
+  });
+  // 只貼一邊的那句，前一句的結尾可能已經貼到它後面：收回來，不要重疊（本來就重疊的不管）
+  times.forEach((t, i) => {
+    const next = times[i + 1];
+    if (next && t.end > next.start && entries[i].end <= entries[i + 1].start) t.end = next.start;
+  });
   const out = entries.map((e, i) => {
-    const ns = closest(e.start) ?? e.start;
-    const ne = closest(e.end) ?? e.end;
-    if (ns !== e.start || ne !== e.end) adjusted++;
-    return `${i + 1}\n${msToSrtTime(ns)} --> ${msToSrtTime(ne)}\n${e.text}\n\n`;
+    const { start, end } = times[i];
+    if (start !== e.start || end !== e.end) adjusted++;
+    return `${i + 1}\n${msToSrtTime(start)} --> ${msToSrtTime(end)}\n${e.text}\n\n`;
   });
   return { srt: out.join("").trimEnd(), frameRate, adjusted };
 }

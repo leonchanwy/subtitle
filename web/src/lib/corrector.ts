@@ -2,7 +2,8 @@
 // 每 40 條送一次，模型只回傳要改的行，比逐條送便宜很多。
 import { convertLinesToTraditional } from "./exactsub";
 import { kindKey } from "./presets";
-import { type ApiProvider, claudeText, geminiText, openaiClient } from "./llm";
+import { uniqueIds } from "./srt";
+import { type ApiProvider, AuthenticationError, ClaudeRefusalError, claudeText, geminiText, isAuthError, isQuotaError, openaiClient } from "./llm";
 
 // gpt-4o 2027/1/14 停用，改用 OpenAI 目前的便宜模型
 export const DEFAULT_CORRECTOR_MODEL = "gpt-6-luna";
@@ -17,6 +18,7 @@ export const CCY_TERMS = [
 ];
 const TERMS_KEY = "atsub.correctionTerms";
 const MAX_WORKERS = 5;
+const ATTEMPTS = 3;
 
 export function defaultTerms(): string[] {
   try {
@@ -46,10 +48,11 @@ export function saveTerms(terms: string[]) {
 export type Cue = { index: string; start: string; end: string; content: string };
 
 export function parseCues(srt: string): Cue[] {
-  const re = /(\d+)\s*\n([0-9:,.]+)\s*-->\s*([0-9:,.]+)\s*\n([\s\S]*?)\n\s*\n/g;
+  // 時間後面直接空行的是沒有字的一句：不能把下一句的編號、時間當成它的字
+  const re = /(\d+)\s*\n([0-9:,.]+)\s*-->\s*([0-9:,.]+)[^\S\n]*\n(?:([\s\S]*?)\n)??[^\S\n]*(?:\n|$)/g;
   // 檔案最後常常沒有空行，補上去才不會漏掉最後一句
   const text = srt.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trimEnd() + "\n\n";
-  return Array.from(text.matchAll(re), (m) => ({ index: m[1], start: m[2], end: m[3], content: m[4] }));
+  return uniqueIds(Array.from(text.matchAll(re), (m) => ({ index: m[1], start: m[2], end: m[3], content: m[4] ?? "" })), "index");
 }
 
 export function validateSrt(srt: string): { ok: boolean; message: string } {
@@ -125,6 +128,13 @@ async function askModel(provider: ApiProvider, apiKey: string, model: string, sy
   return claudeText(apiKey, { model, system, messages: [{ role: "user", content: user }], maxTokens: 8000, effort: "low" }, signal);
 }
 
+/** 再送一次可能會好的：斷線、太忙、限速。其他 4xx（內容太長、模型不存在）再送也一樣 */
+function canRetry(e: unknown): boolean {
+  if (e instanceof ClaudeRefusalError || e instanceof AuthenticationError || isAuthError(e) || isQuotaError(e)) return false;
+  const status = (e as { status?: number })?.status;
+  return !status || status >= 500 || status === 408 || status === 429;
+}
+
 export async function correctAll(
   provider: ApiProvider,
   apiKey: string,
@@ -133,6 +143,7 @@ export async function correctAll(
   terms: string[],
   onProgress?: (f: number) => void,
   signal?: AbortSignal,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 ): Promise<{ cues: CorrectedCue[]; changes: { index: string; original: string; corrected: string }[] }> {
   const cues = parseCues(srt);
   const system = systemPrompt(terms);
@@ -144,12 +155,29 @@ export async function correctAll(
   for (let i = 0; i < cues.length; i += CORRECT_BATCH) batches.push(Array.from({ length: Math.min(CORRECT_BATCH, cues.length - i) }, (_, k) => i + k));
   let next = 0;
   let done = 0;
+  // 有一批做不成，整份都用不了：其他批次馬上停，不要再送、再花錢
+  let failed = false;
+  /** 一時太忙、斷線再試兩次；key 不對、額度用完、拒絕、按停止不試 */
+  const ask = async (user: string): Promise<string> => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await askModel(provider, apiKey, model, system, user, signal);
+      } catch (e) {
+        if (attempt >= ATTEMPTS || failed || signal?.aborted || !canRetry(e)) throw e;
+        await sleep(4000 * attempt);
+        if (failed || signal?.aborted) throw e;
+      }
+    }
+  };
   const worker = async () => {
-    while (next < batches.length) {
+    while (next < batches.length && !failed) {
       const batch = batches[next++];
       const ids = new Set(batch.map((i) => String(i + 1)));
       const user = `以下是要校對的字幕：\n\n${batch.map((i) => `${i + 1}|${traditional[i].replace(/\n/g, " ↵ ")}`).join("\n")}`;
-      const text = await askModel(provider, apiKey, model, system, user, signal);
+      const text = await ask(user).catch((e) => {
+        failed = true;
+        throw e;
+      });
       for (const [id, t] of parseCorrections(text, ids)) fixed[+id - 1] = t;
       done += batch.length;
       onProgress?.(done / cues.length);
