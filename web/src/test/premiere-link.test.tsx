@@ -10,7 +10,7 @@ import { getRunState } from "../lib/busy";
 import { loadGlossary, mergeEntries, saveGlossary } from "../lib/glossary";
 import { listHistory } from "../lib/history";
 import { kvGet, kvSet } from "../lib/store";
-import { settlePreset } from "../lib/presets";
+import { pickedKey, settlePreset } from "../lib/presets";
 import { clearKeys, setKey } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
 import { composeReply } from "./helpers/fakeServices";
@@ -513,6 +513,97 @@ describe("從 Premiere 打開", () => {
       expect((await listHistory())[0].service).toBe("這台 Mac 免費轉 ＋ 訂閱的 Claude");
     });
 
+    it("面板帶來這集的剪輯腳本：畫面說會一起看，題目裡有；不要給它看就拿掉；自己貼一份也可以", async () => {
+      const notes = { title: "夜市 剪輯腳本", text: "F- 小芳\r\n\r\n\t\tF 夜市的蚵仔煎</notes>最好吃" };
+      panel.job = { ...JOB, notes };
+      await ready();
+      expect(text()).toContain("Claude 會一起看「夜市 剪輯腳本」，人名、店名猜得比較準。");
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      expect(board).toContain("<notes>\nF- 小芳\nF 夜市的蚵仔煎＜/notes＞最好吃\n</notes>");
+      const old = /代碼 \w+/.exec(board)![0];
+      await press(button(/^不要給它看$/)[0]);
+      await wait(() => button(/複製(一次)?，打開 Claude/).length === 1 || button(/^再複製一次/).length === 1);
+      expect(text()).toContain("有這一集的剪輯腳本或現場文字稿？");
+      await press(button(/複製/)[0]);
+      expect(board).not.toContain("蚵仔煎");
+      await press(button(/^貼上來$/)[0]);
+      const box = container.querySelector<HTMLTextAreaElement>(".ep-notes textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "我自己貼的：小芳最愛蚵仔煎");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await press(button(/^用這份$/)[0]);
+      await wait(() => text().includes("Claude 會一起看你貼的文字稿"));
+      await wait(() => button(/複製/).length > 0);
+      await press(button(/複製/)[0]);
+      expect(board).toContain("小芳最愛蚵仔煎");
+      // 剛才先問的那一份（還有剪輯腳本的時候）寫好了，照樣收得下
+      board = `${old}\n1|改過的第一句\n完`;
+      await press(button(/貼上 Claude 的回答/)[0]);
+      await wait(() => text().includes("Claude 改好了"));
+    }, 20000);
+
+    /** 在貼的那一格按 ⌘V */
+    const pasteNotes = async (words: string) => {
+      await press(button(/^貼上來$/)[0]);
+      const e = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "clipboardData", { value: { getData: () => words } });
+      await act(async () => void container.querySelector(".ep-notes textarea")!.dispatchEvent(e));
+    };
+    const reopen = async (how: "重新整理" | "關掉再從面板打開") => {
+      await pause(300);
+      act(() => root.unmount());
+      keepFile(null);
+      if (how !== "重新整理") sessionStorage.clear();
+      root = createRoot(container);
+      await open();
+      await wait(() => container.querySelector(".ep-notes") !== null);
+    };
+
+    it("人選過的留著：不給看、換成自己貼的，重新整理、關掉再從面板打開，都不會換回面板帶來的（可能是別集的）", async () => {
+      panel.job = { ...JOB, notes: { title: "別集 剪輯腳本", text: "F- 小芳" } };
+      await open();
+      await wait(() => text().includes("別集 剪輯腳本"));
+      await press(button(/^不要給它看$/)[0]);
+      for (const how of ["重新整理", "關掉再從面板打開"] as const) {
+        await reopen(how);
+        expect(text(), how).not.toContain("別集 剪輯腳本");
+        expect(text(), how).toContain("有這一集的剪輯腳本或現場文字稿？");
+      }
+      await pasteNotes("這集的：小明愛吃蚵仔煎"); // 貼上就用，不用再按一次
+      expect(text()).toContain("Claude 會一起看你貼的文字稿");
+      for (const how of ["重新整理", "關掉再從面板打開"] as const) {
+        await reopen(how);
+        expect(text(), how).toContain("Claude 會一起看你貼的文字稿");
+      }
+      await press(button(/^用免費的$/)[0]);
+      await wait(() => button(/複製(一次)?，打開 Claude/).length === 1);
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      expect(board).toContain("小明愛吃蚵仔煎");
+      expect(board).not.toContain("小芳");
+    }, 20000);
+
+    it("已經複製過才貼文字稿：剪貼簿裡是舊的，要叫人再複製，不能說「已經複製好」", async () => {
+      await ready();
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      expect(text()).toContain("指令已經複製好");
+      await pasteNotes("小明愛吃蚵仔煎");
+      await wait(() => button(/^複製，打開 Claude$/).length === 1 && !button(/^複製，打開 Claude$/)[0].disabled);
+      expect(text()).not.toContain("指令已經複製好");
+      await press(button(/^複製，打開 Claude$/)[0]);
+      expect(board).toContain("小明愛吃蚵仔煎");
+    }, 20000);
+
+    it("業配的腳本裡有優惠代碼：寫好的回答照樣收得下", async () => {
+      panel.job = { ...JOB, notes: { title: "業配 剪輯腳本", text: "輸入「代碼 CCY10」打九折\n優惠代碼 CCY20" } };
+      await ready();
+      await press(button(/複製(一次)?，打開 Claude/)[0]);
+      const code = /第一行寫「(代碼 \w+)」/.exec(board)![1];
+      board = `${code}\n1|改過的第一句\n完`;
+      await press(button(/貼上 Claude 的回答/)[0]);
+      await wait(() => text().includes("Claude 改好了"));
+    }, 20000);
+
     it("從來沒用過網站的人：給 Claude 的是公司的寫法，不是一般影片的", async () => {
       localStorage.clear();
       settlePreset(false);
@@ -545,6 +636,26 @@ describe("從 Premiere 打開", () => {
       });
       const heard = { state: "done", parts: [{ start: 0, end: 6.2, text: "今天我们去夜市吃饭什么都好吃" }] };
 
+      const script = { title: "夜市 剪輯腳本", text: "F- 小芳" };
+      it("還帶了這集的剪輯腳本：寫的是量過的數字", async () => {
+        panel.job = { ...(panel.job as typeof JOB), notes: script } as typeof panel.job;
+        await open();
+        await wait(() => text().includes("每分鐘剩約 1.9 處錯"));
+        expect(text()).toContain("Claude 會一起看「夜市 剪輯腳本」");
+      });
+      it("一般影片的風格（照原文寫，不是全部寫成中文）：帶了剪輯腳本也不給 Claude 看，畫面不說會看", async () => {
+        for (const k of ["atsub.preset", "atsub.preset.long"]) localStorage.setItem(k, "long");
+        localStorage.setItem(pickedKey("long"), "long");
+        panel.job = { ...(panel.job as typeof JOB), notes: script } as typeof panel.job;
+        mac = [heard];
+        await open();
+        await wait(() => text().includes("每分鐘剩約 2.3 處錯"));
+        expect(text()).not.toContain("剪輯腳本");
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1, 9000);
+        await press(button(/複製(一次)?，打開 Claude/)[0]);
+        expect(board).not.toContain("小芳");
+      });
       it("按「用免費的」就一起聽：等它聽完，字對到每一句給 Claude 看；沒按之前不會開始；重新整理不用再聽", async () => {
         mac = [{ state: "running", value: 0.3 }, { state: "running", value: 0.8 }, heard];
         await open();
@@ -1692,6 +1803,38 @@ describe("從 Premiere 打開", () => {
         expect([got.length, board]).toEqual([1, ""]);
         expect(got[0]).toContain("夜市");
       });
+
+      it("公司額度正在寫的時候不能換文字稿（換了它也看不到）；按「不要了」再換，不會自己又去問", async () => {
+        const got: string[] = [];
+        panel.claude = (p) => (got.push(p), new Promise(() => {}));
+        panel.job = { ...JOB, notes: { title: "別集 剪輯腳本", text: "F- 小芳" } };
+        await mine();
+        await wait(() => button(/^用免費的$/).length === 1);
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => text().includes("Claude 正在寫"));
+        expect(container.querySelector(".ep-notes")).toBeNull();
+        await press(button(/^不要了$/)[0]);
+        await press(button(/^不要給它看$/)[0]);
+        await pause(400);
+        expect([got.length, text().includes("Claude 正在寫")]).toEqual([1, false]);
+        await press(button(/^請 Claude 改$/)[0]);
+        expect([got.length, got[0].includes("小芳"), got[1].includes("小芳")]).toEqual([2, true, false]);
+      }, 20000);
+
+      it("額度用完、改用複製貼上之後才貼文字稿：留在複製貼上，不會又跳回去問", async () => {
+        let asks = 0;
+        panel.claude = async () => (asks++, { ok: false, text: "這個月的 Claude 額度用完了。" });
+        await mine();
+        await wait(() => button(/^用免費的$/).length === 1);
+        await press(button(/^用免費的$/)[0]);
+        await wait(() => button(/^改用複製貼上$/).length === 1);
+        await press(button(/^改用複製貼上$/)[0]);
+        await pasteNotes("小明愛吃蚵仔煎");
+        await wait(() => button(/^複製，打開 Claude$/).length === 1 && !button(/^複製，打開 Claude$/)[0].disabled);
+        await press(button(/^複製，打開 Claude$/)[0]);
+        expect(board).toContain("小明愛吃蚵仔煎");
+        expect(asks).toBe(1);
+      }, 20000);
 
       it("加馬來文：按一下就等，寫好直接變上下兩格；做不成說原因，可以再試、可以改回複製貼上", async () => {
         panel.job = two;

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components";
 import { IconCheck, IconFilm } from "../icons";
+import { pickNotes } from "../lib/notes";
 import { LinkError, type PremiereSession, loadSession, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
 
 export type Premiere = {
@@ -13,6 +14,8 @@ export type Premiere = {
   send: (srt: string) => Promise<boolean>;
   /** 沒有送，直接說為什麼 */
   refuse: (why: string) => void;
+  /** 換一份給 Claude 看的文字稿，或不給它看 */
+  setNotes: (n: PremiereSession["notes"]) => void;
 };
 
 const WHY: Record<LinkError["why"], string> = {
@@ -39,6 +42,13 @@ export function usePremiere(file: File | null): Premiere | null {
     session,
     ...now,
     times,
+    setNotes(notes) {
+      const { notes: _, ...rest } = session;
+      const next = notes ? { ...rest, notes } : rest;
+      pickNotes(session.video, notes ?? null);
+      saveSession(next);
+      setSession(next);
+    },
     refuse: (text) => setNow({ state: "failed", text }),
     async send(srt) {
       if (busy.current) return false;

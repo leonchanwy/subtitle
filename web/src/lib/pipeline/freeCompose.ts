@@ -22,7 +22,7 @@ function codeOf(s: string): string {
 /** 多的耳朵放在 C、D；最多兩個 */
 const MORE = ["third", "fourth"] as const;
 
-function composer(give: (prompt: string) => Promise<string> | string, more: number): PipelineComposer {
+function composer(give: (prompt: string) => Promise<string> | string, more: number, notes?: string): PipelineComposer {
   const sources: CandidateSource[] = ["main", "second", ...MORE.slice(0, more)];
   return {
     provider: "claude",
@@ -39,6 +39,7 @@ function composer(give: (prompt: string) => Promise<string> | string, more: numb
         sources,
         lean: true,
         deaf: true,
+        ...(notes ? { notes } : {}),
         ...(more > 1 ? { four: true } : {}),
         // 只問一次：漏掉的行標成要人聽，不要再叫人貼第二次
         ask: async ({ system, user }) => {
@@ -54,14 +55,14 @@ function composer(give: (prompt: string) => Promise<string> | string, more: numb
   };
 }
 
-export type FreeInput = Omit<PipelineInput, "pcm" | "sampleRate"> & { seconds: number };
+export type FreeInput = Omit<PipelineInput, "pcm" | "sampleRate"> & { seconds: number; /** 這集的剪輯腳本或現場文字稿，整份 */ notes?: string };
 export type FreeEars = { main: ChunkResult; second: ChunkResult | null; /** 面板在 Mac 上用 Whisper 聽到的：會誤導的錯少三成（sweetice-research 035 第八、九段） */ more?: ChunkResult["more"] } & Pick<PipelineDeps, "toTraditional" | "transcriptTraditional">;
 
-function run({ seconds, ...input }: FreeInput, { main, second, more = [], ...convert }: FreeEars, give: (prompt: string) => string, signal?: AbortSignal): Promise<PipelineRun> {
+function run({ seconds, notes, ...input }: FreeInput, { main, second, more = [], ...convert }: FreeEars, give: (prompt: string) => string, signal?: AbortSignal): Promise<PipelineRun> {
   const heard = (provider: string, r: ChunkResult) => ({ provider: r.by?.provider ?? provider, model: r.by?.model ?? provider, sendsTerms: !!r.by && input.terms.length > 0, run: async () => r });
   const [first, other] = second?.by ? [heard("", second), heard("qwen3", main)] : [heard("qwen3", main), second && heard("sensevoice", second)];
   // 不用聲音，只要知道多長：一秒一格就好
-  return runPipeline({ ...input, pcm: new Float32Array(Math.max(1, Math.ceil(seconds))), sampleRate: 1 }, { ...convert, main: first!, second: other, more: more.slice(0, MORE.length).map(({ name, parts }, i) => ({ source: MORE[i], provider: name, model: name, heard: { words: settle(parts, main.words, convert.transcriptTraditional ?? convert.toTraditional), segments: [], text: "" } })), composer: composer(give, Math.min(more.length, MORE.length)) }, { signal });
+  return runPipeline({ ...input, pcm: new Float32Array(Math.max(1, Math.ceil(seconds))), sampleRate: 1 }, { ...convert, main: first!, second: other, more: more.slice(0, MORE.length).map(({ name, parts }, i) => ({ source: MORE[i], provider: name, model: name, heard: { words: settle(parts, main.words, convert.transcriptTraditional ?? convert.toTraditional), segments: [], text: "" } })), composer: composer(give, Math.min(more.length, MORE.length), notes) }, { signal });
 }
 
 /** 要貼給 Claude 的整段字 */
@@ -84,14 +85,16 @@ export async function freeAsk(input: FreeInput, ears: FreeEars): Promise<string>
   return prompt;
 }
 
-/** 題目、回答裡的代碼 */
+/** 題目裡的代碼。只認程式自己寫的那一句：文字稿裡也會有「優惠代碼 CCY10」，抓成那個，寫好的回答就收不下 */
+export const promptCode = (prompt: string): string => [...prompt.matchAll(/第一行寫「代碼 (\w+)」/g)].at(-1)?.[1] ?? "";
+/** 回答裡的代碼 */
 export const askCode = (text: string): string => /代碼[\s:：「]*(\w+)/.exec(text)?.[1] ?? "";
 
 /** 貼回來的東西對不對：不對就說清楚是貼錯了什麼 */
 export function checkPasted(text: string, prompt: string, knows?: (code: string) => boolean): void {
   if (!text.trim()) throw new Error("還沒有複製到東西。到 Claude 按回答右上角的複製，再回來貼上。");
   if (text.includes(HEAD)) throw new Error("這是要給 Claude 的指令，不是它的回答。先貼到 Claude 送出，等它答完再複製。");
-  const want = /「代碼 (\w+)」/.exec(prompt)?.[1];
+  const want = promptCode(prompt);
   const got = askCode(text);
   if (got && want && got !== want && !knows?.(got)) throw new Error("這是另一份字幕的回答（或中間換過名字、名詞表）。請重新複製一次給 Claude。");
   if (!/^[*_>#\-\s]*\d+\s*[?？]?\s*[|｜]/m.test(text) && !pastedAll(text)) throw new Error("看不懂這個回答。到 Claude 按程式碼右上角的複製，整段貼回來。");

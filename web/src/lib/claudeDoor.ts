@@ -101,12 +101,13 @@ export const doorLine = (what: string, task = "") => `用 Sweetice Premiere 連�
 export function doorPrompt(prompt: string): { prompt: string; /** 對得上是哪一份 */ code: string; /** 寫完要有「完」 */ whole: boolean } | null {
   const text = prompt
     .replace(/^（從字幕網站「[^」]*」複製的，整段貼給 Claude）\n+/, "")
-    .replace(/第一行寫「代碼 \w+」，接著/, "")
+    .replace(/第一行寫「代碼 \w+」，接著(?![\s\S]*第一行寫「代碼 )/, "")
     .replace(/直接在對話裡回答，放在一個程式碼區塊裡[：，]/, "")
     .replace("直接在對話裡回答，只給一個 JSON 程式碼區塊", "只給一個 JSON")
     .replace("不要用工具、不要另外做檔案", "用 send_subtitle_answer 交，不要用別的工具、不要另外做檔案");
-  if (text === prompt || /在對話裡回答|程式碼區塊|不要用工具|整段貼給 Claude/.test(text)) return null;
-  return { prompt: text, code: /「代碼 (\w+)」/.exec(prompt)?.[1] ?? "", whole: /最後一行寫「完」/.test(text) };
+  // 文字稿裡剛好有這幾個字不算
+  if (text === prompt || /在對話裡回答|程式碼區塊|不要用工具|整段貼給 Claude/.test(text.replace(/\n<notes>\n[\s\S]*\n<\/notes>\n/, "\n"))) return null;
+  return { prompt: text, code: [...prompt.matchAll(/第一行寫「代碼 (\w+)」/g)].at(-1)?.[1] ?? "", whole: /最後一行寫「完」/.test(text) };
 }
 const ROW = /^[\s*_>`|｜-]*\d+[\s+?？*_`]*[|｜]/;
 /**

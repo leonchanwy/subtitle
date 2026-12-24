@@ -47,7 +47,7 @@ export function useAsksOf(token: string) {
   return [...useDoorAsks(), ...usePanelAsks()].filter((a) => a.token === token && !a.failed);
 }
 
-export default function AskClaude<C extends Cue>({ id, cues, what, label, go = label, start, prompt, take, hold, onWait, busy, compact, children }: {
+export default function AskClaude<C extends Cue>({ id, cues, what, label, go = label, start, prompt, take, hold, onWait, busy, stamp = "", compact, children }: {
   /** 哪一份字幕、挑什麼 */
   id: string;
   cues: C[];
@@ -66,11 +66,18 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
   /** 開始等自己的 Claude、不等了：等的時候別的做法先收起來 */
   onWait?: (waiting: boolean) => void;
   busy?: boolean;
+  /** 題目裡換了什麼（文字稿）：變了就要重新複製，剪貼簿裡的是舊的。走哪一條路照舊 */
+  stamp?: string;
   /** 窄的地方：一次只給一顆按鈕 */
   compact?: boolean;
   children?: ReactNode;
 }) {
   const [askedNow, setAskedNow] = useState(asked.has(id));
+  const [stamped, setStamped] = useState(stamp);
+  if (stamped !== stamp) {
+    setStamped(stamp);
+    setAskedNow(false);
+  }
   /** 貼上的回答有問題；null 是還沒貼 */
   const [error, setError] = useState<string | null>(null);
   /** 瀏覽器不讓網頁讀剪貼簿：給一格讓人自己貼 */

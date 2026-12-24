@@ -104,7 +104,7 @@ import SuspectHelper from "./SuspectHelper";
 import PremiereBack, { usePremiere } from "./PremiereBack";
 import FreeFix from "./FreeFix";
 import FreeMalay from "./FreeMalay";
-import { type FreeEars, type FreeInput, PASTED, askCode, freeAsk, freeTake } from "../lib/pipeline/freeCompose";
+import { type FreeEars, type FreeInput, PASTED, askCode, freeAsk, promptCode, freeTake } from "../lib/pipeline/freeCompose";
 import { HEARD_BY, cutTableOf, loadSession, paintSrt } from "../lib/premiereLink";
 import { type Suspect, loadSuspects, renameSuspects, saveSuspects } from "../lib/pipeline/suspect";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
@@ -1078,17 +1078,21 @@ export default function Transcribe() {
       },
     };
   }
+  /** 這集的文字稿只在寫中文字幕時給 Claude 看：文字稿是中文寫的，照原文寫（馬來文節目）的沒考過，怕它跟著寫成中文 */
+  const canNote = (output: Output) => writingFor(preset, output) !== "general";
+  const notesFor = (output: Output) => (canNote(output) ? premiere?.session.notes : undefined);
+  const freeOutput: Output = out.kind === "to" ? { kind: "zh" } : out;
   /**
    * 免費的：這台 Mac 聽的（面板給的）加瀏覽器再聽的一份，請訂閱的 Claude 寫。設定照畫面，走付費版同一條路。
    * 只做中文或原文：馬來文要另外翻，那一步再說。
    */
   async function freeJob(two: ChunkResult): Promise<{ input: FreeInput; ears: FreeEars; output: Output }> {
-    const output: Output = out.kind === "to" ? { kind: "zh" } : out;
+    const output = freeOutput;
     const s: RunSetup = { ...makeSetup(), output, preset: presetFor(preset, output), second: null, third: false, listenBy: null, ranges: null, rangesText: "" };
     const [toTrad, transcriptTraditional] = await Promise.all([loadTraditionalConverter().catch(() => undefined), s.toTraditional ? loadTranscriptTraditional().catch(() => undefined) : undefined]);
     const summary: RunSummary = { text: script?.summary ?? "", by: script?.summaryBy ?? "program" };
     return {
-      input: { ...pipelineInput(file!, s, summary), seconds: (minutes ?? 0) * 60 || (result!.words.at(-1)?.end ?? result!.segments.at(-1)?.end ?? 1) },
+      input: { ...pipelineInput(file!, s, summary), seconds: (minutes ?? 0) * 60 || (result!.words.at(-1)?.end ?? result!.segments.at(-1)?.end ?? 1), ...(notesFor(output) ? { notes: notesFor(output)!.text } : {}) },
       ears: { main: result!, second: two, ...(two.more ? { more: two.more } : {}), toTraditional: toTrad, ...(transcriptTraditional ? { transcriptTraditional } : {}) },
       output,
     };
@@ -2891,9 +2895,10 @@ export default function Transcribe() {
                 const job = await freeJob(second!);
                 const p = await freeAsk(job.input, job.ears);
                 const { terms, names, brands, replacements, show, topic } = job.input;
-                keepFreeAsked(askCode(p), { ear: earOf(second!), set: { terms, names, brands, replacements, show, topic } });
+                keepFreeAsked(promptCode(p), { ear: earOf(second!), set: { terms, names, brands, replacements, show, topic } });
                 return p;
               }}
+              {...(canNote(freeOutput) ? { notes: premiere.session.notes, onNotes: premiere.setNotes } : {})}
               knows={(code) => !!second && freeAsked.get(code)?.ear === earOf(second)}
               take={takeFree}
               edited={handEdited}
