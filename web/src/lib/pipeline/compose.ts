@@ -33,6 +33,8 @@ export type ComposeContext = {
   lean?: boolean;
   /** 寫的人聽不到聲音（貼給訂閱的 Claude）：不附聲音、整集一次問完，指令改成靠前後文和發音推 */
   deaf?: boolean;
+  /** 有四家（代號到 D）；沒給就是一到三家 */
+  four?: boolean;
 };
 
 /**
@@ -62,10 +64,12 @@ const PUNCT_RULE: Record<PunctMode, string> = {
 const DEAF_RULE =
   "這次沒有聲音，你只看得到字。兩家寫的不一樣，就是其中一家聽錯：把兩邊的字念出來，找發音都像、放回前後文又講得通的說法，常常兩家都不對。兩家一樣但講不通的，也照發音找。英文、馬來文、福建話、廣東話常被聽成講不通的中文字或黏在一起，念念看是不是外文。";
 
+const EARS = (ctx: ComposeContext) => (ctx.four ? "一到四家" : "一到三家");
+
 /** 一般寫法的系統提示：任何語言、任何節目都能用 */
 function generalPrompt(ctx: ComposeContext): string {
   const out = [
-    "你是字幕定稿員。每一行字幕有一到三家語音辨識聽到的內容（代號 A、B、C，都可能聽錯）。你要寫出這一行實際講的話。",
+    `你是字幕定稿員。每一行字幕有${EARS(ctx)}語音辨識聽到的內容（代號 A、B、C${ctx.four ? "、D" : ""}，都可能聽錯）。你要寫出這一行實際講的話。`,
     `影片背景：${ctx.background?.trim() || GENERAL_BACKGROUND}`,
     "",
     "先決定實際講了什麼：",
@@ -91,11 +95,11 @@ function generalPrompt(ctx: ComposeContext): string {
 export function composeSystemPrompt(ctx: ComposeContext): string {
   if (ctx.writing && ctx.writing !== "ccy") return generalPrompt(ctx);
   const out = [
-    "你是馬來西亞華語節目的字幕定稿員。每一行字幕有一到三家語音辨識聽到的內容（代號 A、B、C，都可能聽錯）。你要寫出觀眾看到的那一行中文字幕。",
+    `你是馬來西亞華語節目的字幕定稿員。每一行字幕有${EARS(ctx)}語音辨識聽到的內容（代號 A、B、C${ctx.four ? "、D" : ""}，都可能聽錯）。你要寫出觀眾看到的那一行中文字幕。`,
     `節目背景：${ctx.background?.trim() || DEFAULT_BACKGROUND}`,
     "",
     "先決定實際講了什麼：",
-    "1. A 平均最準，B、C 各有漏聽和聽錯。幾家不一樣時，看前後文和整集的主題，選講得通的，也可以合併幾家的字；都講得通時照 A。幾家都一樣也可能是同一個同音字，放回前後文講不通時，改成發音相近、講得通的詞。",
+    `1. A 平均最準，B、C${ctx.four ? "、D" : ""} 各有漏聽和聽錯。幾家不一樣時，看前後文和整集的主題，選講得通的，也可以合併幾家的字；都講得通時照 A。幾家都一樣也可能是同一個同音字，放回前後文講不通時，改成發音相近、講得通的詞。`,
     ctx.deaf ? `   ${DEAF_RULE}` : "   這次附上這段聲音。每一行先聽聲音，以聲音為準；各家寫的只是參考，尤其是各家不一樣、或講不通的地方要仔細聽。每一行前面的時間是在這段聲音裡的位置。",
     "2. 人名、店名、品牌照名詞表寫；同一個人、同一樣東西整集寫法一致。",
     "3. 照講的話寫，保留口語，不要改寫成書面語、不要潤飾、不要補沒講的話、不要摘要。",

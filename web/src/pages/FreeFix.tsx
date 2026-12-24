@@ -9,6 +9,7 @@ import { isMalayAnswer } from "../lib/pipeline/freeMalay";
 import type { Cue } from "../lib/pipeline/highlights";
 import { type Progress as Hearing, listen } from "../lib/sense/listen";
 import { findModel, hasModel } from "../lib/sense/store";
+import { type PremiereLink, hearOnMac, macEar } from "../lib/premiereLink";
 import type { ChunkResult } from "../lib/transcribe";
 import AskClaude, { forgetAsked } from "./AskClaude";
 
@@ -19,11 +20,11 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
   const share = (list: string[]) => list.filter((x) => HAN.test(x)).length / Math.max(1, list.length);
   return rows.length > 1 && share(rows) < 0.1 && share(cues.map((c) => c.text)) > 0.5;
 }
-/** 每分鐘還剩幾處會讓觀眾誤會的錯，兩集節目各量 24 分鐘（sweetice-research 035 第五、六段）。改了流程要重量，不要自己估 */
-const LEFT = { free: "約 3 處", better: "約 1.7 處", full: "約 0.8 處" };
+/** 每分鐘還剩幾處會讓觀眾誤會的錯，兩集節目各量 24 分鐘（sweetice-research 035 第五、六段；free3 是 Mac 裝了 Whisper，第九段）。改了流程要重量，不要自己估 */
+const LEFT = { free: "約 3 處", free3: "約 2.3 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, onStart, better, full, ask, take, edited, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, better, full, ask, take, edited, done }: {
   id: string;
   file: File;
   cues: Cue[];
@@ -32,6 +33,8 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
   onSecond: (r: ChunkResult) => void;
   /** 按了任何一個做法：前一個做法留下的錯誤可以拿掉了 */
   onStart?: () => void;
+  /** 面板那台 Mac：裝了 Whisper 就請它一起聽 */
+  mac?: PremiereLink | null;
   /**
    * 花錢請好一點的耳朵聽；沒給就不顯示。沒有 key 時 hear 是 null，按了去存 key。
    * 聽到幾成（paying）由那一頁記著：走到別步、別頁再回來都還在，才不會付兩次。
@@ -53,6 +56,13 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const ear = useRef<AbortController | null>(null);
+  const [three, setThree] = useState(false);
+  /** 瀏覽器聽完了，只剩 Mac 那邊：可以不等 */
+  const [onlyMac, setOnlyMac] = useState(false);
+  const macStop = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (mac && !second) void macEar(mac).then((e) => alive.current && setThree(["ready", "running", "done"].includes(e.state)));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => ear.current?.abort(), []);
   const alive = useRef(true);
   useEffect(() => {
@@ -71,6 +81,31 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
     );
   }, [second, done]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** 請 Mac 上加裝的那個聽。沒裝就什麼都不加；有裝但沒用到，把原因留在這一份裡 */
+  async function askMac(signal: AbortSignal, onProgress: (v: number) => void): Promise<Pick<ChunkResult, "more" | "missed">> {
+    if (!mac) return {};
+    const stop = (macStop.current = new AbortController());
+    const both = AbortSignal.any([signal, stop.signal]);
+    const heard = await hearOnMac(mac, { signal: both, onProgress }).catch(() => "沒有回應");
+    if (Array.isArray(heard)) return { more: [{ name: "whisper", parts: heard }] };
+    if (stop.signal.aborted && !signal.aborted) return { missed: "你沒有等它聽完" };
+    // 剛打開的時候它說有裝，按下去卻問不到：不是沒裝，是面板不在了
+    return heard || three ? { missed: heard || "面板關掉了，或 Premiere 沒有回應" } : {};
+  }
+  /** 上次少了 Mac 那個：只補它，瀏覽器那份不用重聽 */
+  async function addMac() {
+    if (ear.current || !second) return;
+    const me = (ear.current = new AbortController());
+    setHearing({ step: "listen", value: 0 });
+    const t0 = performance.now();
+    const extra = await askMac(me.signal, (v) => alive.current && setHearing({ step: "listen", value: v, ...(v > 0.05 ? { left: ((performance.now() - t0) / 1000 / v) * (1 - v) } : {}) }));
+    if (ear.current === me) ear.current = null;
+    if (alive.current) setHearing(null);
+    if (me.signal.aborted) return;
+    if (extra.more) forgetAsked(id); // 剛才複製過的是舊的指令，要重新複製
+    onSecond({ ...second, missed: extra.more ? undefined : "面板關掉了，或 Premiere 沒有回應", ...extra });
+  }
+
   async function hear() {
     if (ear.current) return;
     const me = (ear.current = new AbortController());
@@ -81,13 +116,34 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
       if (!model) throw new Error("第二個聽寫程式載不到，請檢查網路再試一次。");
       if (!(await hasModel(model))) setHearing({ step: "model", value: 0 });
       const pcm = await decodeToMono16k(file);
-      const r = await listen(pcm, model, { signal: me.signal, onProgress: (p) => alive.current && setHearing(p) });
+      // 兩邊同時聽。Mac 那邊比較久：瀏覽器聽完還沒好就等它
+      let onMac = 0;
+      let here: Hearing = { step: "open", value: 0 };
+      let waiting = !!mac;
+      const t0 = performance.now();
+      const show = () => {
+        if (!alive.current) return;
+        if (here.step !== "listen" || !waiting) return setHearing(here);
+        // 進度和還要多久都看比較慢的那一邊；Mac 剛開始在載入模型，算不準先不說
+        const spent = (performance.now() - t0) / 1000;
+        const left = onMac > 0.05 ? Math.max(here.value < 1 ? (here.left ?? 0) : 0, (spent / onMac) * (1 - onMac)) : 0;
+        setHearing({ step: "listen", value: Math.min(here.value, onMac), ...(left ? { left } : {}) });
+      };
+      const other = askMac(me.signal, (v) => ((onMac = Math.max(onMac, v)), show())).finally(() => (waiting = false));
+      const r = await listen(pcm, model, { signal: me.signal, onProgress: (p) => ((here = p), show()) });
       if (!r.words.length) throw new Error("沒有聽到有人講話。");
-      onSecond({ words: r.words, segments: r.cues, text: r.cues.map((c) => c.text).join("") });
+      here = { step: "listen", value: 1 };
+      if (waiting && alive.current) setOnlyMac(true);
+      show();
+      const extra = await other;
+      if (me.signal.aborted) return;
+      onSecond({ words: r.words, segments: r.cues, text: r.cues.map((c) => c.text).join(""), ...extra });
     } catch (e) {
       if (!me.signal.aborted && alive.current) setError((e as Error)?.message ?? String(e));
     } finally {
       if (ear.current === me) ear.current = null;
+      if (alive.current) setOnlyMac(false);
+      me.abort(); // 這邊出錯了，就不要再問 Mac 聽到哪
       if (alive.current) setHearing(null);
     }
   }
@@ -165,14 +221,15 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
             value={hearing.value}
             label={hearing.step === "model" ? "第一次用，正在下載聽寫程式（只要一次）" : hearing.step === "open" ? "正在準備…" : `這台電腦再聽一遍${hearing.left ? `，還要約 ${minutes(hearing.left)}` : ""}`}
           />
-          <button type="button" className="btn small" onClick={() => ear.current?.abort()}>
-            <IconStop size={16} /> 停止
+          {onlyMac && <p className="hint">瀏覽器聽好了，在等 Mac 上加裝的那個。等它，錯會少大約三成。</p>}
+          <button type="button" className="btn small" onClick={() => (onlyMac ? macStop.current : ear.current)?.abort()}>
+            <IconStop size={16} /> {onlyMac ? "不等了，先用這份" : "停止"}
           </button>
         </>
       ) : !second ? (
         <>
           <ol className="ways">
-            {way({ id: "free", name: "免費", how: "這台電腦用另一個程式再聽一遍，你訂閱的 Claude 改，要複製、貼上一次。聲音不會傳出去。", button: "用免費的", go: () => void hear(), main: true })}
+            {way({ id: three ? "free3" : "free", name: "免費", how: `這台電腦用${three ? "兩個" : "另一個"}程式再聽一遍，你訂閱的 Claude 改，要複製、貼上一次。聲音不會傳出去。`, button: "用免費的", go: () => void hear(), main: true })}
             {paidWays.map(way)}
           </ol>
           {note}
@@ -182,6 +239,16 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
           {second.by && (
             <p role="status">
               <IconCheck size={16} /> {better?.name ?? "付費的"} 聽好了，把這一份給 Claude。
+            </p>
+          )}
+          {second.missed && !second.by && (
+            <p className="hint">
+              這一份沒用到 Mac 上加裝的聽寫程式（{second.missed}），錯會多一點。
+              {mac && (
+                <button type="button" className="btn small" style={{ marginLeft: 8 }} onClick={() => void addMac()}>
+                  再試一次
+                </button>
+              )}
             </p>
           )}
           <AskClaude
