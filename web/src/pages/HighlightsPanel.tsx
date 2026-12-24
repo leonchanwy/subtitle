@@ -14,7 +14,7 @@ import { type Highlight, claudeAsk, cutsOf, findHighlights, highlighterFor, high
 import { defaultAsk } from "../lib/pipeline/translate";
 import { formatClock } from "../lib/ranges";
 import { type ZipEntry, makeZip } from "../lib/zip";
-import AskClaude from "./AskClaude";
+import AskClaude, { hasAsked } from "./AskClaude";
 import ClipCut from "./ClipCut";
 import TeaserPanel from "./TeaserPanel";
 
@@ -109,7 +109,7 @@ export default function HighlightsPanel({
   }, [titles]);
 
   /** 已經挑過，要請 Claude 再挑一次 */
-  const [again, setAgain] = useState(false);
+  const [again, setAgain] = useState(() => hasAsked(id));
 
   if (found) latest.set(id, found);
   const busy = job.stage !== null;
@@ -119,9 +119,9 @@ export default function HighlightsPanel({
 
   const mayReplace = () => !found?.some((h) => h.ai || h.picked) || window.confirm("重新挑會換掉現在這幾支，勾過、改過的都會不見。要重新挑嗎？");
 
-  function takeAnswer(text: string, before?: Cue[]): boolean {
+  function takeAnswer(text: string, before?: Cue[], sure = false): boolean {
     const list = readClaude(text, cues, before);
-    if (!mayReplace()) return false;
+    if (!sure && !mayReplace()) return false;
     // 用 key 挑到一半的不要了
     setJob(id, { ...IDLE, run: ++runs });
     setAgain(false);
@@ -219,7 +219,7 @@ export default function HighlightsPanel({
       </div>
       {job.error && <Alert kind="error">{job.error}</Alert>}
       {(!found?.length || again) && (
-        <AskClaude id={id} cues={cues} label="請 Claude 挑短片" prompt={() => claudeAsk(cues, ccy)} take={takeAnswer} busy={busy}>
+        <AskClaude id={id} cues={cues} what="挑短片" label="請 Claude 挑短片" hold={found?.some((h) => h.ai || h.picked) ? "收下會換掉現在這幾支，勾過、改過的都會不見。" : undefined} prompt={() => claudeAsk(cues, ccy)} take={takeAnswer} busy={busy}>
           {finder && (
             <button className="link-btn" onClick={() => void run()} disabled={busy}>
               {busy ? `正在看整集，約 ${finder.wait}…` : `不想貼來貼去：用 key 直接挑（${aboutUsd(finder.estimate(cues))}）`}

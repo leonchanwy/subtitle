@@ -84,13 +84,16 @@ export async function freeAsk(input: FreeInput, ears: FreeEars): Promise<string>
   return prompt;
 }
 
+/** 題目、回答裡的代碼 */
+export const askCode = (text: string): string => /代碼[\s:：「]*(\w+)/.exec(text)?.[1] ?? "";
+
 /** 貼回來的東西對不對：不對就說清楚是貼錯了什麼 */
-export function checkPasted(text: string, prompt: string): void {
+export function checkPasted(text: string, prompt: string, knows?: (code: string) => boolean): void {
   if (!text.trim()) throw new Error("還沒有複製到東西。到 Claude 按回答右上角的複製，再回來貼上。");
   if (text.includes(HEAD)) throw new Error("這是要給 Claude 的指令，不是它的回答。先貼到 Claude 送出，等它答完再複製。");
   const want = /「代碼 (\w+)」/.exec(prompt)?.[1];
-  const got = /代碼[\s:：「]*(\w+)/.exec(text)?.[1];
-  if (got && want && got !== want) throw new Error("這是另一份字幕的回答（或中間換過名字、名詞表）。請重新複製一次給 Claude。");
+  const got = askCode(text);
+  if (got && want && got !== want && !knows?.(got)) throw new Error("這是另一份字幕的回答（或中間換過名字、名詞表）。請重新複製一次給 Claude。");
   if (!/^[*_>#\-\s]*\d+\s*[?？]?\s*[|｜]/m.test(text) && !pastedAll(text)) throw new Error("看不懂這個回答。到 Claude 按程式碼右上角的複製，整段貼回來。");
 }
 

@@ -6,12 +6,12 @@ import { claudeLink, teaserPromptFor } from "../lib/claudeClips";
 import { type Cue, type Highlight, timecode } from "../lib/pipeline/highlights";
 import { type TeaserClip, loadTeaser, readTeaser, saveTeaser, teaserAsk, teaserSeconds } from "../lib/pipeline/teaser";
 import { formatClock } from "../lib/ranges";
-import AskClaude from "./AskClaude";
+import AskClaude, { hasAsked } from "./AskClaude";
 import ClipCut from "./ClipCut";
 
 export default function TeaserPanel({ id, file, cues, ccy, video, wait }: { id: string; file: File | null; cues: Cue[]; ccy: boolean; video: { name: string; seconds: number | null; sequence?: string }; wait: string | null }) {
   const [list, setList] = useState<TeaserClip[] | null>(() => loadTeaser(id));
-  const [again, setAgain] = useState(false);
+  const [again, setAgain] = useState(() => hasAsked(`teaser:${id}`));
   /** 按了幾次預覽；0 是沒打開 */
   const [playing, setPlaying] = useState(0);
   const [sent, setSent] = useState<string | null>(null);
@@ -51,10 +51,13 @@ export default function TeaserPanel({ id, file, cues, ccy, video, wait }: { id: 
         <AskClaude
           id={`teaser:${id}`}
           cues={cues}
+          what="挑片頭預告"
           label="請 Claude 挑預告"
+          hold={list?.length ? "收下會換掉現在這幾段，你排好的順序也會不見。" : undefined}
           prompt={() => teaserAsk(cues, ccy)}
-          take={(answer, before) => {
+          take={(answer, before, sure) => {
             const next = readTeaser(answer, cues, before);
+            if (list?.length && !sure && !window.confirm("收下會換掉現在這幾段，你排好的順序也會不見。要換嗎？")) return false;
             change(next);
             setAgain(false);
             setPlaying(0);

@@ -512,7 +512,11 @@ export function readLean(raw: string, wanted: Set<number>): { rows: Map<number, 
   const rows = new Map<number, { text: string | null; unsure: boolean }>();
   const broken = new Set<number>();
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const finished = new RegExp(`^[*_\\s]*${LEAN_END}[。.*_\\s]*$`).test(lines[lines.length - 1] ?? "");
+  // 「完」後面多寫一句「以上共改了幾句」也算寫完：只看最後一行的話，後面沒寫的句子會全部變成要人聽
+  const over = new RegExp(`^[*_\\s]*${LEAN_END}[。.*_\\s]*$`);
+  const end = lines.map((l) => over.test(l)).lastIndexOf(true);
+  const finished = end >= 0;
+  if (finished) lines.length = end + 1;
   let last = 0;
   for (const line of lines) {
     const head = line.match(/^[*_>#\-\s]*(\d+)/);

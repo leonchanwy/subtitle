@@ -11,7 +11,10 @@ import { type Progress as Hearing, listen } from "../lib/sense/listen";
 import { findModel, hasModel } from "../lib/sense/store";
 import { type PremiereLink, hearOnMac, macEar } from "../lib/premiereLink";
 import type { ChunkResult } from "../lib/transcribe";
-import AskClaude, { forgetAsked } from "./AskClaude";
+import AskClaude, { forgetAsked, useOtherAsk } from "./AskClaude";
+import { useClaudeReady } from "./DoorAsk";
+import { dropPanelAsk, panelAsk } from "../lib/panelAsk";
+import { usePanelClaude } from "../lib/usePanelClaude";
 
 const HAN = /\p{Script=Han}/u;
 /** 字幕是中文的，回答卻幾乎沒有中文：是「加馬來文」的回答貼錯格 */
@@ -24,7 +27,7 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
 const LEFT = { free: "約 3 處", free3: "約 2.3 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, better, full, ask, take, edited, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, better, full, ask, knows, take, edited, watching = false, done }: {
   id: string;
   file: File;
   cues: Cue[];
@@ -43,16 +46,32 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   /** 全部交給付費 AI；沒給就不顯示。沒有 key 時 start 是 null，按了去存 key */
   full?: { price: string; /** 聽的部分已經付過了 */ kept: boolean; start: (() => void) | null; /** 還缺哪幾家的 key */ lack: string[]; getKey: () => void; running: { label: string; value: number } | null; stop: () => void; error: string };
   ask: () => Promise<string>;
+  /** 這個代碼是這一份問過的：等的時候加了名詞表，題目重做過，照樣收得下 */
+  knows?: (code: string) => boolean;
   /** 收下 Claude 的回答；all 是它有沒有寫完 */
   take: (text: string, all: boolean) => Promise<void>;
   /** 已經自己改過字：收下之後會整份換掉，先問 */
   edited: boolean;
+  /** 正在「看一遍」：收下會從頭來過，打到一半的字也會不見，先問 */
+  watching?: boolean;
   /** 收好了：改了幾句、幾句要聽 */
   done: string | null;
 }) {
   const [hearing, setHearing] = useState<Hearing | null>(null);
+  /** 從 Premiere 來、面板接得到 Claude：不用複製貼上 */
+  const direct = !!usePanelClaude();
+  /** 接不到公司的，但是自己的 Claude 裝了連接器：按送出就好 */
+  const hands = useClaudeReady() === "none" ? "要複製、貼上一次" : "在 Claude 按一次送出就好";
+  /** 自己的 Claude 正在寫：別的做法先收起來 */
+  const [waiting, setWaiting] = useState(false);
+  /** Claude 正在做別的（寫馬來文）：這時候整份換掉，它寫的就對不上了 */
+  const other = useOtherAsk(id);
+  /** 按了一個做法、那時候聽到哪一份：聽到新的才直接請 Claude 改。只是去存 key、按了停止，不能自己開始 */
+  const [chosen, setChosen] = useState<{ had: ChunkResult | null } | null>(null);
   const paying = better?.paying ?? null;
-  const [prompt, setPrompt] = useState("");
+  /** of：這份指令是照哪一次聽的做的。換成花錢聽的那一刻，舊的還在，不能拿去問 */
+  const [made, setMade] = useState<{ of: ChunkResult; text: string } | null>(null);
+  const prompt = made && made.of === second ? made.text : "";
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const ear = useRef<AbortController | null>(null);
@@ -74,9 +93,10 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   // 聽好了就把要給 Claude 的先準備好：按下去才準備，瀏覽器會不讓複製
   useEffect(() => {
     if (!second || done) return;
-    setPrompt("");
+    const of = second;
+    setMade(null);
     void ask().then(
-      (p) => alive.current && setPrompt(p),
+      (text) => alive.current && setMade({ of, text }),
       (e: unknown) => alive.current && setError((e as Error)?.message ?? String(e)),
     );
   }, [second, done]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -102,7 +122,10 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     if (ear.current === me) ear.current = null;
     if (alive.current) setHearing(null);
     if (me.signal.aborted) return;
-    if (extra.more) forgetAsked(id); // 剛才複製過的是舊的指令，要重新複製
+    if (extra.more) {
+      forgetAsked(id); // 剛才複製過的、正在問的都是舊的指令
+      setChosen({ had: second }); // 不用複製貼上的：聽好了直接拿新的去問
+    }
     onSecond({ ...second, missed: extra.more ? undefined : "面板關掉了，或 Premiere 沒有回應", ...extra });
   }
 
@@ -153,7 +176,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     better && !second?.by && {
       id: "better" as const,
       name: better.kept ? `${better.name} 聽，上次付過了` : `${better.name} 聽，${better.price}`,
-      how: `你訂閱的 Claude 改，要複製、貼上一次。聲音會傳給 ${better.name}。`,
+      how: `${direct ? "Claude 改，不用複製貼上。" : `你訂閱的 Claude 改，${hands}。`}聲音會傳給 ${better.name}。`,
       button: better.kept ? "用聽好的那份" : better.hear ? `花${better.price}` : `先存 ${better.name} key`,
       go: better.hear ?? better.getKey,
     },
@@ -170,10 +193,13 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
       <button
         type="button"
         className={w.main ? "btn primary" : "btn"}
+        disabled={!!other}
         onClick={() => {
           // 前一個做法的錯誤不要留著，不然看不出這一次怎麼了
           setError("");
           onStart?.();
+          setChosen({ had: second });
+          if (panelAsk(id)?.failed) dropPanelAsk(id);
           w.go();
         }}
       >
@@ -198,7 +224,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     <section className="free-fix" aria-label="請 Claude 改一遍">
       <p>
         <strong>這是免費草稿，錯字還很多。</strong>
-        {!second && paidWays.length ? "選一個做法改好，再自己看：" : "先請 Claude 改一遍，再自己看。用你訂閱的 Claude，不另外花錢。"}
+        {!second && paidWays.length ? "選一個做法改好，再自己看：" : `先請 Claude 改一遍，再自己看。${direct ? "" : "用你訂閱的 Claude，不另外花錢。"}`}
       </p>
       {full?.running ? (
         <>
@@ -228,8 +254,9 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
         </>
       ) : !second ? (
         <>
+          {other && <p className="hint">Claude 正在做「{other}」，做完再選。</p>}
           <ol className="ways">
-            {way({ id: three ? "free3" : "free", name: "免費", how: `這台電腦用${three ? "兩個" : "另一個"}程式再聽一遍，你訂閱的 Claude 改，要複製、貼上一次。聲音不會傳出去。`, button: "用免費的", go: () => void hear(), main: true })}
+            {way({ id: three ? "free3" : "free", name: "免費", how: `這台電腦用${three ? "兩個" : "另一個"}程式再聽一遍，${direct ? "再請 Claude 改，不用複製貼上" : `你訂閱的 Claude 改，${hands}`}。聲音不會傳出去。`, button: "用免費的", go: () => void hear(), main: true })}
             {paidWays.map(way)}
           </ol>
           {note}
@@ -255,13 +282,19 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
             key={second.by ? "paid" : "free"}
             id={id}
             cues={cues}
+            what="改字幕"
+            onWait={setWaiting}
+            hold={edited ? "收下會整份換掉，你自己改過的字也會換掉。" : watching ? "收下會整份換掉，要從頭看。" : undefined}
             label="複製，打開 Claude"
+            go="請 Claude 改"
+            start={!!chosen && second !== chosen.had}
             prompt={() => prompt}
             busy={saving}
-            take={(text) => {
+            take={(text, _before, sure) => {
               if (isMalayAnswer(text) || onlyLatin(text, cues)) throw new Error("這是馬來文的回答，貼到下面「加馬來文」那一格。");
-              checkPasted(text, prompt);
-              if (edited && !window.confirm("收下 Claude 改的會整份換掉，你剛才自己改過的字也會換掉。要換嗎？")) return false;
+              checkPasted(text, prompt, knows);
+              if (watching && !sure) return false;
+              if (edited && !sure && !window.confirm("收下 Claude 改的會整份換掉，你剛才自己改過的字也會換掉。要換嗎？")) return false;
               setSaving(true);
               void take(text, pastedAll(text)).then(
                 () => forgetAsked(id),
@@ -274,7 +307,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
       ) : (
         !error && <p className="hint">正在準備要給 Claude 的內容…</p>
       )}
-      {second && !full?.running && paying === null && !hearing && paidWays.length > 0 && (
+      {second && !waiting && !full?.running && paying === null && !hearing && paidWays.length > 0 && (
         <div className="ways-more">
           <p>想更準，可以改用：</p>
           <ol className="ways">{paidWays.map(way)}</ol>

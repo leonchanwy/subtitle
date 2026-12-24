@@ -3538,6 +3538,9 @@ button.watch-line:hover {
   gap: 10px;
   font-size: 1.05rem;
 }
+.ask-waiting .spinner,
+.ask-note .spinner,
+.ask-door .spinner,
 .premiere-wait .spinner {
   border-color: var(--border);
   border-top-color: var(--accent);
@@ -3570,6 +3573,37 @@ button.watch-line:hover {
   align-items: center;
   gap: 10px;
 }
+.ask-claude.direct {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ask-claude.direct .alert {
+  flex-basis: 100%;
+}
+.ask-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.ask-note {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.ask-note p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.ask-time {
+  font-variant-numeric: tabular-nums;
+}
 .free-fix .actions {
   align-items: center;
 }
@@ -3578,6 +3612,32 @@ button.watch-line:hover {
 }
 .locked[inert] > * {
   opacity: 0.5;
+}
+.ask-door {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+.ask-door p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.ask-door .spinner {
+  flex: none;
+}
+.ask-door .link-btn + .link-btn {
+  margin-left: 14px;
+}
+.ask-door small {
+  color: var(--muted);
+}
+.ask-door .link-btn {
+  padding: 0;
+}
+.watch .ask-claude.compact .ask-door {
+  justify-items: center;
 }
 .free-fix .ways {
   display: grid;
