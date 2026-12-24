@@ -161,6 +161,7 @@ describe("同一句一直重複（機器聽壞了）", () => {
     const cues = [cue("歡迎收看", undefined, 0, 1.5), ...same(26, "我先來唱"), cue("好聽嗎？", undefined, 40, 41)];
     const got = runChecks(cues, ccy).filter((x) => x.kind === "stuck");
     expect(got).toEqual([{ i: 1, kind: "stuck", msg: "同一句連續 26 條（到 0:36），多半是機器聽壞了，這一段要重聽" }]);
+    expect(issueSummary(got)).toBe("1 句一直重複");
   });
   it("正常的不報：剪輯切開的一兩條、真的講三次、快快喊四次、短短的「對」、中間隔開的、不同句", () => {
     expect(stuckRuns(same(3, "謝謝大家"))).toEqual([]);

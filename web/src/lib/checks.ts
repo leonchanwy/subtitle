@@ -58,7 +58,7 @@ export type IssueKind =
 
 export const KIND_LABEL: Record<IssueKind, string> = {
   confirm: "翻譯要確認",
-  stuck: "同一句一直重複",
+  stuck: "一直重複",
   zhLong: "中文太長",
   short: "停留太短",
   overlap: "時間重疊",
