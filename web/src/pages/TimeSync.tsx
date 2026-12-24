@@ -41,7 +41,7 @@ export default function TimeSync() {
             <input type="range" min={0.1} max={2} step={0.1} value={maxDiff} onChange={(e) => setMaxDiff(+e.target.value)} />
           </Field>
         </Advanced>
-        <RunButton running={false} disabled={!xml || !srt} onRun={run} label="開始貼齊" runningLabel="貼齊中…" />
+        <RunButton running={false} disabled={!xml || !srt} need={!xml && !srt ? "先放上面兩個檔案" : !xml ? "還差剪接 XML" : "還差字幕 SRT"} onRun={run} label="開始貼齊" runningLabel="貼齊中…" />
         {error && <Alert kind="error">{error}</Alert>}
       </Section>
       {result && (

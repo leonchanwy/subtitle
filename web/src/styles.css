@@ -656,6 +656,15 @@ textarea {
 .need-key .btn {
   margin-left: auto;
 }
+.need-key small {
+  display: block;
+  margin-top: 2px;
+}
+/* 主按鈕按不下去：旁邊說還缺什麼 */
+.run-need {
+  color: var(--muted);
+  font-size: 14px;
+}
 
 /* 進度 */
 .progress-wrap {

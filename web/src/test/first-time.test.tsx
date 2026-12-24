@@ -150,3 +150,23 @@ describe("已經填好的 key 先用", () => {
     expect(box.textContent).not.toContain("還需要 Claude");
   });
 });
+
+describe("按不下去的時候說缺什麼", () => {
+  const need = () => box.querySelector(".run-need")?.textContent;
+  it("錯字修正：先放檔案，再填 key，都有了就不說", async () => {
+    await go("#/correct");
+    expect(need()).toBe("先放字幕檔");
+    await pick(new File(["1\n00:00:00,000 --> 00:00:01,000\n你好\n"], "a.srt"));
+    expect(need()).toBe("先填上面的 API Key");
+    await act(async () => ["openai", "google", "anthropic"].forEach((k) => setKey(k as "openai", "x")));
+    expect(need()).toBeUndefined();
+  });
+
+  it("影音轉字幕：一把 key 都沒有才說可以用 Premiere 面板", async () => {
+    await go("#/transcribe");
+    await pick(video());
+    expect(box.querySelector(".need-key")!.textContent).toContain("沒有 key？在 Premiere 的 Sweetice 面板");
+    await act(async () => setKey("elevenlabs", "x"));
+    expect(box.querySelector(".need-key")!.textContent).not.toContain("沒有 key？");
+  });
+});
