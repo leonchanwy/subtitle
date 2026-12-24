@@ -10,7 +10,7 @@ import { isMalayAnswer } from "../lib/pipeline/freeMalay";
 import type { Cue } from "../lib/pipeline/highlights";
 import { type Progress as Hearing, listen } from "../lib/sense/listen";
 import { findModel, hasModel } from "../lib/sense/store";
-import { type PremiereLink, hearOnMac, macEar } from "../lib/premiereLink";
+import { type PremiereLink, hearOnMac, macEar, spentOn, spentText } from "../lib/premiereLink";
 import type { ChunkResult } from "../lib/transcribe";
 import AskClaude, { type AskState, forgetAsked, useOtherAsk } from "./AskClaude";
 import { useClaudeReady } from "./DoorAsk";
@@ -415,6 +415,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
         <p className="fix-line">
           {done && <IconCheck size={16} />}
           {say && <span>{say}</span>}
+          {done && panel && spentOn(panel.token) > 0 && <small>{spentText(spentOn(panel.token))}</small>}
           {done === null && (
             <button type="button" className="link-btn" disabled={!!other} onClick={() => (setError(""), onStart?.(), onTurn(true))}>
               請 Claude 改一遍

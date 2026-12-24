@@ -2384,6 +2384,23 @@ describe("從 Premiere 打開", () => {
         expect(line(1).value).toBe("今天我們去夜市吃宵夜");
       });
 
+      it("改好了寫這一份用了多少公司額度；舊的面板沒有給就不寫", async () => {
+        for (const usd of [0.4167, undefined]) {
+          panel.claude = async () => ({ ok: true, text: "1|今天我們去夜市吃宵夜\n完", ...(usd ? { usd } : {}) });
+          await mine();
+          await wait(() => text().includes("Claude 改好了"));
+          if (usd) expect(text()).toContain("大約用了 US$0.42 的公司額度。");
+          else expect(text()).not.toContain("公司額度。");
+          await pause(700);
+          await act(async () => root.unmount());
+          root = createRoot(container);
+          keepFile(null);
+          clearWork();
+          await workSaved();
+          sessionStorage.clear();
+        }
+      }, 20000);
+
       it("人在 Premiere 剪片、網頁一直被蓋住：從開始到改好都不用回來", async () => {
         const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
         panel.claude = async () => ({ ok: true, text: "1|今天我們去夜市吃宵夜\n完" });
