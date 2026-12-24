@@ -9,6 +9,8 @@ import type { Suspect } from "../lib/pipeline/suspect";
 import { lineAt, loadWatchSpeed, nextSpeed, saveWatchSpeed, stopCrossed, stopFrom, stopKey, stopsFor } from "../lib/watch";
 import { IDLE, type WatchLog, addSeconds, noteLine, redoLines, undoLines, watchSays } from "../lib/watchLog";
 import { saveWatched } from "../lib/work";
+import { usePanelFrame } from "../lib/panelFrames";
+import type { PremiereLink } from "../lib/premiereLink";
 import type { Card } from "../lib/cards";
 import type { ShortLook } from "../lib/shortStyle";
 import { displayLength, mergeCues } from "../lib/presets";
@@ -178,6 +180,7 @@ export default function SubtitlePreview({
   glossary,
   onAddGlossary,
   watch,
+  frames,
   words,
 }: {
   file: File;
@@ -212,6 +215,8 @@ export default function SubtitlePreview({
   /** 使用者按了「加進名詞表」 */
   onAddGlossary?: (s: GlossarySuggestion) => void;
   /** 「看一遍」：像看片一樣播，播到要看的句子自動停；沒給就是整份清單 */
+  /** 從 Premiere 來的只有聲音：每一句跟面板要一格畫面 */
+  frames?: PremiereLink | null;
   watch?: {
     /** 交片前檢查找到的（值得停的才停，見 lib/watch.ts） */
     issues: Issue[];
@@ -295,6 +300,10 @@ export default function SubtitlePreview({
   watchingRef.current = watching;
   const [playing, setPlaying] = useState(false);
   const [stopAt, setStopAt] = useState<number | null>(null);
+  const frameLine = frames && !video ? Math.max(0, stopAt ?? lineAt(cues, time)) : -1;
+  /** 開口之後一點點：切鏡剛好在開口那一格，早一格會是上一個鏡頭 */
+  const frameTime = (i: number) => (cues[i] ? Math.min(cues[i].start + 0.3, (cues[i].start + cues[i].end) / 2) : null);
+  const frame = usePanelFrame(frames ?? null, frameLine < 0 ? null : frameTime(frameLine), [frameTime(frameLine + 1), frameTime(frameLine + 2)].filter((t): t is number => t !== null));
   const [editing, setEditing] = useState<number | null>(null);
   const watchEdit = useRef<number | null>(null);
   // 上次已經看完的：一打開就是「看完了」那一頁，有下一步、也能回去看
@@ -1514,7 +1523,8 @@ export default function SubtitlePreview({
             />
           ) : (
             <>
-              <div className="audio-note">{watching ? "只有聲音" : fallback ? "只播聲音：邊聽邊看斷點" : "只有聲音的檔案：邊聽邊看斷點"}</div>
+              {frame && <img className="stage-frame" src={frame} alt="這一句的畫面" onLoad={(e) => e.currentTarget.naturalHeight && setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)} />}
+              <div className="audio-note" hidden={!!frame}>{watching ? "只有聲音" : fallback ? "只播聲音：邊聽邊看斷點" : "只有聲音的檔案：邊聽邊看斷點"}</div>
               <audio
                 ref={media}
                 src={url || undefined}

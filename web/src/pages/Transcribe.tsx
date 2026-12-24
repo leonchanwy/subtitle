@@ -98,10 +98,12 @@ import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highli
 import { speechTimes } from "../lib/pipeline/speechTimes";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
-import { AskClaudeNote, forgetAsked, useAsksOf } from "./AskClaude";
+import { AskClaudeNote, forgetAsked, useAsksOf, hasAsked } from "./AskClaude";
 import { ClaudeDoor } from "./DoorAsk";
 import SuspectHelper from "./SuspectHelper";
 import PremiereBack, { usePremiere } from "./PremiereBack";
+import { hashString } from "../lib/pipeline/stages";
+import { usePanelSay } from "../lib/panelSay";
 import FreeFix from "./FreeFix";
 import FreeMalay from "./FreeMalay";
 import { type FreeEars, type FreeInput, PASTED, askCode, freeAsk, promptCode, freeTake } from "../lib/pipeline/freeCompose";
@@ -394,7 +396,7 @@ export default function Transcribe() {
   const [setupOpen, setSetupOpenState] = useState<boolean>(() => stored<string>(SETUP_KEY, () => true, "off") === "on");
   const [wantView, setViewState] = useState<ProofView>(() => stored<ProofView>(VIEW_KEY, (v) => v === "watch" || v === "list", "watch"));
   /** 從 Premiere 來的：這次要看一遍還是整份清單。不記起來，平常做字幕的習慣不會被改掉 */
-  const [backView, setBackView] = useState<ProofView>("list");
+  const [backView, setBackView] = useState<ProofView>("watch");
   /** 看一遍看到第幾秒 */
   const [seen, setSeen] = useState(0);
   /** 看一遍說過沒問題的句子 */
@@ -717,6 +719,8 @@ export default function Transcribe() {
     if (w.names !== undefined) setNames(w.names);
     if (w.topic !== undefined) setTopic(w.topic);
     setFreeSaid(null);
+    setTurnedOn(null);
+    setMalayGo(false);
     setMalaySaid(null);
     setHandEdited(!!w.touched);
     if (typeof was?.toTraditional === "boolean") setToTraditional(was.toTraditional);
@@ -1231,7 +1235,7 @@ export default function Transcribe() {
     setEpisode((ep) => (ep ? { ...ep, lines: onCuts(ep.lines) } : ep));
     const lost = unwrittenLines(keep.made ?? []).length;
     const listen = (keep.made ?? []).filter((l) => l.status === "needs_review").length - lost;
-    landed(output, `付費 AI 寫好了${lost ? `，還有 ${lost} 句沒寫成，上面可以補` : ""}。${listen > 0 ? `有 ${listen} 句它沒把握，在「要你確認」裡，先聽那幾句。` : "沒有它沒把握的句子。"}沒標的也可能有錯，用之前整份看過一遍。`);
+    landed(output, `付費 AI 寫好了${lost ? `，還有 ${lost} 句沒寫成，上面可以補` : ""}。${listen > 0 ? `有 ${listen} 句它沒把握，播到那裡會自動停。` : "沒有它沒把握的句子。"}沒標的也可能有錯，用之前整份看過一遍。`);
   }
   const lackFull = [...(keys.elevenlabs ? [] : (["elevenlabs"] as const)), ...(keys.openai ? [] : (["openai"] as const))];
   const fullWay = premiere?.session.from === "local" && file && {
@@ -1265,11 +1269,17 @@ export default function Transcribe() {
     removed.current.clear();
     setTake((n) => n + 1);
     setFreeSaid(said);
+    setTurnedOn(null);
+    setBackView("watch"); // 改好了：下一步就是看一遍
   }
   /** 請 Claude 改一遍收好之後說的話 */
   const [freeSaid, setFreeSaid] = useState<string | null>(null);
+  /** 人按過「請 Claude 改一遍」「不等了，我自己改」；null 是沒按過，照預設 */
+  const [turnedOn, setTurnedOn] = useState<boolean | null>(null);
   /** 請 Claude 加馬來文收好之後說的話 */
   const [malaySaid, setMalaySaid] = useState<string | null>(null);
+  /** 看完按了「加馬來文再放回」 */
+  const [malayGo, setMalayGo] = useState(false);
   /** 整份加上（拿掉）第二行：也算一步，按復原退得回來 */
   function takeMalay(next: ProofCue[], said: string | null) {
     onCues(next);
@@ -1294,7 +1304,7 @@ export default function Transcribe() {
     setEdits(null);
     clearRename();
     oldSave.current = false;
-    landed(output, `Claude 改好了。${listen ? `有 ${listen} 句它沒把握，在「要你確認」裡，先聽那幾句。` : "沒有它沒把握的句子。"}它聽不到聲音，沒標的也可能有錯，用之前整份看過一遍。${all ? "" : "它沒有寫完，後面的句子還是草稿，也標起來了。"}`);
+    landed(output, `Claude 改好了。${listen ? `有 ${listen} 句它沒把握，播到那裡會自動停。` : "沒有它沒把握的句子。"}它聽不到聲音，沒標的也可能有錯，用之前整份看過一遍。${all ? "" : "它沒有寫完，後面的句子還是草稿，也標起來了。"}`);
   }
   /** window 只給整集用：補寫幾句很便宜，不值得等 */
   const makeComposer = (p: ComposePlan, s: RunSetup | null, keepWritten = false) =>
@@ -1645,6 +1655,17 @@ export default function Transcribe() {
   }
   /** 人自己動過字幕沒有：請 Claude 改一遍會整份換掉，要先問 */
   const [handEdited, setHandEdited] = useState(false);
+  /** 從 Premiere 來、電腦轉的草稿（時間軸上拿來的是人校對過的，不動） */
+  const canFix = !!premiere && !twoRows && premiere.session.from !== "timeline" && !!result && (result.words.length > 0 || result.segments.length > 0);
+  const isDraft = mode === "rule" && !episode;
+  /** 正在自動改：一打開就開始，不用選。自己改過字的、說過要自己改的不開始 */
+  const fixing = canFix && (turnedOn ?? (isDraft && !premiere?.session.self && !handEdited));
+  // 時間軸上拿來的（人校對過、只是要改幾個字）一打開是整份清單；電腦轉的要從頭看一遍
+  useEffect(() => {
+    if (premiere) setBackView(premiere.session.from === "timeline" ? "list" : "watch");
+  }, [premiere?.session.token]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** 改好之前，畫面上只有這一件事 */
+  const making = canFix && (fixing || paying !== null || fulling);
   /** 校對頁改了字幕：存下來，新流程同時寫回 LineRecord（改字記成人改的、標記、說話者名字、切開合併） */
   function onCues(next: ProofCue[]) {
     setHandEdited(true);
@@ -1888,7 +1909,8 @@ export default function Transcribe() {
   /** 放回 Premiere 的就是下載頁最大那顆按鈕給的那一份 */
   const mainSrt = (locked: LineRecord[]) => (twoRows ? srt : bilingualFlow ? srtText("bilingual", colored ? CCY_COLOR : undefined, locked) : srtText(zhMain && (!newFlow || out.kind === "zh") ? "zh" : "source", undefined, locked));
   /** 上次放回去的那一份：之後又改過就要說 */
-  const [sentSrt, setSentSrt] = useState<string | null>(null);
+  const [sentNow, setSentNow] = useState<string | null>(null);
+  const sentSrt = sentNow ?? premiere?.session.sent ?? null;
   const autoSend = useRef(false);
   async function backToPremiere() {
     if (!premiere) return;
@@ -1897,7 +1919,8 @@ export default function Transcribe() {
     if (await staleHere()) return premiere.refuse("這一份在另一個分頁改過，這一頁是舊的，所以沒有放上去。到另一個分頁按「放回 Premiere」，或按上面的「換成另一頁改好的」。");
     const text = mainSrt(lockAll());
     if (!(await premiere.send(text))) return;
-    setSentSrt(text);
+    setSentNow(hashString(text));
+    premiere.note({ sent: hashString(text) });
     setDownloaded(true);
     setRedo(false);
     // 一樣存進「紀錄」：之後要拿回來、要看改了什麼都有
@@ -2046,11 +2069,24 @@ export default function Transcribe() {
         : premiere
           ? { label: "放回 Premiere", icon: <IconFilm size={22} />, hint: "會放上時間軸，時間自己對好。" }
           : { label: "去下載", icon: <IconDownload size={22} /> };
+  // 改好了、看到哪裡，也跟面板說
+  const doubts = pending;
+  usePanelSay(
+    premiere && !making && step === PROOF && result ? premiere.session : null,
+    seen > 1 && minutes ? { stage: "watch", value: Math.min(1, seen / (minutes * 60)) } : { stage: "ready", note: `${cues.length} 句${doubts ? `，${doubts} 句沒把握，播到會自動停` : ""}` },
+  );
+  /** 請訂閱的 Claude 在每句下面寫馬來文 */
+  const canMalay = !!premiere && !bilingualFlow && cues.some((c) => /\p{Script=Han}/u.test(c.text));
+  function malayNext() {
+    setMalayGo(true);
+    setBackView("list");
+    setTimeout(() => document.querySelector(".free-fix.below")?.scrollIntoView({ behavior: "smooth", block: "center" }), 60);
+  }
   function nextFromProof() {
     autoMalay.current = bilingualFlow;
     // 等這一步的字幕整理好（刪光字的句子拿掉）才送，見下面的 effect
     // 和上次放回去的一樣就不再送，時間軸才不會多一條一模一樣的
-    autoSend.current = !!premiere && !needMalay && sentSrt !== mainSrt(exportLines);
+    autoSend.current = !!premiere && !needMalay && sentSrt !== hashString(mainSrt(exportLines));
     go(downloadStep);
   }
   useEffect(() => {
@@ -2058,6 +2094,15 @@ export default function Transcribe() {
     autoSend.current = false;
     void backToPremiere();
   }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** 從 Premiere 來的，放回去就做完了：下載、挑短片、字卡都收起來，不要看起來像還有事沒做。還在寫馬來文的不收 */
+  const afterwards = (children: JSX.Element) =>
+    premiere && !bilingualFlow ? (
+      <Advanced title="其他" summary="下載字幕檔、挑短片、字卡">
+        {children}
+      </Advanced>
+    ) : (
+      children
+    );
   /** 下載頁：選好的那一種放大按鈕，其他格式收起來 */
   const fold = (children: JSX.Element) =>
     newFlow || premiere ? (
@@ -2098,12 +2143,11 @@ export default function Transcribe() {
   return (
     <ClaudeDoor link={premiere?.session ?? null}>
     <div ref={top} className={step === PROOF ? "wide-page" : ""}>
-      {premiere ? (
-        <PageHeader icon={<IconFilm size={24} />} title="在網頁改字幕" desc="斷句、改字，改好按「放回 Premiere」。" />
-      ) : (
+      {/* 從 Premiere 來的：上面那一條已經寫了是哪一支 */}
+      {!premiere && (
         <PageHeader icon={<IconMic size={24} />} title="影音轉字幕" desc="放影片、看一遍、下載。" />
       )}
-      <Stepper steps={steps} step={step} reachable={running || translating ? 0 : reachable} doneUpTo={result ? 1 : 0} onGo={go} />
+      {!(making && step === PROOF) && <Stepper steps={steps} step={step} reachable={running || translating ? 0 : reachable} doneUpTo={result ? 1 : 0} onGo={go} />}
       <WorkAlert />
       <AskClaudeNote />
       {running && trouble && (
@@ -2851,7 +2895,7 @@ export default function Transcribe() {
 
       {step === PROOF && result && file && (
         <section className="card wizard-card wide" aria-label="看一遍">
-          <div className="wizard-head">
+          {!making && <div className="wizard-head">
             <h2 className="wizard-title">{view === "watch" ? "看一遍" : "整份清單"}</h2>
             <span className="result-note">
               {view === "watch"
@@ -2877,7 +2921,7 @@ export default function Transcribe() {
               {view === "watch" ? <IconList size={16} /> : <IconEye size={16} />}
               {view === "watch" ? "整份清單" : "看一遍"}
             </button>}
-          </div>
+          </div>}
           {testRanges && (
             <div className="test-result" role="status">
               <p>
@@ -2919,7 +2963,7 @@ export default function Transcribe() {
             </Alert>
           )}
           {/* 加了馬來文就不給：這一步會把整份（連馬來文）換掉 */}
-          {premiere && !twoRows && premiere.session.from !== "timeline" && (freeSaid || (mode === "rule" && !episode && (result.words.length > 0 || result.segments.length > 0))) && (
+          {canFix && (making || isDraft || freeSaid || composedBy?.model === PASTED) && (
             <FreeFix
               key={`free${fileKey(file)}`}
               id={`free:${fileKey(file)}`}
@@ -2928,6 +2972,7 @@ export default function Transcribe() {
               second={second}
               onSecond={(r) => setSecond((now) => (now?.by ? now : r))}
               mac={premiere.session.from === "local" ? premiere.session : null}
+              panel={premiere.session}
               {...(betterEar ? { better: betterEar } : {})}
               {...(fullWay ? { full: fullWay } : {})}
               onStart={() => {
@@ -2945,15 +2990,16 @@ export default function Transcribe() {
               knows={(code) => !!second && freeAsked.get(code)?.ear === earOf(second)}
               take={takeFree}
               edited={handEdited}
-              watching={view === "watch"}
-              done={freeSaid}
+              on={fixing}
+              onTurn={(on) => {
+                setTurnedOn(on);
+                premiere.note({ self: !on });
+              }}
+              extra={canAskSuspects && !hasAsked(`suspect:${fileKey(file)}`) ? suspectBox(false) : undefined}
+              done={isDraft || (fixing && turnedOn) ? null : (freeSaid ?? "")}
             />
           )}
-          {view === "list" && (
-            <div className="locked" inert={fulling}>
-              {namesPanel(false)}
-            </div>
-          )}
+          {view === "list" && !making && namesPanel(false)}
           {running && !fulling && (
             <div className="rerun-progress">
               <Progress value={progress} label={stage ?? ""} />
@@ -2964,16 +3010,17 @@ export default function Transcribe() {
             </div>
           )}
           {error && <Alert kind="error">{error}</Alert>}
-          {/* 全付費在寫：寫好會整份換掉，等的時候改的字會白改，先鎖住 */}
-          <div className="locked" inert={fulling}>
+          {/* 正在自動改：寫好會整份換掉，等的時候改的字會白改，所以改好才給看 */}
+          {!making && <>
           {view === "list" && <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />}
           <SubtitlePreview
             key={take}
-            watch={view === "watch" ? { raw: !!premiere && !newFlow && premiere.session.from !== "timeline", issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", log: watched, onLog: setWatched, ...(canAskSuspects ? { suspects, helper: suspectBox(false), later: suspectBox(true) } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating } } : undefined}
+            watch={view === "watch" ? { raw: !!premiere && !newFlow && premiere.session.from !== "timeline", issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", log: watched, onLog: setWatched, ...(canAskSuspects ? { suspects, ...(premiere && !hasAsked(`suspect:${file ? fileKey(file) : ""}`) ? {} : { helper: suspectBox(false) }), later: suspectBox(true) } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating, ...(canMalay ? { also: { label: "加馬來文，再放回", onClick: malayNext } } : {}) } } : undefined}
             file={file}
             cues={cues}
             words={result.words}
             onChange={onCues}
+            frames={premiere?.session ?? null}
             fallbackAudio={() => (samples.current ? encodeWav(samples.current) : null)}
             minDuration={segOpt.minDuration}
             look={look}
@@ -3031,7 +3078,7 @@ export default function Transcribe() {
             </div>
             )}
           </Advanced>}
-          {premiere && view === "list" && !bilingualFlow && cues.some((c) => /\p{Script=Han}/u.test(c.text)) && (
+          {canMalay && view === "list" && (
             <FreeMalay
               key={`malay${fileKey(file)}`}
               id={`malay:${fileKey(file)}`}
@@ -3040,12 +3087,12 @@ export default function Transcribe() {
               glossary={glossary}
               people={episodePeople}
               said={malaySaid}
+              start={malayGo}
               onTake={takeMalay}
               onRemove={() => takeMalay(withoutMalay(cues), null)}
               disabled={running}
             />
           )}
-          </div>
           <div className="wizard-nav">
             {premiere ? (
               <span />
@@ -3073,6 +3120,7 @@ export default function Transcribe() {
               <span />
             )}
           </div>
+          </>}
         </section>
       )}
 
@@ -3100,7 +3148,8 @@ export default function Transcribe() {
       {step === downloadStep && result && (
         <section className="card wizard-card" aria-label="下載">
           <h2 className="wizard-title">{premiere ? "放回 Premiere" : "下載"}</h2>
-          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== mainSrt(exportLines)} waiting={paying !== null || fulling ? "付費的還在聽、還在寫" : claudeOn ? `Claude 還在做「${claudeOn}」` : ""} />}
+          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== hashString(mainSrt(exportLines))} waiting={paying !== null || fulling ? "付費的還在聽、還在寫" : claudeOn ? `Claude 還在做「${claudeOn}」` : ""} />}
+          {afterwards(<>
           <p className="result-note">
             {cues.length} 句 · {preset.label}
             {cutAligned ? ` · 已把 ${cutAligned} 句貼齊鏡頭切換${redo ? "。剛才下載的那份還沒貼齊，請再下載一次" : ""}` : cutAligned === null && autoCutAlignOf(preset) && (cutScan.status === "scanning" || cutScan.status === "probing") ? ` · 分析鏡頭 ${Math.floor(cutScan.progress * 100)}%，好了會自動貼齊` : ""}
@@ -3404,6 +3453,7 @@ export default function Transcribe() {
             </div>
             </Advanced>
           )}
+          </>)}
           <div className="wizard-nav">
             <button className="btn" onClick={() => go(PROOF)} disabled={translating}>
               <IconArrowLeft size={18} />

@@ -6,7 +6,7 @@ import { LANG_NAME } from "../lib/lang";
 import type { ProofCue } from "../lib/proofread";
 
 type Lang = NonNullable<ProofCue["lang"]>;
-export type WatchNext = { label: string; hint?: string; icon: ReactNode; onClick: () => void; disabled?: boolean };
+export type WatchNext = { label: string; hint?: string; icon: ReactNode; onClick: () => void; disabled?: boolean; /** 看完之後另一件可以做的（加馬來文） */ also?: { label: string; onClick: () => void } };
 
 const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 /** 滑鼠按下去時不要把焦點搶走：正在改的字不會先被收掉，按完空白鍵也不會再按到同一顆鈕 */
@@ -180,6 +180,11 @@ export default function WatchPanel({
         <button type="button" className={left ? "btn" : "btn primary big watch-main"} {...stay} onClick={next.onClick} disabled={next.disabled}>
           {next.icon} {next.label}
         </button>
+        {next.also && (
+          <button type="button" className="btn watch-quiet" {...stay} onClick={next.also.onClick} disabled={next.disabled}>
+            {next.also.label}
+          </button>
+        )}
         <button type="button" className="btn watch-quiet" {...stay} onClick={onBack}>
           <IconArrowLeft size={16} /> 回去看上一句
         </button>

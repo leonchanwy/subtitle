@@ -81,7 +81,7 @@ export function useDoorAsk({ id, what, go, cues, prompt, take, hold = "", busy, 
   note?: ReactNode;
   /** 等到一半說要自己貼：馬上複製、換成那兩步 */
   onManual: () => void;
-}): { waiting: boolean; failed: boolean; ready: boolean; box: ReactNode; error: string } {
+}): { waiting: boolean; /** 它真的在看、在寫；不是還等人按送出、按收下 */ writing: boolean; failed: boolean; ready: boolean; box: ReactNode; error: string } {
   const link = useContext(Door);
   const ready = useClaudeReady() !== "none";
   const now = useDoorAskOf(id);
@@ -194,5 +194,5 @@ export function useDoorAsk({ id, what, go, cues, prompt, take, hold = "", busy, 
       </small>
     </div>
   ) : null;
-  return { waiting: !!now && !now.failed, failed: !!now?.failed, ready, box, error };
+  return { waiting: !!now && !now.failed, writing: !!now && !now.failed && !now.held && (now.text !== undefined || (["reading", "writing"].includes(now.view?.state ?? "") && now.view?.claude === "on" && !now.view?.idle)), failed: !!now?.failed, ready, box, error };
 }

@@ -3,12 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components";
 import { IconCheck, IconFilm } from "../icons";
 import { pickNotes } from "../lib/notes";
-import { LinkError, type PremiereSession, loadSession, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
+import { LinkError, type PremiereSession, loadSession, panelHere, permission, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
 
 export type Premiere = {
   session: PremiereSession;
   state: "idle" | "sending" | "ok" | "todo" | "failed";
   text: string;
+  /** 沒放成是因為連不到面板：打開就自己再放 */
+  away: boolean;
   /** 這一頁放好過幾次 */
   times: number;
   send: (srt: string) => Promise<boolean>;
@@ -16,19 +18,23 @@ export type Premiere = {
   refuse: (why: string) => void;
   /** 換一份給 Claude 看的文字稿，或不給它看 */
   setNotes: (n: PremiereSession["notes"]) => void;
+  /** 記在這個分頁：不等 Claude 了、要自己改；上次放回去的是哪一份 */
+  note: (v: Pick<PremiereSession, "self" | "sent">) => void;
 };
 
+/** 送出去了才斷線：可能已經放好了，不能自己再送一次 */
+const CUT = "送到一半跟 Premiere 斷線了，不知道放好了沒有。先看一下時間軸，沒有新的字幕再按一次。";
 const WHY: Record<LinkError["why"], string> = {
   asked: "剛才還沒有按到「允許」。再按一次，網址下面跳出小視窗時按「允許」。",
   blocked: "瀏覽器沒有准這個網站連到 Premiere。按網址左邊的小圖示，把「這部裝置上的其他應用程式」打開，再按一次。",
-  gone: "連不到 Premiere 的面板。先回 Premiere 打開 Sweetice 面板，再按一次；還是不行，就在面板的「聲音轉字幕」按「再打開網頁」，改過的字會接著用。面板上沒有這一份了，就下載 SRT 自己放。",
+  gone: "連不到 Premiere 的面板。打開 Premiere 和 Sweetice 面板，這裡會自己放回去，不用再按。面板開著還是不行，就在面板的「聲音轉字幕」按「再打開網頁」，改過的字會接著用。面板上沒有這一份了，就下載 SRT 自己放。",
   bad: "Premiere 那邊沒有說放好了沒有，請回去看一下時間軸。",
 };
 
 /** 這支影片是從 Premiere 來的才有；不是就 null，頁面照舊 */
 export function usePremiere(file: File | null): Premiere | null {
   const [session, setSession] = useState<PremiereSession | null>(null);
-  const [now, setNow] = useState<Pick<Premiere, "state" | "text">>({ state: "idle", text: "" });
+  const [now, setNow] = useState<Pick<Premiere, "state" | "text"> & { away?: boolean }>({ state: "idle", text: "" });
   const [times, setTimes] = useState(0);
   const busy = useRef(false);
   useEffect(() => {
@@ -41,11 +47,17 @@ export function usePremiere(file: File | null): Premiere | null {
   return {
     session,
     ...now,
+    away: !!now.away,
     times,
     setNotes(notes) {
       const { notes: _, ...rest } = session;
       const next = notes ? { ...rest, notes } : rest;
       pickNotes(session.video, notes ?? null);
+      saveSession(next);
+      setSession(next);
+    },
+    note(v) {
+      const next = { ...session, ...v };
       saveSession(next);
       setSession(next);
     },
@@ -55,13 +67,18 @@ export function usePremiere(file: File | null): Premiere | null {
       busy.current = true;
       setNow({ state: "sending", text: "" });
       try {
+        if (!(await panelHere(session))) {
+          const why = (await permission()) === "denied" ? "blocked" : "gone";
+          setNow({ state: "failed", text: WHY[why], away: why === "gone" });
+          return false;
+        }
         const r = await sendBack(session, srt);
         setNow({ state: !r.ok ? "failed" : r.todo ? "todo" : "ok", text: r.text });
         if (r.ok) setTimes((n) => n + 1);
         return r.ok;
       } catch (e) {
         const err = e instanceof LinkError ? e : new LinkError("gone");
-        setNow({ state: "failed", text: err.message || WHY[err.why] });
+        setNow({ state: "failed", text: err.message || (err.why === "gone" ? CUT : WHY[err.why]) });
         return false;
       } finally {
         busy.current = false;
@@ -74,6 +91,13 @@ export default function PremiereBack({ premiere: p, onSend, onDownload, disabled
   const done = (p.state === "ok" || p.state === "todo") && !changed;
   // 走開再回來、字沒有改：這次沒有送。不能把上次的「已經放上時間軸」再說一次，時間軸上那條可能已經刪掉了
   const [before] = useState(p.times);
+  const send = useRef(onSend);
+  send.current = onSend;
+  useEffect(() => {
+    if (!p.away || disabled) return;
+    const t = setInterval(() => void panelHere(p.session).then((here) => here && send.current()), 4000);
+    return () => clearInterval(t);
+  }, [p.away, disabled, p.session.token]); // eslint-disable-line react-hooks/exhaustive-deps
   const again = done && p.state === "ok" && p.times > 0 && p.times === before;
   return (
     <div className="premiere-back" aria-label="放回 Premiere">
@@ -100,7 +124,7 @@ export default function PremiereBack({ premiere: p, onSend, onDownload, disabled
               下載 SRT 自己放
             </button>
           )}
-          <small>{done ? (p.state === "todo" ? waiting ? `拖上去就好。${waiting}，好之前先不要關掉這一頁。` : "拖上去之後，這一頁就可以關掉了。" : waiting ? `${waiting}，好之前先不要關掉這一頁。` : "可以關掉這一頁了。") : `放到「${p.session.name}」，時間會自己對好。`}</small>
+          <small>{done ? (p.state === "todo" ? waiting ? `拖上去就好。${waiting}，好之前先不要關掉這一頁。` : "拖上去之後，這一頁就可以關掉了。" : waiting ? `${waiting}，好之前先不要關掉這一頁。` : "回 Premiere 繼續就好，這一頁可以關掉了。") : `放到「${p.session.name}」，時間會自己對好。`}</small>
         </>
       )}
     </div>

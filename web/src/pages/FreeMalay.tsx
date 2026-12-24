@@ -8,7 +8,7 @@ import AskClaude from "./AskClaude";
 import { useClaudeReady } from "./DoorAsk";
 import { usePanelClaude } from "../lib/usePanelClaude";
 
-export default function FreeMalay({ id, cues, presetId, glossary, people, said, onTake, onRemove, disabled }: {
+export default function FreeMalay({ id, cues, presetId, glossary, people, said, start, onTake, onRemove, disabled }: {
   id: string;
   cues: ProofCue[];
   presetId: PresetId;
@@ -16,6 +16,8 @@ export default function FreeMalay({ id, cues, presetId, glossary, people, said, 
   people: string[];
   /** 剛剛收好的結果 */
   said: string | null;
+  /** 看完那一頁按了「加馬來文再放回」：接得到公司的 Claude 就直接開始 */
+  start?: boolean;
   onTake: (cues: ProofCue[], said: string) => void;
   onRemove: () => void;
   disabled?: boolean;
@@ -55,6 +57,8 @@ export default function FreeMalay({ id, cues, presetId, glossary, people, said, 
           id={id}
           cues={cues}
           what="寫馬來文"
+          start={start && !two}
+          anytime
           busy={disabled}
           label={two ? `複製給 Claude 補這 ${need} 句` : "複製給 Claude 寫馬來文"}
           go={two ? `請 Claude 補這 ${need} 句` : "請 Claude 寫馬來文"}

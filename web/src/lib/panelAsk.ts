@@ -37,10 +37,24 @@ const watch = (f: () => void) => {
 };
 
 export const panelAsk = (id: string): PanelAsk | undefined => asks.get(id);
+/** 只有「現在很忙」才自己再試；額度用完、今天次數到了，等也沒有用，馬上讓人換一條路 */
+const BUSY = /太忙|很多人在用|還在做/;
+export const askAgain = { times: 2, wait: 60_000 };
+async function patient(link: PremiereLink, prompt: string, still: () => boolean): Promise<string> {
+  for (let n = 0; ; n++) {
+    try {
+      return await askPanel(link, prompt);
+    } catch (e) {
+      if (n >= askAgain.times || !BUSY.test((e as Error)?.message ?? "")) throw e;
+      await new Promise((r) => setTimeout(r, askAgain.wait));
+      if (!still()) throw e;
+    }
+  }
+}
 export function startPanelAsk(id: string, link: PremiereLink, name: string, prompt: string, before: unknown[]) {
   const me: PanelAsk = { since: Date.now(), token: link.token, name, before };
   put(id, me);
-  void askPanel(link, prompt).then(
+  void patient(link, prompt, () => asks.get(id) === me).then(
     (text) => ({ text }),
     (e: unknown) => ({ failed: (e as Error)?.message || String(e) }),
   ).then((r) => {

@@ -47,7 +47,8 @@ export function useAsksOf(token: string) {
   return [...useDoorAsks(), ...usePanelAsks()].filter((a) => a.token === token && !a.failed);
 }
 
-export default function AskClaude<C extends Cue>({ id, cues, what, label, go = label, start, prompt, take, hold, onWait, busy, stamp = "", compact, children }: {
+export type AskState = "writing" | "turn" | "stuck";
+export default function AskClaude<C extends Cue>({ id, cues, what, label, go = label, start, prompt, take, hold, onWait, busy, stamp = "", compact, quiet, anytime, onState, children }: {
   /** 哪一份字幕、挑什麼 */
   id: string;
   cues: C[];
@@ -70,6 +71,15 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
   stamp?: string;
   /** 窄的地方：一次只給一顆按鈕 */
   compact?: boolean;
+  /** 外面已經有「不等了」：等的時候不要再放一顆「不要了」 */
+  quiet?: boolean;
+  /**
+   * 收下不用問人：人在別的分頁、Chrome 被 Premiere 蓋住也直接收。
+   * 不這樣的話，叫人回去剪片，字幕就永遠不會好（要等他回到這一頁才收下）。
+   */
+  anytime?: boolean;
+  /** 現在在等誰：Claude 在寫、等人按一下、沒做成。分頁標題、面板上的進度要照這個寫 */
+  onState?: (s: AskState) => void;
   children?: ReactNode;
 }) {
   const [askedNow, setAskedNow] = useState(asked.has(id));
@@ -117,7 +127,7 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
   useEffect(() => {
     if (!arrived || busy) return;
     // 人在別的分頁的時候，瀏覽器不讓網頁問「要換掉嗎」，會直接當成不要：等他回來再收
-    if (!document.hidden) return accept();
+    if (anytime || !document.hidden) return accept();
     const back = () => !document.hidden && accept();
     document.addEventListener("visibilitychange", back);
     return () => document.removeEventListener("visibilitychange", back);
@@ -133,6 +143,8 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
 
   const door = useDoorAsk({ id, what, go, cues, prompt, take: (text, before, sure) => take(text, before as C[], sure), hold, busy: busy || !!other, compact, note: children, onManual: () => void ask() });
   useEffect(() => onWait?.(door.waiting), [door.waiting]); // eslint-disable-line react-hooks/exhaustive-deps
+  const state: AskState = door.failed || failed || now?.failed ? "stuck" : now ? (now.held ? "turn" : "writing") : door.waiting ? (door.writing ? "writing" : "turn") : panel && start && !started.current && !askedNow && !byHand && !other ? "writing" : "turn";
+  useEffect(() => onState?.(state), [state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** 先複製再打開：指令很長，多半要人自己貼 */
   async function ask() {
@@ -194,9 +206,11 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
         {now && now.text === undefined && !now.failed ? (
           <>
             <Waiting since={now.since} />
-            <button type="button" className="link-btn" onMouseDown={stay} onClick={() => dropPanelAsk(id)}>
-              不要了
-            </button>
+            {!quiet && (
+              <button type="button" className="link-btn" onMouseDown={stay} onClick={() => dropPanelAsk(id)}>
+                不要了
+              </button>
+            )}
           </>
         ) : now?.text !== undefined ? (
           <>

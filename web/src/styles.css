@@ -993,6 +993,36 @@ table.cues tr:last-child td {
   gap: 8px;
 }
 
+/* ---------- 從 Premiere 打開的：上面一條，其他工具滑出來 ---------- */
+.layout.solo {
+  grid-template-columns: 1fr;
+  grid-template-rows: auto 1fr;
+}
+.solo .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: saturate(1.5) blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+.solo .topbar .brand {
+  min-width: 0;
+  font-size: 15px;
+}
+.solo .topbar .brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.solo .topbar .btn {
+  flex: none;
+}
 /* ---------- 手機 ---------- */
 @media (max-width: 860px) {
   .layout {
@@ -1075,7 +1105,7 @@ table.cues tr:last-child td {
   margin-bottom: 14px;
 }
 @media (min-width: 861px) {
-  .layout {
+  .layout:not(.solo) {
     background: linear-gradient(to right, var(--panel) calc(var(--sidebar) - 1px), var(--border) calc(var(--sidebar) - 1px), var(--border) var(--sidebar), transparent var(--sidebar));
   }
   .content {
@@ -1316,6 +1346,13 @@ table.cues th:nth-child(3) {
   right: 12px;
   top: 12px;
   width: calc(100% - 24px);
+}
+.stage-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 .audio-note {
   color: #9a9aa5;
@@ -3685,11 +3722,89 @@ button.watch-line:hover {
 .free-fix .ways-note {
   color: var(--muted);
 }
-.free-fix .ways-more {
+.free-fix.quiet {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.free-fix.quiet .watch-helped {
+  justify-content: flex-start;
+}
+.free-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.free-fix.making {
+  gap: 16px;
+  max-width: 620px;
+  margin: 8px auto 4px;
+  padding: 24px;
+  border-color: var(--border);
+  background: var(--panel);
+}
+.making h3 {
+  margin: 0;
+  font-size: 20px;
+}
+.making-steps {
   display: grid;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.making-steps > li {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 12px;
+}
+.making-steps > li > div {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+.making-steps > li > div > strong {
+  line-height: 26px;
+}
+.making-steps > .next {
+  color: var(--muted);
+}
+.making-steps > .next strong {
+  font-weight: 500;
+}
+.making-dot {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--border);
+  border-radius: 50%;
+}
+.making-steps > .done .making-dot {
+  border-color: var(--ok, #16803c);
+  background: var(--ok, #16803c);
+  color: #fff;
+}
+.making-steps > .now .making-dot {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 5px var(--panel);
+  background: var(--accent);
+}
+.making-note {
+  color: var(--muted);
+}
+.making-leave {
+  justify-self: start;
+}
+.premiere-next {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 22px;
+  text-align: left;
 }
 @media (max-width: 640px) {
   .free-fix .ways li {

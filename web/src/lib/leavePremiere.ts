@@ -1,0 +1,31 @@
+// 從 Premiere 打開的那一頁按「離開，回網站」：改過的字先放進「紀錄」，這個分頁就變回平常的網站。
+// 之後從面板按「再打開網頁」，會從紀錄接回來（premiereLink.ts 的 resumeWork）。
+import { getRunState } from "./busy";
+import { forgetLink, loadSession, saveSession } from "./premiereLink";
+import { archiveWork, clearWork, keepFile, loadWork, videoKey, workSaved, workState } from "./work";
+
+/** 開著的存檔是不是這一份：別支影片的不要動 */
+const mine = () => {
+  const s = loadSession();
+  const w = loadWork();
+  return s && w && videoKey(w) === s.video ? w : null;
+};
+/** 放回去了、之後沒有再改；或根本還沒拿到字幕：不用問就能走 */
+export const canLeaveNow = (): boolean => {
+  const w = mine();
+  return !w || !!w.downloaded;
+};
+
+/** 那一頁已經收掉了才叫。付費的還在做：那一頁留在背景做完，這裡什麼都不動 */
+export async function leavePremiere(): Promise<void> {
+  if (getRunState() === "running") return;
+  const w = mine();
+  saveSession(null);
+  forgetLink();
+  if (!w) return;
+  await workSaved();
+  // 放不進紀錄（空間滿了）就留在自動存檔：打開「影音轉字幕」還拿得到
+  const kept = await archiveWork(loadWork() ?? w, { all: true, copy: workState().newer }).then(() => true, () => false);
+  if (kept) clearWork();
+  keepFile(null);
+}
