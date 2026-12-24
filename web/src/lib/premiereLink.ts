@@ -16,7 +16,7 @@ import { toRows } from "./twoRows";
 
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
-export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes; /** 人說不要等 Claude、要自己改：重新整理也不要又自己開始 */ self?: boolean; /** 面板選了付費的、還沒開始；開始了就拿掉，重新整理不會又花一次 */ way?: "paid"; /** 付費的開始過：停掉或沒做成之後從面板再打開一頁，要停下來讓人選，不能自己又開始、也不能悄悄改走免費的 */ tried?: boolean; /** 上次放回去的那一份（hashString）：重新整理之後沒改過，就不要再放一條一樣的 */ sent?: string };
+export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes; /** 人說不要等 Claude、要自己改：重新整理也不要又自己開始 */ self?: boolean; /** 面板選了付費的、還沒開始；開始了就拿掉，重新整理不會又花一次 */ way?: "paid"; /** 什麼時候記的：舊分頁被 Chrome 收掉再點回來，它記的是舊的 */ at?: number; /** 付費的開始過：停掉或沒做成之後從面板再打開一頁，要停下來讓人選，不能自己又開始、也不能悄悄改走免費的 */ tried?: boolean; /** 上次放回去的那一份（hashString）：重新整理之後沒改過，就不要再放一條一樣的 */ sent?: string };
 
 /** 面板給的那一份。時間都是秒，從送來的聲音的開頭算 */
 export type PremiereJob = {
@@ -68,7 +68,8 @@ export function loadSession(): PremiereSession | null {
     return null;
   }
 }
-export function saveSession(s: PremiereSession | null) {
+export function saveSession(v: PremiereSession | null) {
+  const s = v && { ...v, at: Date.now() };
   try {
     if (s) sessionStorage.setItem(KEY, JSON.stringify(s));
     else sessionStorage.removeItem(KEY);
@@ -81,7 +82,7 @@ export function saveSession(s: PremiereSession | null) {
 
 /** 人在這一份做過的決定：說過要自己改、放回去的是哪一版、付費的開始過沒有。
  *  面板每次都開新的分頁，只記在分頁裡的話，新的那一頁會從頭請 AI 再改一次、付費的再付一次 */
-type Did = Pick<PremiereSession, "video" | "self" | "sent" | "way" | "tried">;
+type Did = Pick<PremiereSession, "video" | "self" | "sent" | "way" | "tried" | "at">;
 const DID = "atsub.premiere.did";
 const didList = (): [string, Did][] => {
   try {
@@ -93,7 +94,7 @@ const didList = (): [string, Did][] => {
 };
 export function keepDid(s: PremiereSession) {
   const id = hashString(s.token);
-  const did: Did = { video: s.video, self: s.self, sent: s.sent, way: s.way, tried: s.tried };
+  const did: Did = { video: s.video, self: s.self, sent: s.sent, way: s.way, tried: s.tried, at: s.at };
   try {
     localStorage.setItem(DID, JSON.stringify([[id, did], ...didList().filter(([x]) => x !== id)].slice(0, 30)));
   } catch {
@@ -102,8 +103,12 @@ export function keepDid(s: PremiereSession) {
 }
 /** 這一份以前做過的決定；第一次打開是 null */
 export const didBefore = (token: string, video: string): Did | null => {
-  const d = didList().find(([x]) => x === hashString(token))?.[1];
-  return d?.video === video ? d : null;
+  const shared = didList().find(([x]) => x === hashString(token))?.[1];
+  const b = shared?.video === video ? shared : null;
+  // 這個分頁自己記的也看，用比較新的：共用的那一格可能存不進去；這一頁也可能是被 Chrome 收掉、剛點回來的舊的
+  const mine = loadSession();
+  const a = mine?.token === token && mine.video === video ? mine : null;
+  return a && b ? ((b.at ?? 0) >= (a.at ?? 0) ? b : a) : (a ?? b);
 };
 export function loadLink(): PremiereLink | null {
   try {

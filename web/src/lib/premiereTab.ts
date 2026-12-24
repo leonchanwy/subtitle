@@ -38,10 +38,6 @@ export const usePremierePath = (): PremiereStep[] => useSyncExternalStore((f) =>
 let working = false;
 export const premiereWorking = (now?: boolean): boolean => (now === undefined ? working : (working = now));
 
-/** 請了 Claude、還沒收回來的那一件叫什麼（寫馬來文、找怪怪的句子）：這一頁關掉就收不到了 */
-let asking = "";
-export const premiereAsking = (what?: string): string => (what === undefined ? asking : (asking = what));
-
 /** 剛離開的那一支：平常的首頁說一次怎麼回來 */
 let left = "";
 export const leftPremiere = (name?: string): string => (name === undefined ? left : (left = name));

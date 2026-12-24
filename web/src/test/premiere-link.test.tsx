@@ -624,6 +624,51 @@ describe("從 Premiere 打開", () => {
     await wait(() => panel.posts.length === 2);
   });
 
+  it("點回被 Chrome 收掉的舊分頁：它記的是舊的，要聽新分頁做過的（放回去過、說過自己改），不會又放一條", async () => {
+    await openList();
+    await pause(700);
+    const old = sessionStorage.getItem("atsub.premiere")!; // 舊分頁自己記的：還沒放過
+    await newTab();
+    await wait(() => button(/^整份清單$/).length > 0);
+    await press(button(/^整份清單$/)[0]);
+    await type(line(1), "新分頁改的");
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    await pause(700);
+    await workSaved();
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    keepFile(null);
+    sessionStorage.clear();
+    sessionStorage.setItem("atsub.premiere", old);
+    await open();
+    await wait(() => button(/^整份清單$/).length > 0);
+    await press(button(/^整份清單$/)[0]);
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("這次沒有再放：字和上次放的一樣"));
+    expect(panel.posts).toHaveLength(1);
+  });
+
+  it("空間滿了存不進去：清出空間之後再來要，會自己再存一次，存得進去就交", async () => {
+    const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    const { ask } = otherTab();
+    await openList();
+    await pause(700);
+    const { workState } = await import("../lib/work");
+    const set = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.includes("work.transcribe")) throw new DOMException("滿了", "QuotaExceededError");
+      return set.call(this, k, v);
+    });
+    await type(line(1), "空間滿了之後改的字");
+    await wait(() => workState().failed);
+    expect(await ask()).toMatchObject({ say: "busy", why: "unsaved" });
+    full.mockRestore();
+    expect(await ask()).toMatchObject({ say: "gone" });
+    expect(JSON.stringify(await kvGet("work.transcribe"))).toContain("空間滿了之後改的字");
+    await wait(() => close.mock.calls.length === 1);
+  });
+
   it("新的那一頁拿不到聲音：改過的字先讓人拿得走，不會看起來像不見了", async () => {
     await openList();
     await type(line(1), "我改過的一句");
@@ -1857,6 +1902,59 @@ describe("從 Premiere 打開", () => {
           expect([paid.length, ear.times]).toEqual([1, 0]);
         }, 40000);
 
+        it("面板選付費、沒有 key，說過「我自己改」：之後存了 key 再按「請 Claude 改一遍」，走免費的，不會自己開始付費", async () => {
+          clearKeys();
+          panel.job = { ...JOB, way: "paid" };
+          let asks = 0;
+          panel.claude = () => (asks++, new Promise(() => {}));
+          ear.heard = say("今天我們去夜市", 0);
+          const k = (panel.token = "f5".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => button(/^先存 ElevenLabs、OpenAI key$/).length > 0);
+          await press(button(/^(不等了，)?我自己改$/)[0]);
+          await act(async () => (setKey("elevenlabs", "sk_test_1234567890"), setKey("openai", "sk-proj-test-1234567890")));
+          await wait(() => button(/^請 Claude 改一遍$/).length === 1);
+          await press(button(/^請 Claude 改一遍$/)[0]);
+          await wait(() => asks === 1);
+          expect([paid.length, gpt]).toEqual([0, 0]);
+          ear.heard = [];
+        }, 20000);
+
+        it("面板選付費、只有 ElevenLabs 的 key：改請 ElevenLabs 聽，付完就接著請 Claude；之後存了 OpenAI key 也不會自己開始付費", async () => {
+          clearKeys();
+          setKey("elevenlabs", "sk_test_1234567890");
+          panel.job = { ...JOB, way: "paid" };
+          let asks = 0;
+          panel.claude = () => (asks++, new Promise(() => {}));
+          const k = (panel.token = "f6".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => button(/^先存 OpenAI key$/).length > 0);
+          await press(button(/^花約 US\$0\.04$/)[0]);
+          await wait(() => asks === 1);
+          await act(async () => setKey("openai", "sk-proj-test-1234567890"));
+          await pause(300);
+          expect([paid.length, gpt]).toEqual([1, 0]);
+        }, 20000);
+
+        it("付費的沒做成、我自己改、又請 Claude 改一遍：畫面和面板說的是正在做，不是停住了", async () => {
+          write = quota;
+          panel.job = { ...JOB, way: "paid" };
+          panel.says = [];
+          panel.claude = () => new Promise(() => {});
+          ear.heard = say("今天我們去夜市", 0);
+          const k = (panel.token = "f7".repeat(24));
+          await open(`#/premiere?p=51234&k=${k}`);
+          await wait(() => /沒有寫成，字幕沒有變/.test(text()), 20000);
+          await press(button(/^我自己改$/)[0]);
+          await wait(() => button(/^請 Claude 改一遍$/).length === 1);
+          await press(button(/^請 Claude 改一遍$/)[0]);
+          await wait(() => text().includes("Claude 正在寫"));
+          expect(text()).toContain("AI 正在改字幕");
+          expect(text()).not.toContain("停住了");
+          expect(panel.says!.at(-1)!.stage).toBe("claude");
+          ear.heard = [];
+        }, 40000);
+
         it("付費的還在做就離開：說清楚不會停、錢照算；首頁也不會叫人回面板再打開", async () => {
           let go = () => {};
           write = () => new Promise<Response>((ok) => (go = () => ok(quota()))) as unknown as Response;
@@ -2382,6 +2480,15 @@ describe("從 Premiere 打開", () => {
         c.postMessage({ ask: panel.token, from: "乙", force: false });
         await wait(() => heard.some((m) => m.to && m.say !== "wait"));
         expect(heard.at(-1)).toMatchObject({ say: "busy", why: "ai", what: "請 Claude 寫馬來文" });
+        // 等的時候走到別的工具也一樣
+        await act(async () => void (window.location.hash = "#/correct"));
+        await pause(50);
+        const n = heard.length;
+        c.postMessage({ ask: panel.token, from: "乙", force: false });
+        await wait(() => heard.slice(n).some((m) => m.to && m.say !== "wait"));
+        expect(heard.at(-1)).toMatchObject({ say: "busy", why: "ai", what: "請 Claude 寫馬來文" });
+        await act(async () => void (window.location.hash = "#/transcribe/2"));
+        await pause(100);
         await act(async () => finish());
         await wait(() => JSON.stringify(loadWork()?.cues).includes("Kami makan di pasar malam"));
         await pause(100);

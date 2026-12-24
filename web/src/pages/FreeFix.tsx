@@ -188,6 +188,10 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     setStopped(true);
     onPaidFirst?.("paid"); // 面板選的、在這裡按的都算：開始過了
   }, [paidOn]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** 改用別的做法了：面板選的付費、付費停在一半，都不算數了 */
+  const notPaid = () => {
+    if (tried || stopped || paidFirst) onPaidFirst?.("free");
+  };
   /** 不等了，自己改：聽到一半的、Claude 寫到一半的都停 */
   const leave = () => {
     ear.current?.abort();
@@ -195,6 +199,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     setError("");
     setStopped(false);
     onTurn(false);
+    notPaid(); // 不然之後按「請 Claude 改一遍」，會照面板那時候選的直接開始付費
   };
 
   async function hear() {
@@ -345,7 +350,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
                       if (w.id === "better") {
                         setStopped(false); // 不接著做全付費的了
                         onTurn(true); // 聽好了接著請 Claude 改
-                        if (tried || stopped) onPaidFirst?.("free");
+                        notPaid();
                       }
                     }
                     w.go();
@@ -411,7 +416,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
           {done && <IconCheck size={16} />}
           {say && <span>{say}</span>}
           {done === null && (
-            <button type="button" className="link-btn" disabled={!!other} onClick={() => onTurn(true)}>
+            <button type="button" className="link-btn" disabled={!!other} onClick={() => (setError(""), onStart?.(), onTurn(true))}>
               請 Claude 改一遍
             </button>
           )}

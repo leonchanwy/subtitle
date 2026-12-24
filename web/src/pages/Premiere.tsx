@@ -17,7 +17,7 @@ const elsewhere = (b?: Busy) =>
   b?.why === "paid"
     ? "在另一個分頁做到一半，用的是付費的，要等它做完，不然錢會白花。去那一頁等就好，這一頁可以關掉。"
     : b?.why === "unsaved"
-      ? "在另一個分頁改過，有字還沒有存好。先去那一頁，照上面黃色的那一條做，再回來按「再試一次」。"
+      ? "在另一個分頁改過，有字還沒有存好。先去那一頁，照最上面那一條做。字下載好了，就把那一頁關掉，再回來按「再試一次」。"
       : `在另一個分頁做到一半，${b?.what ? `Claude 還在做「${b.what}」` : "AI 還沒改完"}。去那一頁等就好，這一頁可以關掉。`;
 
 /** Safari 不准 https 的網站連這台電腦，也不會問 */
@@ -63,9 +63,7 @@ export default function Premiere() {
       const picked = pickedNotes(video);
       const notes = picked === undefined ? job.notes : picked;
       // 重新整理、從面板再打開一頁：說過要自己改的、放回去過的、付費的開始過了，都還記得
-      // 這個分頁自己記的最新（共用的那一格可能存不進去）；沒有才看以前在別的分頁做過的
-      const mineWas = loadSession();
-      const was = mineWas?.token === link.token && mineWas.video === video ? mineWas : didBefore(link.token, video);
+      const was = didBefore(link.token, video);
       const same = was ? { self: was.self || job.edited, sent: was.sent, way: was.way, tried: was.tried } : job.edited ? { self: true } : { way: job.way };
       saveSession({ ...same, port: link.port, token: link.token, name: job.name, video, cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}), ...(notes ? { notes } : {}) });
       keepFile(file);

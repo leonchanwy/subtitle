@@ -128,4 +128,5 @@ export function useClaudePace(a: PanelAsk | undefined, lines: number): { value?:
 }
 export const usePanelAsk = (id: string) => useSyncExternalStore(watch, () => asks.get(id));
 /** 請了還沒收下的；shown：按鈕在不在畫面上 */
+export const panelGoing = () => going;
 export const usePanelAsks = () => useSyncExternalStore(watch, () => going);

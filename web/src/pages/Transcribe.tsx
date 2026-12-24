@@ -105,7 +105,7 @@ import PremiereBack, { usePremiere } from "./PremiereBack";
 import { hashString } from "../lib/pipeline/stages";
 import { usePanelSay } from "../lib/panelSay";
 import { onSaveNow } from "../lib/oneTab";
-import { premiereAsking, setPremierePath } from "../lib/premiereTab";
+import { setPremierePath } from "../lib/premiereTab";
 import FreeFix from "./FreeFix";
 import FreeMalay from "./FreeMalay";
 import { type FreeEars, type FreeInput, PASTED, askCode, freeAsk, promptCode, freeTake } from "../lib/pipeline/freeCompose";
@@ -1890,10 +1890,6 @@ export default function Transcribe() {
   }, []);
   /** Claude 還在做的那一件：關掉這一頁就收不到了 */
   const claudeOn = useAsksOf(premiere?.session.token ?? "-")[0]?.name ?? "";
-  useEffect(() => {
-    premiereAsking(claudeOn);
-    return () => void premiereAsking("");
-  }, [claudeOn]);
   useLeaveWarning((running && !canLeave) || translating || paying !== null || !!claudeOn || (!!result && cues.length > 0 && !downloaded));
   useRunSignals(running, stage ? progress : 0, stage, !!error || !!fullError, premiere ? "#/transcribe/2" : undefined);
   const name = file ? baseName(file.name) : "subtitle";
