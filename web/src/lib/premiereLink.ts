@@ -1,5 +1,5 @@
 // 從 Premiere 來改字幕：面板在自己的電腦上開一個小門（127.0.0.1），這裡去拿聲音和字幕，改好再送回去。
-// 聲音和字幕只在這台電腦裡走，不經過網路。網址裡的 k 是這一份專用的密碼：瀏覽紀錄裡會有，但只有這台電腦、這個網站用得到，面板收掉就失效。
+// 聲音和字幕只在這台電腦裡走，不經過網路（按「請 Claude」的時候，字幕的文字由面板經過公司的伺服器送給 Claude）。網址裡的 k 是這一份專用的密碼：瀏覽紀錄裡會有，但只有這台電腦、這個網站用得到，面板收掉就失效。
 // 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改。
 import { DEFAULT_PRESET, PRESET_KEY, type VideoKind, applyVariants, getPreset, kindKey, normalizePresetId, pickedKey, variantPairs } from "./presets";
 import { applyReplacementsToLines } from "./exactsub";
@@ -113,7 +113,7 @@ export async function permission(): Promise<PermissionState | "none"> {
 /** 這個分頁連成功過的那一份：之後連不到就是面板關了，不是瀏覽器沒准 */
 let worked = "";
 
-async function knock(l: PremiereLink, path: string, init: RequestInit = {}): Promise<Response> {
+export async function knock(l: PremiereLink, path: string, init: RequestInit = {}): Promise<Response> {
   let r: Response;
   try {
     // 不要標 targetAddressSpace：舊版 Chrome 不認得會直接壞掉，不標就會自己問人（2026-12-23 用 Chrome 159 試過）
@@ -182,6 +182,23 @@ export async function sendBack(l: PremiereLink, srt: string): Promise<SentBack> 
   const v = (await r.json().catch(() => null)) as Partial<SentBack> | null;
   if (!v || typeof v.text !== "string") throw new LinkError("bad", "Premiere 那邊沒有說放好了沒有，請回去看一下時間軸");
   return { ok: v.ok === true, text: v.text, todo: v.todo === true };
+}
+
+/** 面板能不能直接請 Claude（用公司的額度，不用複製貼上）。舊的面板、沒登入、公司以外的帳號都是不能 */
+export async function panelClaude(l: PremiereLink): Promise<boolean> {
+  const v = (await knock(l, "claude").then((r) => r.json()).catch(() => null)) as { ready?: unknown } | null;
+  return v?.ready === true;
+}
+/** 請面板去問 Claude，等它寫完（好幾分鐘）。做不成就丟出給人看的一句話 */
+export async function askPanel(l: PremiereLink, prompt: string, signal?: AbortSignal): Promise<string> {
+  const says = "跟 Premiere 斷線了。面板還開著的話再按一次，已經寫好的會直接拿到。";
+  const r = await knock(l, "ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt }), signal }).catch(() => {
+    throw new Error(says);
+  });
+  const v = (await r.json().catch(() => null)) as { ok?: unknown; text?: unknown } | null;
+  if (typeof v?.text !== "string") throw new Error(says);
+  if (v.ok !== true) throw new Error(v.text);
+  return v.text;
 }
 
 /** 面板在這台 Mac 用 Whisper 再聽一遍的狀況（面板那半：cep-plugin/src/web-edit.ts 的 more）。舊的面板、沒裝的都是 missing */

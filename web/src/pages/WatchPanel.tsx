@@ -300,7 +300,7 @@ export default function WatchPanel({
           </span>
         ))}
       </p>
-      {editing === null && later}
+      {later && <div hidden={editing !== null}>{later}</div>}
       {skip}
     </section>
   );

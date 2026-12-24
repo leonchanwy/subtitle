@@ -5,6 +5,8 @@ import type { PresetId } from "../lib/presets";
 import type { ProofCue } from "../lib/proofread";
 import { IconCheck } from "../icons";
 import AskClaude from "./AskClaude";
+import { useClaudeReady } from "./DoorAsk";
+import { usePanelClaude } from "../lib/usePanelClaude";
 
 export default function FreeMalay({ id, cues, presetId, glossary, people, said, onTake, onRemove, disabled }: {
   id: string;
@@ -18,6 +20,8 @@ export default function FreeMalay({ id, cues, presetId, glossary, people, said, 
   onRemove: () => void;
   disabled?: boolean;
 }) {
+  const mine = useClaudeReady() !== "none";
+  const direct = !!usePanelClaude() || mine;
   const asks = asksOf(id);
   const need = needMalay(cues, asks).length;
   const two = cues.some((c) => c.sub !== undefined);
@@ -37,24 +41,27 @@ export default function FreeMalay({ id, cues, presetId, glossary, people, said, 
       ) : (
         !two && (
           <p>
-            <strong>要做雙語？</strong>先把中文改好，再請 Claude 在每句下面寫馬來文。用你訂閱的 Claude，不另外花錢。
+            <strong>要做雙語？</strong>先把中文改好，再請 Claude 在每句下面寫馬來文。{direct ? "" : "用你訂閱的 Claude，不另外花錢。"}
           </p>
         )
       )}
       {two && need > 0 && (
         <p>
-          還有 <strong>{need} 句</strong>沒有馬來文。{ours ? "Claude 沒寫完就叫它「繼續」，再貼一次；或只複製這幾句給它。" : "可以請 Claude 補上。"}
+          還有 <strong>{need} 句</strong>沒有馬來文。{ours && !direct ? "Claude 沒寫完就叫它「繼續」，再貼一次；或只複製這幾句給它。" : "可以請 Claude 補上。"}
         </p>
       )}
       {need > 0 && (
         <AskClaude
           id={id}
           cues={cues}
+          what="寫馬來文"
           busy={disabled}
           label={two ? `複製給 Claude 補這 ${need} 句` : "複製給 Claude 寫馬來文"}
+          go={two ? `請 Claude 補這 ${need} 句` : "請 Claude 寫馬來文"}
           prompt={() => malayAsk(id, cues, setup)}
           take={(text) => {
             const r = malayTake(id, text, cues, setup);
+            if (!r.wrote && !r.check) throw new Error("這份回答對不上現在的字幕：請了之後整份換過了。請重新請 Claude 寫一次。");
             onTake(r.cues, `寫好 ${r.wrote} 句馬來文${r.check ? `；${r.check} 句請你看一下，在「要你確認」裡` : ""}。`);
             return true;
           }}

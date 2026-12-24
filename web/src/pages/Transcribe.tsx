@@ -98,12 +98,13 @@ import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highli
 import { speechTimes } from "../lib/pipeline/speechTimes";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
-import { forgetAsked } from "./AskClaude";
+import { AskClaudeNote, forgetAsked, useAsksOf } from "./AskClaude";
+import { ClaudeDoor } from "./DoorAsk";
 import SuspectHelper from "./SuspectHelper";
 import PremiereBack, { usePremiere } from "./PremiereBack";
 import FreeFix from "./FreeFix";
 import FreeMalay from "./FreeMalay";
-import { type FreeEars, type FreeInput, PASTED, freeAsk, freeTake } from "../lib/pipeline/freeCompose";
+import { type FreeEars, type FreeInput, PASTED, askCode, freeAsk, freeTake } from "../lib/pipeline/freeCompose";
 import { HEARD_BY, cutTableOf, loadSession, paintSrt } from "../lib/premiereLink";
 import { type Suspect, loadSuspects, renameSuspects, saveSuspects } from "../lib/pipeline/suspect";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
@@ -297,6 +298,28 @@ const writtenJobs = (jobs?: Record<string, SavedJob>): number => Object.values(j
 function stepFromHash(): number {
   const m = window.location.hash.match(/^#\/?(?:transcribe|exactsub|whisper)\/(\d)/);
   return m ? Math.min(MAX_STEP, Math.max(1, +m[1])) : 1;
+}
+
+/** 請 Claude 改的每一份是照什麼設定問的，用代碼找：等的時候加了名詞表、去別頁、重新整理，回來還收得下 */
+type FreeKept = { /** 是哪一次聽的 */ ear: string; set: Pick<FreeInput, "terms" | "names" | "brands" | "replacements" | "show" | "topic"> };
+const FREE_KEY = "atsub.freeAsked";
+const freeAsked = new Map<string, FreeKept>(
+  (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(FREE_KEY) ?? "[]") as [string, FreeKept][];
+    } catch {
+      return [];
+    }
+  })(),
+);
+const earOf = (r: ChunkResult) => `${r.by?.provider ?? ""}|${r.more?.length ?? 0}|${r.words.length}|${r.text.length}`;
+function keepFreeAsked(code: string, v: FreeKept) {
+  freeAsked.set(code, v);
+  try {
+    sessionStorage.setItem(FREE_KEY, JSON.stringify([...freeAsked].slice(-4)));
+  } catch {
+    // 存不下：這一頁沒關就還在
+  }
 }
 
 export default function Transcribe() {
@@ -1218,6 +1241,7 @@ export default function Transcribe() {
   }
   /** 整份換成新寫好的那一份之後，畫面從頭來過 */
   function landed(output: Output, said: string) {
+    if (file) forgetAsked(`free:${fileKey(file)}`); // 還在問的那一份是照舊的字幕問的，不收了
     setMode("opus");
     setOutState(output);
     setHandEdited(false);
@@ -1242,10 +1266,13 @@ export default function Transcribe() {
   }
   async function takeFree(text: string, all: boolean) {
     if (!second || !file || !result) return;
-    const { input, ears, output } = await freeJob(second);
+    // 照問的那時候的設定收：等的時候加了名詞表，編號和代碼才對得上。新加的名詞收下之後再套
+    const { input: now, ears, output } = await freeJob(second);
+    const input = { ...now, ...freeAsked.get(askCode(text))?.set };
     const run = await freeTake(input, ears, text);
     const { episode: made, ...meta } = run.result;
-    const lines = onCuts(made.lines);
+    const added = rules.replacements.filter(([a, b]) => !input.replacements?.some(([x, y]) => x === a && y === b));
+    const lines = fixTerms(onCuts(made.lines), added, segOpt.punct);
     const listen = lines.filter((l) => l.status === "needs_review").length;
     setSegOpt(metaSegment(meta) ?? segOpt);
     // 花錢聽的那份字和時間都比較準：之後切句子照它的時間切
@@ -1812,7 +1839,9 @@ export default function Transcribe() {
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
-  useLeaveWarning((running && !canLeave) || translating || paying !== null || (!!result && cues.length > 0 && !downloaded));
+  /** Claude 還在做的那一件：關掉這一頁就收不到了 */
+  const claudeOn = useAsksOf(premiere?.session.token ?? "-")[0]?.name ?? "";
+  useLeaveWarning((running && !canLeave) || translating || paying !== null || !!claudeOn || (!!result && cues.length > 0 && !downloaded));
   useRunSignals(running, stage ? progress : 0, stage, !!error || !!fullError, premiere ? "#/transcribe/2" : undefined);
   const name = file ? baseName(file.name) : "subtitle";
   /** 到了下載（或交給翻譯）就鎖定原文：鎖定後再改字，翻譯會標成要更新 */
@@ -2048,6 +2077,7 @@ export default function Transcribe() {
   const others = PROVIDERS.filter((p) => !p.recommended);
 
   return (
+    <ClaudeDoor link={premiere?.session ?? null}>
     <div ref={top} className={step === PROOF ? "wide-page" : ""}>
       {premiere ? (
         <PageHeader icon={<IconFilm size={24} />} title="在網頁改字幕" desc="斷句、改字，改好按「放回 Premiere」。" />
@@ -2056,6 +2086,7 @@ export default function Transcribe() {
       )}
       <Stepper steps={steps} step={step} reachable={running || translating ? 0 : reachable} doneUpTo={result ? 1 : 0} onGo={go} />
       <WorkAlert />
+      <AskClaudeNote />
       {running && trouble && (
         <Alert kind="warn">{trouble === "offline" ? "現在連不上 AI 服務，請看一下網路。" : "AI 服務現在很忙。"}會自己一直再試（最多約 15 分鐘），不用重按，也不會重複收錢。</Alert>
       )}
@@ -2857,11 +2888,16 @@ export default function Transcribe() {
                 setFullError("");
               }}
               ask={async () => {
-                const { input, ears } = await freeJob(second!);
-                return freeAsk(input, ears);
+                const job = await freeJob(second!);
+                const p = await freeAsk(job.input, job.ears);
+                const { terms, names, brands, replacements, show, topic } = job.input;
+                keepFreeAsked(askCode(p), { ear: earOf(second!), set: { terms, names, brands, replacements, show, topic } });
+                return p;
               }}
+              knows={(code) => !!second && freeAsked.get(code)?.ear === earOf(second)}
               take={takeFree}
               edited={handEdited}
+              watching={view === "watch"}
               done={freeSaid}
             />
           )}
@@ -3016,7 +3052,7 @@ export default function Transcribe() {
       {step === downloadStep && result && (
         <section className="card wizard-card" aria-label="下載">
           <h2 className="wizard-title">{premiere ? "放回 Premiere" : "下載"}</h2>
-          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== mainSrt(exportLines)} waiting={paying !== null || fulling} />}
+          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== mainSrt(exportLines)} waiting={paying !== null || fulling ? "付費的還在聽、還在寫" : claudeOn ? `Claude 還在做「${claudeOn}」` : ""} />}
           <p className="result-note">
             {cues.length} 句 · {preset.label}
             {cutAligned ? ` · 已把 ${cutAligned} 句貼齊鏡頭切換${redo ? "。剛才下載的那份還沒貼齊，請再下載一次" : ""}` : cutAligned === null && autoCutAlignOf(preset) && (cutScan.status === "scanning" || cutScan.status === "probing") ? ` · 分析鏡頭 ${Math.floor(cutScan.progress * 100)}%，好了會自動貼齊` : ""}
@@ -3331,5 +3367,6 @@ export default function Transcribe() {
         </section>
       )}
     </div>
+    </ClaudeDoor>
   );
 }

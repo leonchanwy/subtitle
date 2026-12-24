@@ -37,6 +37,7 @@ export default function SuspectHelper({ id, cues, names, list, ok, onList, later
       compact
       id={box}
       cues={cues}
+      what="找怪怪的句子"
       label="先請 Claude 找怪怪的句子"
       prompt={() => suspectAsk(cues, names)}
       take={(text, before) => {

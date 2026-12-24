@@ -41,6 +41,12 @@ describe("免費：請訂閱的 Claude 寫", () => {
     expect(run.result.episode.zhMain).toBe(true);
     expect(JSON.stringify(run.result.settings.services)).toContain("claude-subscription");
   });
+  it("「完」後面多寫一句：照樣算寫完，最後改的那句還在，後面不會全部變成要人聽", async () => {
+    const p = await freeAsk(input(), { main, second });
+    const lines = (await freeTake(input(), { main, second }, `${rowOf(p, "澳大利亞")}|喜歡去戶外活動\n完\n以上共改了 1 行。`)).result.episode.lines;
+    expect(lines.map((l) => l.zh?.text)).toContain("喜歡去戶外活動");
+    expect(lines.filter((l) => l.status === "needs_review")).toEqual([]);
+  });
   it("Claude 沒寫完：後面沒看到的句子標成要人聽，不會悄悄當成對的", async () => {
     const p = await freeAsk(input(), { main, second });
     const a = rowOf(p, "澳大利亞");
