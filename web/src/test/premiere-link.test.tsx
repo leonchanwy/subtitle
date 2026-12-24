@@ -276,7 +276,13 @@ describe("從 Premiere 打開", () => {
     await press(button(/^放回 Premiere/).at(-1)!);
     await pause(80);
     expect(panel.posts).toHaveLength(1);
-    expect(text()).toContain("已經放上時間軸");
+    // 沒有送就不能說放好了；時間軸上那條刪掉了的人，不用重新整理也放得回去
+    expect(text()).not.toContain("已經放上時間軸");
+    expect(text()).toContain("這次沒有再放");
+    await press(button(/再放一次/)[0]);
+    await wait(() => text().includes("已經放上時間軸"));
+    expect(panel.posts).toHaveLength(2);
+    expect(text()).not.toContain("這次沒有再放");
   });
 
   it("雙語字幕：上下兩格都改得到；切開、搬字、復原兩行一起走；放回去兩行都在", async () => {
