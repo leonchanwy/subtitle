@@ -1,0 +1,58 @@
+{
+  "about": "字幕網站和 Premiere 面板講好的格式。leonchanwy/subtitle 的 web/src/test/fixtures/ 和 leonchanwy/sweetice-premiere 的 uxp-plugin/test/fixtures/ 各放一份，內容要一模一樣；改一邊，另一邊要一起改。多加一個可以沒有的欄位，v 不用變；拿掉、改名、改意思，v 要加一，而且網站要先上線（面板在同事的電腦裡，換得比較慢）。",
+  "v": 1,
+  "link": { "url": "https://subtitle.leonc.jp/#/premiere?p=51234&k=0123456789abcdef0123456789abcdef0123456789abcdef", "port": 51234, "token": "0123456789abcdef0123456789abcdef0123456789abcdef" },
+  "paths": ["GET job", "GET audio", "GET more", "GET frame", "GET claude", "GET task", "POST ask", "POST done", "POST said", "POST say", "POST task"],
+  "job": {
+    "full": {
+      "v": 1,
+      "name": "EP42_full",
+      "made": 1760000000000,
+      "seconds": 600,
+      "from": "local",
+      "language": "zh",
+      "vertical": false,
+      "cues": [
+        { "start": 0, "end": 1.8, "text": "今天我們去夜市吃飯" },
+        { "start": 2, "end": 3, "text": "什麼都好吃\nSemuanya sedap" }
+      ],
+      "words": [
+        { "text": "今天", "start": 0, "end": 0.4 },
+        { "text": "我們", "start": 0.4, "end": 0.8 }
+      ],
+      "cuts": [2, 4.5],
+      "names": "阿明、阿花",
+      "topic": "夜市吃一晚",
+      "notes": { "title": "EP42 剪輯腳本", "text": "阿明：我們先吃炒粿條" },
+      "color": "#32347C",
+      "way": "paid"
+    },
+    "oldest": {
+      "v": 1,
+      "name": "EP42_full",
+      "made": 1760000000000,
+      "seconds": 600,
+      "from": "timeline",
+      "language": "zh",
+      "vertical": true,
+      "cues": [{ "start": 0, "end": 1.8, "text": "今天我們去夜市吃飯" }],
+      "words": [],
+      "cuts": []
+    }
+  },
+  "say": [
+    { "stage": "listen", "value": 0.25, "left": 90 },
+    { "stage": "claude", "note": "Claude 正在改字幕" },
+    { "stage": "paid", "value": 0.5 },
+    { "stage": "turn", "note": "回網頁按一下「收下」" },
+    { "stage": "ready", "raw": true },
+    { "stage": "watch", "value": 0.4 },
+    { "stage": "stuck", "note": "沒有做成" }
+  ],
+  "done": [
+    { "ok": true, "text": "2 句字幕已經放上時間軸「EP42_full」。" },
+    { "ok": true, "text": "還差一步：把它拖到時間軸最開頭。", "todo": true },
+    { "ok": false, "text": "還沒有放上去：時間軸關著。處理好再按一次。" }
+  ],
+  "task": { "claude": ["on", "off", "none"], "state": ["none", "waiting", "reading", "writing", "handed", "taken"] }
+}

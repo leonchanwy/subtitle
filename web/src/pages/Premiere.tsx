@@ -146,6 +146,16 @@ export default function Premiere() {
             </Alert>
             <div className="actions">{again}</div>
           </>
+        ) : state.why === "stale" ? (
+          <>
+            <Alert kind="warn">Premiere 的面板比這個網頁新。按「重新整理」就會換成新的網頁，改過的字都還在。</Alert>
+            <div className="actions">
+              <button type="button" className="btn primary" onClick={() => window.location.reload()}>
+                <IconReplay size={18} /> 重新整理
+              </button>
+            </div>
+            <p className="hint">重新整理過還是一樣，請把這一頁拍給管面板的同事。字幕還在 Premiere 裡，沒有不見。</p>
+          </>
         ) : (
           <>
             <Alert kind="warn">
