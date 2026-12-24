@@ -19,7 +19,7 @@ export type Premiere = {
   /** 換一份給 Claude 看的文字稿，或不給它看 */
   setNotes: (n: PremiereSession["notes"]) => void;
   /** 記在這個分頁：不等 Claude 了、要自己改；上次放回去的是哪一份 */
-  note: (v: Pick<PremiereSession, "self" | "sent">) => void;
+  note: (v: Pick<PremiereSession, "self" | "sent" | "way">) => void;
 };
 
 /** 送出去了才斷線：可能已經放好了，不能自己再送一次 */

@@ -332,7 +332,7 @@ describe("短片", () => {
     localStorage.removeItem("atsub.wait");
     await open();
     await pickFile(".drop input[type=file]", vid());
-    expect(S.container.querySelector(".setup-line")!.textContent).toContain("現在就要");
+    expect(S.container.querySelector(".setup-line")!.textContent).toContain("幾分鐘好"); // 選的是「現在就要」
     await act(async () => (S.container.querySelector<HTMLButtonElement>("button.setup-line") ?? btn(/改設定$/)!).click());
     await click("長片");
     expect(S.container.querySelector('[aria-label="什麼時候要"] [aria-checked="true"]')!.textContent).toContain("等一下");

@@ -30,7 +30,7 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
 const LEFT = { free: "約 3 處", free3: "約 2.3 處", notes3: "約 1.9 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, panel = null, better, full, notes, onNotes, ask, knows, take, edited, on, onTurn, extra, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, panel = null, better, full, notes, onNotes, ask, knows, take, edited, paidFirst = false, onPaidFirst, on, onTurn, extra, done }: {
   id: string;
   file: File;
   cues: Cue[];
@@ -60,6 +60,10 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   take: (text: string, all: boolean) => Promise<void>;
   /** 已經自己改過字：收下之後會整份換掉，先問 */
   edited: boolean;
+  /** 在面板按的是付費的：直接開始，不走免費的 */
+  paidFirst?: boolean;
+  /** 開始了，或改用免費的：這一次的選擇用掉了 */
+  onPaidFirst?: () => void;
   /** 正在自動改：整個畫面只有這一塊。不是的話，只留一顆「請 Claude 改一遍」 */
   on: boolean;
   /** 開始改（true）、不改了自己來（false） */
@@ -156,9 +160,16 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
 
   // 打開就自己開始；聽過的（重新整理回來）直接接著請 Claude。沒聽成就停下來等人按，不要一直重來
   const paid = paying !== null || !!full?.running;
+  const waitPaid = paidFirst && !!full;
   useEffect(() => {
-    if (on && !second && !paid && !other && !ear.current) void hear();
-  }, [on, !other]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (on && !second && !paid && !other && !waitPaid && !ear.current) void hear();
+  }, [on, !other, waitPaid]); // eslint-disable-line react-hooks/exhaustive-deps
+  const startPaid = on && waitPaid ? full?.start : null;
+  useEffect(() => {
+    if (!startPaid) return;
+    onPaidFirst?.();
+    startPaid();
+  }, [!startPaid]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 不等了，自己改：聽到一半的、Claude 寫到一半的都停 */
   const leave = () => {
     ear.current?.abort();
@@ -337,7 +348,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
 
   // 走開也知道：分頁標題寫做到哪、好了或要按一下的時候說
   /** 停下來等人：沒有公司的 Claude 可以直接問、要按「收下」 */
-  const yourTurn = !!second && !!prompt && asking === "turn";
+  const yourTurn = (!!second && !!prompt && asking === "turn") || (waitPaid && !full?.start);
   const stuck = !!second && !!prompt && asking === "stuck";
   const busy = on && done === null && !paid && !problem && !yourTurn && !stuck;
   const doing = hearing?.step === "model" ? "下載聽寫程式" : hearing ? "再聽一遍" : "Claude 正在改";
@@ -408,7 +419,21 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
       <h3>正在幫你改字幕</h3>
       <ol className="making-steps">
         {step("done", `草稿轉好了，${cues.length} 句`)}
-        {full?.running ? (
+        {waitPaid && !full?.running ? (
+          step(
+            "now",
+            "付費的 AI 聽和寫",
+            <div className="free-again">
+              <button type="button" className="btn primary" onClick={full!.getKey}>
+                先存 {full!.lack.join("、")} key
+              </button>
+              <button type="button" className="link-btn" onClick={() => onPaidFirst?.()}>
+                改用免費的
+              </button>
+              <small>存好就會自己開始，{full!.price}。</small>
+            </div>,
+          )
+        ) : full?.running ? (
           step(
             "now",
             "付費的 AI 聽和寫",

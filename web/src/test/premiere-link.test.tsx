@@ -49,10 +49,10 @@ let container: HTMLDivElement;
 let root: Root;
 const real = { fetch: globalThis.fetch, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
 /** 假的面板 */
-const panel = { token: K, job: JOB as unknown, up: true, permission: "granted" as string | null, reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" } as unknown, posts: [] as { url: string; srt: string }[], asked: [] as string[], /** 面板接得到公司的 Claude 額度：收到指令、回答案 */ says: null as PanelSay[] | null, claude: null as null | ((prompt: string) => Promise<{ ok: boolean; text: string }>) };
+const panel = { token: K, job: JOB as unknown, up: true, permission: "granted" as string | null, reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" } as unknown, posts: [] as { url: string; srt: string }[], asked: [] as string[], /** 面板接得到公司的 Claude 額度：收到指令、回答案 */ says: null as PanelSay[] | null, frames: false, claude: null as null | ((prompt: string) => Promise<{ ok: boolean; text: string }>) };
 
 beforeEach(() => {
-  Object.assign(panel, { token: K, job: JOB, up: true, permission: "granted", reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" }, posts: [], asked: [], claude: null, says: null });
+  Object.assign(panel, { token: K, job: JOB, up: true, permission: "granted", reply: { ok: true, text: "2 句字幕已經放上時間軸「EP42_full/精剪」。" }, posts: [], asked: [], claude: null, says: null, frames: false });
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem("atsub.preset", "long");
@@ -78,6 +78,7 @@ beforeEach(() => {
       if (init!.signal?.aborted) throw new DOMException("", "AbortError");
       return new Response("  " + JSON.stringify(answer));
     }
+    if (String(url).includes("/frame?")) return panel.frames ? new Response(new Uint8Array([137, 80, 78, 71])) : new Response("", { status: 404 });
     if (String(url).endsWith("/say")) {
       if (!panel.says) return new Response("", { status: 404 }); // 舊的面板
       panel.says.push(JSON.parse(String(init!.body)) as PanelSay);
@@ -491,6 +492,72 @@ describe("從 Premiere 打開", () => {
     await pause(900);
     await workSaved();
     expect((await listHistory()).map((e) => e.service)).toEqual(["這台 Mac 免費轉"]);
+  });
+
+  it("離開，回網站：還沒放回去先問；離開之後是平常的網站，改過的字在紀錄裡，從面板再打開接得回來", async () => {
+    await openList();
+    await type(line(1), "我改到一半的");
+    await pause(700);
+    expect(container.querySelector("aside")).toBeNull(); // 其他工具先收起來
+    const sure = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await press(button(/^離開，回網站$/)[0]);
+    await wait(() => sure.mock.calls.length === 1);
+    expect(line(1).value).toBe("我改到一半的"); // 說不要就留在這一頁
+    sure.mockReturnValue(true);
+    await press(button(/^離開，回網站$/)[0]);
+    await wait(() => window.location.hash === "#/" && loadSession() === null);
+    await wait(() => !!container.querySelector("aside"));
+    await pause(300);
+    expect(JSON.stringify((await listHistory())[0])).toContain("我改到一半的");
+    await openList(); // 從面板按「再打開網頁」
+    expect(line(1).value).toBe("我改到一半的");
+  });
+
+  it("放回去過、沒有再改：離開不用問", async () => {
+    await openList();
+    await press(button(/^放回 Premiere/).at(-1)!);
+    await wait(() => text().includes("已經放上時間軸"));
+    await pause(700);
+    const sure = vi.spyOn(window, "confirm");
+    await press(button(/^離開，回網站$/)[0]);
+    await wait(() => loadSession() === null);
+    expect(sure).not.toHaveBeenCalled();
+  });
+
+  it("放回去的時候面板關著：打開就自己放，不用再按；字只放一次", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await openList();
+      panel.up = false;
+      await press(button(/^放回 Premiere/).at(-1)!);
+      await wait(() => text().includes("這裡會自己放回去，不用再按"));
+      await act(async () => void vi.advanceTimersByTime(4100));
+      expect(panel.posts).toHaveLength(0);
+      panel.up = true;
+      await act(async () => void vi.advanceTimersByTime(4100));
+      await wait(() => text().includes("已經放上時間軸"));
+      await act(async () => void vi.advanceTimersByTime(9000));
+      expect(panel.posts).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("看一遍的畫面：每一句跟面板要一格；舊的面板沒有就照舊，只問一次", async () => {
+    const shot = () => container.querySelector<HTMLImageElement>(".stage-frame");
+    const asks = () => panel.asked.filter((x) => x.startsWith("frame"));
+    panel.token = "f0".repeat(24); // 有沒有這個功能是照密碼記的
+    await openList(`#/premiere?p=51234&k=${panel.token}`);
+    await pause(100);
+    expect([asks().length, shot()]).toEqual([1, null]);
+    panel.frames = true;
+    panel.token = "f1".repeat(24);
+    await act(async () => root.render(<div />));
+    keepFile(null);
+    sessionStorage.clear();
+    await openList(`#/premiere?p=51234&k=${panel.token}`);
+    await wait(() => !!shot());
+    expect(asks()[1]).toBe("frame?t=0.30"); // 開口之後一點點：切鏡剛好在開口那一格
   });
 
   describe("請 Claude 改一遍（免費）", () => {
@@ -1441,6 +1508,26 @@ describe("從 Premiere 打開", () => {
           await pause(900);
           await workSaved();
           expect((await listHistory())[0].service).toBe("ElevenLabs ＋ 付費 AI 邊聽邊寫");
+        });
+
+        it("在面板按的是付費的：一打開就開始，不用再按一次；重新整理不會又花一次；免費的不會同時跑", async () => {
+          panel.job = { ...JOB, way: "paid" };
+          await open();
+          await wait(() => text().includes("付費 AI 寫好了"), 9000);
+          expect([paid.length, gpt, ear.times]).toEqual([1, 1, 0]);
+          expect(loadSession()?.way).toBeUndefined();
+        });
+
+        it("在面板按了付費的、可是沒有 key：不會偷偷改走免費的；存好就自己開始，也可以改用免費的", async () => {
+          clearKeys();
+          panel.job = { ...JOB, way: "paid" };
+          await open();
+          await wait(() => button(/^先存 ElevenLabs、OpenAI key$/).length > 0);
+          await pause(100);
+          expect([paid.length, gpt, ear.times]).toEqual([0, 0, 0]);
+          await act(async () => (setKey("elevenlabs", "sk_test_1234567890"), setKey("openai", "sk-proj-test-1234567890")));
+          await wait(() => text().includes("付費 AI 寫好了"), 9000);
+          expect([paid.length, gpt, ear.times]).toEqual([1, 1, 0]);
         });
 
         it("重新斷句之後照面板給的切鏡再貼一次", async () => {

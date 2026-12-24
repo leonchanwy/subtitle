@@ -2990,6 +2990,8 @@ export default function Transcribe() {
               knows={(code) => !!second && freeAsked.get(code)?.ear === earOf(second)}
               take={takeFree}
               edited={handEdited}
+              paidFirst={premiere.session.way === "paid"}
+              onPaidFirst={() => premiere.note({ way: undefined })}
               on={fixing}
               onTurn={(on) => {
                 setTurnedOn(on);
