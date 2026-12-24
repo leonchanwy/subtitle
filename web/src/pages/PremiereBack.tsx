@@ -9,6 +9,8 @@ export type Premiere = {
   session: PremiereSession;
   state: "idle" | "sending" | "ok" | "todo" | "failed";
   text: string;
+  /** 這一頁放好過幾次 */
+  times: number;
   send: (srt: string) => Promise<boolean>;
   /** 沒有送，直接說為什麼 */
   refuse: (why: string) => void;
@@ -27,6 +29,7 @@ const WHY: Record<LinkError["why"], string> = {
 export function usePremiere(file: File | null): Premiere | null {
   const [session, setSession] = useState<PremiereSession | null>(null);
   const [now, setNow] = useState<Pick<Premiere, "state" | "text">>({ state: "idle", text: "" });
+  const [times, setTimes] = useState(0);
   const busy = useRef(false);
   useEffect(() => {
     // 這個分頁改做別支影片了：之後重新整理不要再跳回 Premiere 那一份
@@ -38,6 +41,7 @@ export function usePremiere(file: File | null): Premiere | null {
   return {
     session,
     ...now,
+    times,
     setNotes(notes) {
       const { notes: _, ...rest } = session;
       const next = notes ? { ...rest, notes } : rest;
@@ -53,6 +57,7 @@ export function usePremiere(file: File | null): Premiere | null {
       try {
         const r = await sendBack(session, srt);
         setNow({ state: !r.ok ? "failed" : r.todo ? "todo" : "ok", text: r.text });
+        if (r.ok) setTimes((n) => n + 1);
         return r.ok;
       } catch (e) {
         const err = e instanceof LinkError ? e : new LinkError("gone");
@@ -67,6 +72,9 @@ export function usePremiere(file: File | null): Premiere | null {
 
 export default function PremiereBack({ premiere: p, onSend, onDownload, disabled, changed, waiting }: { premiere: Premiere; onSend: () => void; onDownload: () => void; disabled?: boolean; /** 放回去之後又改過 */ changed: boolean; /** 還沒好的是什麼：現在關掉就拿不到 */ waiting?: string }) {
   const done = (p.state === "ok" || p.state === "todo") && !changed;
+  // 走開再回來、字沒有改：這次沒有送。不能把上次的「已經放上時間軸」再說一次，時間軸上那條可能已經刪掉了
+  const [before] = useState(p.times);
+  const again = done && p.state === "ok" && p.times > 0 && p.times === before;
   return (
     <div className="premiere-back" aria-label="放回 Premiere">
       {p.state === "sending" ? (
@@ -75,15 +83,16 @@ export default function PremiereBack({ premiere: p, onSend, onDownload, disabled
         </p>
       ) : (
         <>
-          {done && (
+          {again && <Alert kind="info">這次沒有再放：字和上次放的一樣。時間軸上那條還在就不用做什麼；刪掉了、想再放一條，按「再放一次」。</Alert>}
+          {done && !again && (
             <Alert kind={p.state === "todo" ? "warn" : "success"}>
               {p.state === "ok" && <IconCheck size={18} />} {p.text}
             </Alert>
           )}
           {p.state === "failed" && <Alert kind="error">{p.text}</Alert>}
-          {!done && (
+          {(!done || again) && (
             <button type="button" className="btn primary big" onClick={onSend} disabled={disabled}>
-              <IconFilm size={24} /> {p.state === "failed" ? "再放一次" : changed ? "把新改的放回 Premiere" : "放回 Premiere"}
+              <IconFilm size={24} /> {again || p.state === "failed" ? "再放一次" : changed ? "把新改的放回 Premiere" : "放回 Premiere"}
             </button>
           )}
           {(p.state === "failed" || p.state === "todo") && (
