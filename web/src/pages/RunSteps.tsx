@@ -41,7 +41,7 @@ export default function RunSteps({ stage, progress, label, third, write, canLeav
 }
 
 /** 做好會跳通知；還沒允許就給一顆鈕，被擋了就說改看哪裡 */
-function NotifyLine() {
+export function NotifyLine({ short }: { /** 只在能做什麼的時候出現：瀏覽器擋掉了就不說 */ short?: boolean } = {}) {
   const [state, setState] = useState<NotifyState>(() => notifyState());
   // 按「開始」時瀏覽器正在問要不要允許，回答完這裡跟著變
   useEffect(() => {
@@ -56,6 +56,7 @@ function NotifyLine() {
         做好時通知我
       </button>
     );
+  if (short) return null;
   return (
     <p className="hint notify-line">
       {state === "on" ? <IconBell size={16} /> : <IconBellOff size={16} />}
@@ -67,25 +68,35 @@ function NotifyLine() {
 type WakeLock = { release(): Promise<void> };
 
 /** 跑的時候：分頁標題寫進度、請電腦不要睡著；人在別的分頁時跑完，標題寫好了，回來就恢復 */
-export function useRunSignals(running: boolean, progress: number, label: string | null, failed: boolean, failedAt = "#/transcribe") {
+export function useRunSignals(
+  running: boolean,
+  /** 算不出做到幾成就給 null */
+  progress: number | null,
+  label: string | null,
+  failed: boolean,
+  failedAt = "#/transcribe",
+  /** 還沒好，是停下來等人按一下：標題和通知寫這個 */
+  turn?: { mark: string; note: string },
+) {
   const title = useRef("");
   const was = useRef(false);
   useEffect(() => {
     if (running) {
       if (!was.current) title.current = document.title;
       was.current = true;
-      document.title = `${Math.round(progress * 100)}% ${label ?? ""}`;
+      document.title = progress === null ? `${label ?? ""}…` : `${Math.round(progress * 100)}% ${label ?? ""}`;
       return;
     }
     if (!was.current) return;
     was.current = false;
-    notify(failed ? "字幕沒做完" : "字幕做好了", failed ? "點一下回去看原因" : "點一下回去看一遍", failed ? failedAt : "#/transcribe/2");
+    if (turn) notify("要你按一下", turn.note, failedAt);
+    else notify(failed ? "字幕沒做完" : "字幕做好了", failed ? "點一下回去看原因" : "點一下回去看一遍", failed ? failedAt : "#/transcribe/2");
     const back = title.current;
     if (!document.hidden) {
       document.title = back;
       return;
     }
-    document.title = failed ? "⚠ 字幕沒做完" : "✓ 字幕好了";
+    document.title = turn ? turn.mark : failed ? "⚠ 字幕沒做完" : "✓ 字幕好了";
     const seen = () => {
       if (document.hidden) return;
       document.title = back;

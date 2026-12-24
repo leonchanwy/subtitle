@@ -1,12 +1,12 @@
 // 「看一遍」的右半邊：一次只給一件事做。先確認名字 → 開始看 → 播到沒把握的句子自動停 → 看完。
 // 只管畫面；播放、改字、復原都由 SubtitlePreview 做。
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { IconAlert, IconArrowLeft, IconArrowRight, IconCheck, IconClock, IconEar, IconHold, IconPencil, IconPlay, IconReplay, IconSplit } from "../icons";
 import { LANG_NAME } from "../lib/lang";
 import type { ProofCue } from "../lib/proofread";
 
 type Lang = NonNullable<ProofCue["lang"]>;
-export type WatchNext = { label: string; hint?: string; icon: ReactNode; onClick: () => void; disabled?: boolean };
+export type WatchNext = { label: string; hint?: string; icon: ReactNode; onClick: () => void; disabled?: boolean; /** 看完之後另一件可以做的（加馬來文） */ also?: { label: string; onClick: () => void }; /** 沒看完就先走的那一顆放在別的地方（從 Premiere 來的在標題右邊） */ noSkip?: boolean };
 
 const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 /** 滑鼠按下去時不要把焦點搶走：正在改的字不會先被收掉，按完空白鍵也不會再按到同一顆鈕 */
@@ -109,7 +109,7 @@ export default function WatchPanel({
         <IconClock size={16} /> {mmss(time)}／{mmss(duration)}
       </span>
       <span className={`watch-left ${left || raw ? "" : "ok"}`}>
-        {raw ? <IconEar size={16} /> : left ? <IconAlert size={16} /> : <IconCheck size={16} />} {raw ? "電腦轉的，要從頭聽一遍" : left ? `還有 ${left} 句要看` : "沒有要確認的了"}
+        {raw ? <IconEar size={16} /> : left ? <IconAlert size={16} /> : <IconCheck size={16} />} {raw ? "電腦轉的，要從頭聽一遍" : left ? (begun ? `還有 ${left} 句要你看` : `${left} 句要你看`) : "沒有要你看的了"}
       </span>
       <button type="button" className="chip-btn" {...stay} onClick={onSpeed} title="按一下換速度" aria-label={`播放速度 ${speed} 倍，按一下換`}>
         {speed}×
@@ -117,7 +117,7 @@ export default function WatchPanel({
     </div>
   );
 
-  const skip = (
+  const skip = !next.noSkip && (
     <button
       type="button"
       className="watch-skip"
@@ -145,14 +145,14 @@ export default function WatchPanel({
             <p className="watch-say">
               像看片一樣看一遍就好
               <small>
-                {left ? `${raw ? "檢查到的" : "AI 沒把握的"} ${left} 句會自動停下來問你，` : ""}
+                {left ? `播到要你看的 ${left} 句會自動停。沒停的也可能有錯，` : ""}
                 聽到不對按 Enter 直接改。大約 {minutes} 分鐘。
               </small>
             </p>
           )}
           {helper}
         </div>
-        <button type="button" className="btn primary big watch-main" {...stay} onClick={onMain}>
+        <button type="button" className="btn primary big watch-main" data-key="空白鍵" {...stay} onClick={onMain}>
           <IconPlay size={22} /> {pendingNames ? `改好這 ${pendingNames} 個名字，開始看` : time > 1 ? `從 ${mmss(time)} 接著看` : intro ? "名字好了，開始看" : "開始看"}
         </button>
         {skip}
@@ -166,64 +166,68 @@ export default function WatchPanel({
         <div className="watch-body done">
           <span className={`watch-badge ${left ? "warn" : "ok"}`}>{left ? <IconAlert size={34} /> : <IconCheck size={34} />}</span>
           <p className="watch-say">
-            {left ? `看完了，還有 ${left} 句沒確認` : "看完了，字幕好了"}
+            {left ? `看完了，還有 ${left} 句要你看` : "看完了，字幕好了"}
             {!left && next.hint && <small>{next.hint}</small>}
             {said && <small className="watch-said">{said}。</small>}
           </p>
           {later}
         </div>
         {left > 0 && (
-          <button type="button" className="btn primary big watch-main" {...stay} onClick={onLeft}>
+          <button type="button" className="btn primary big watch-main" data-key="空白鍵" {...stay} onClick={onLeft}>
             <IconPlay size={22} /> 去看那 {left} 句
           </button>
         )}
-        <button type="button" className={left ? "btn" : "btn primary big watch-main"} {...stay} onClick={next.onClick} disabled={next.disabled}>
+        <button type="button" className={left ? "btn" : "btn primary big watch-main"} data-key={left ? undefined : "空白鍵"} {...stay} onClick={next.onClick} disabled={next.disabled}>
           {next.icon} {next.label}
         </button>
+        {next.also && (
+          <button type="button" className="btn watch-quiet" {...stay} onClick={next.also.onClick} disabled={next.disabled}>
+            {next.also.label}
+          </button>
+        )}
         <button type="button" className="btn watch-quiet" {...stay} onClick={onBack}>
           <IconArrowLeft size={16} /> 回去看上一句
         </button>
       </section>
     );
 
-  const around = [-2, -1, 0, 1, 2].map((d) => ({ d, i: at + d }));
+  const around = [-1, 0, 1].map((d) => ({ d, i: at + d }));
+  /** 為什麼停在這一句：貼在這一句下面 */
+  const why = stop && (
+    <div className="watch-ask on" role="status">
+      <IconAlert size={18} />
+      <span>
+        {stop.why}
+        {stop.others.length > 0 && (
+          <span className="watch-others">
+            <small>另外聽到的，按一下就換掉：</small>
+            {stop.others.map((t) => (
+              <button key={t} type="button" className="chip-btn" {...stay} onClick={() => onUse(t)} title="改成這個">
+                {t}
+              </button>
+            ))}
+          </span>
+        )}
+        {cues[at]?.langUnsure && (
+          <span className="watch-others">
+            {(["zh", "ms", "en"] as Lang[]).map((l) => (
+              <button key={l} type="button" className={`chip-btn ${cues[at].lang === l ? "on" : ""}`} {...stay} onClick={() => onLang(at, l)}>
+                {LANG_NAME[l]}
+              </button>
+            ))}
+          </span>
+        )}
+      </span>
+    </div>
+  );
   return (
     <section className="watch" aria-label="看一遍">
       {top}
-      <div className={`watch-ask ${stop ? "on" : ""}`} role="status">
-        {stop ? (
-          <>
-            <IconAlert size={18} />
-            <span>
-              {stop.why}
-              {stop.others.length > 0 && (
-                <span className="watch-others">
-                  {stop.others.map((t) => (
-                    <button key={t} type="button" className="chip-btn" {...stay} onClick={() => onUse(t)} title="改成這個">
-                      {t}
-                    </button>
-                  ))}
-                </span>
-              )}
-              {cues[at]?.langUnsure && (
-                <span className="watch-others">
-                  {(["zh", "ms", "en"] as Lang[]).map((l) => (
-                    <button key={l} type="button" className={`chip-btn ${cues[at].lang === l ? "on" : ""}`} {...stay} onClick={() => onLang(at, l)}>
-                      {LANG_NAME[l]}
-                    </button>
-                  ))}
-                </span>
-              )}
-            </span>
-          </>
-        ) : (
-          <span className="hint">{playing ? "聽到不對就按 Enter，或點那句字" : editing !== null ? "改好按 Enter，會從這句再播一次給你聽" : "停住了"}</span>
-        )}
-      </div>
       <div className="watch-lines">
         {around.map(({ d, i }) => {
           const c = cues[i];
-          if (!c) return <div key={d} className="watch-line far" aria-hidden />;
+          if (d === 1 && stop) return <Fragment key="why">{why}</Fragment>;
+          if (!c) return <div key={d} className="watch-line" aria-hidden />;
           if (editing === i)
             return (
               <div key={d} className="watch-line now editing">
@@ -254,7 +258,7 @@ export default function WatchPanel({
               </div>
             );
           return (
-            <button key={d} type="button" className={`watch-line ${d === 0 ? "now" : Math.abs(d) === 2 ? "far" : ""}`} {...stay} onClick={() => startEdit(i)} aria-label={`改第 ${i + 1} 句：${c.text}`}>
+            <button key={d} type="button" className={`watch-line ${d === 0 ? "now" : ""}`} {...stay} onClick={() => startEdit(i)} aria-label={`改第 ${i + 1} 句：${c.text}`}>
               {c.text}
               <IconPencil size={15} />
             </button>

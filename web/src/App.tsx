@@ -1,12 +1,14 @@
 import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { KeyDrawer, openKeys, useBadKeys, useKeyCount, useLeaveWarning } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
 import Home, { SLOGAN } from "./pages/Home";
-import { IconClapper, IconClock, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
+import { IconCheck, IconClapper, IconClock, IconFilm, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
 import { setRunState, useBusy, useListening, useRunState } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
+import { leftPremiere, premiereWorking, usePremiereName, usePremierePath } from "./lib/premiereTab";
 import { useRecording } from "./lib/live/recorder";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
@@ -102,6 +104,8 @@ export default function App() {
     document.title = route ? `${route.label} · Audit 網頁版` : `${SLOGAN.replace("。", "")} · Audit 網頁版`;
   }, [route, runState, recording]);
 
+  const premiereName = usePremiereName();
+  const premierePath = usePremierePath();
   let content;
   switch (path) {
     case "translate":
@@ -136,59 +140,90 @@ export default function App() {
       content = <Home />;
   }
 
+  // 從 Premiere 打開的：畫面上只有這一支要做的事（Leon 2026-12-24：「太多可以選擇的東西」）。要用別的工具就按「離開」，回到平常的網站
+  const solo = path === "premiere" || (path === "transcribe" && !!premiereName);
+  async function leave() {
+    const { canLeaveNow, leavePremiere } = await import("./lib/leavePremiere");
+    if (premiereWorking()) {
+      if (!window.confirm("AI 還沒改完，離開就先停在這裡。\n只是要去剪片的話不用離開，直接切回 Premiere。\n要離開嗎？")) return;
+    } else if (!canLeaveNow() && !window.confirm("字幕還沒放回 Premiere。\n改過的字會留著：回面板按「再打開網頁」就能接著改。\n要離開嗎？")) return;
+    leftPremiere(premiereName); // 換頁之前先記：首頁一打開就要說怎麼回來
+    // 先把那一頁收掉（收掉的時候會再存一次），再搬進紀錄
+    flushSync(() => setPath(""));
+    window.location.hash = "#/";
+    await leavePremiere();
+  }
+  const menu = (
+    <button className="icon-btn" aria-label="開啟選單" onClick={() => setMenuOpen((v) => !v)}>
+      ☰
+    </button>
+  );
+  const brand = (side: boolean) => (
+    <a href="#/" className={side ? "brand brand-side" : "brand"}>
+      <span className="logo" aria-hidden>
+        A
+      </span>
+      Audit 網頁版
+    </a>
+  );
   return (
-    <div className="layout">
-      <header className="topbar">
-        <button className="icon-btn" aria-label="開啟選單" onClick={() => setMenuOpen((v) => !v)}>
-          ☰
-        </button>
-        <a href="#/" className="brand">
-          <span className="logo" aria-hidden>
-            A
+    <div className={solo ? "layout solo" : "layout"}>
+      {solo ? (
+        <header className="topbar">
+          <span className="brand">
+            <IconFilm size={18} /> <span>改字幕{premiereName && `「${premiereName}」`}</span>
           </span>
-          Audit 網頁版
-        </a>
-        {path !== "premiere" || keyCount || badKeys ? (
+          {path === "transcribe" && premierePath.length > 0 && (
+            <ol className="solo-path" aria-label="走到哪">
+              {premierePath.map((s, i) => (
+                <li key={s.label} className={s.state} aria-current={s.state === "now" ? "step" : undefined}>
+                  <span aria-hidden>{s.state === "done" ? <IconCheck size={14} /> : i + 1}</span>
+                  {s.label}
+                  {s.note && <small>{s.note}</small>}
+                </li>
+              ))}
+            </ol>
+          )}
+          <button type="button" className="btn small" onClick={() => void leave()}>
+            離開，回首頁
+          </button>
+        </header>
+      ) : (
+        <header className="topbar">
+          {menu}
+          {brand(false)}
           <button className="icon-btn" aria-label="API Key" onClick={() => openKeys()}>
             <IconKey size={18} />
           </button>
-        ) : (
-          <span />
-        )}
-      </header>
-      {menuOpen && <div className="backdrop mobile-only" onClick={() => setMenuOpen(false)} />}
-      <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
-        <a href="#/" className="brand brand-side">
-          <span className="logo" aria-hidden>
-            A
-          </span>
-          Audit 網頁版
-        </a>
-        <nav aria-label="工具">
-          {GROUPS.map((g) => (
-            <div key={g.id} className="nav-group">
-              <div className="nav-title">{g.label}</div>
-              {ROUTES.filter((r) => r.group === g.id).map((r) => (
-                <a key={r.path} href={r.path === "transcribe" && path !== "transcribe" && runState === "done" ? "#/transcribe/2" : `#/${r.path}`} className={path === r.path ? "active" : ""} aria-current={path === r.path ? "page" : undefined}>
-                  <span className="nav-icon" aria-hidden>
-                    {r.icon}
-                  </span>
-                  {r.label}
-                  {r.path === "transcribe" && path !== "transcribe" && runState !== "off" && <span className={`pill ${runState === "failed" ? "warn" : "accent"}`}>{{ running: "製作中", failed: "沒做完", done: "好了" }[runState]}</span>}
-                  {r.path === "live" && recording && <span className="pill rec">{recording === "lost" ? "錄音斷了" : "錄音中"}</span>}
-                  {r.path === "live" && !recording && listening && <span className="pill">聽寫 {listening.percent}%</span>}
-                  {r.path === "history" && history && history.count > 0 && (
-                    <span className={`pill ${history.over || history.diskNear ? "warn" : ""}`} title={history.over ? "超過保留上限，請清理" : undefined}>
-                      {history.over ? `${history.count} 筆・請清理` : history.count}
+        </header>
+      )}
+      {menuOpen && !solo && <div className="backdrop mobile-only" onClick={() => setMenuOpen(false)} />}
+      {!solo && (
+        <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
+          {brand(true)}
+          <nav aria-label="工具">
+            {GROUPS.map((g) => (
+              <div key={g.id} className="nav-group">
+                <div className="nav-title">{g.label}</div>
+                {ROUTES.filter((r) => r.group === g.id).map((r) => (
+                  <a key={r.path} href={r.path === "transcribe" && path !== "transcribe" && runState === "done" ? "#/transcribe/2" : `#/${r.path}`} className={path === r.path ? "active" : ""} aria-current={path === r.path ? "page" : undefined}>
+                    <span className="nav-icon" aria-hidden>
+                      {r.icon}
                     </span>
-                  )}
-                </a>
-              ))}
-            </div>
-          ))}
-        </nav>
-        {/* 從 Premiere 打開的那一頁不用 key：不顯示「未填」，才不會像還有一件事沒做 */}
-        {(path !== "premiere" || !!keyCount || !!badKeys) && (
+                    {r.label}
+                    {r.path === "transcribe" && path !== "transcribe" && runState !== "off" && <span className={`pill ${runState === "failed" ? "warn" : "accent"}`}>{{ running: "製作中", failed: "沒做完", done: "好了" }[runState]}</span>}
+                    {r.path === "live" && recording && <span className="pill rec">{recording === "lost" ? "錄音斷了" : "錄音中"}</span>}
+                    {r.path === "live" && !recording && listening && <span className="pill">聽寫 {listening.percent}%</span>}
+                    {r.path === "history" && history && history.count > 0 && (
+                      <span className={`pill ${history.over || history.diskNear ? "warn" : ""}`} title={history.over ? "超過保留上限，請清理" : undefined}>
+                        {history.over ? `${history.count} 筆・請清理` : history.count}
+                      </span>
+                    )}
+                  </a>
+                ))}
+              </div>
+            ))}
+          </nav>
           <div className="sidebar-foot">
             <button className="key-btn" onClick={() => openKeys()}>
               <IconKey size={18} />
@@ -196,8 +231,8 @@ export default function App() {
               <span className={`pill ${badKeys ? "warn" : keyCount ? "ok" : ""}`}>{badKeys ? `${badKeys} 把不能用` : keyCount ? `已填 ${keyCount}` : "未填"}</span>
             </button>
           </div>
-        )}
-      </aside>
+        </aside>
+      )}
       <main className="content">
         {/* 字幕做到一半切到別頁：那一頁留在背景跑完，付過錢的結果才不會不見 */}
         {(path === "transcribe" || runState === "running" || runState === "failed") && (

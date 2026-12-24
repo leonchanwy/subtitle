@@ -9,6 +9,8 @@ import type { Suspect } from "../lib/pipeline/suspect";
 import { lineAt, loadWatchSpeed, nextSpeed, saveWatchSpeed, stopCrossed, stopFrom, stopKey, stopsFor } from "../lib/watch";
 import { IDLE, type WatchLog, addSeconds, noteLine, redoLines, undoLines, watchSays } from "../lib/watchLog";
 import { saveWatched } from "../lib/work";
+import { usePanelFrame } from "../lib/panelFrames";
+import type { PremiereLink } from "../lib/premiereLink";
 import type { Card } from "../lib/cards";
 import type { ShortLook } from "../lib/shortStyle";
 import { displayLength, mergeCues } from "../lib/presets";
@@ -178,6 +180,7 @@ export default function SubtitlePreview({
   glossary,
   onAddGlossary,
   watch,
+  frames,
   words,
 }: {
   file: File;
@@ -212,12 +215,16 @@ export default function SubtitlePreview({
   /** 使用者按了「加進名詞表」 */
   onAddGlossary?: (s: GlossarySuggestion) => void;
   /** 「看一遍」：像看片一樣播，播到要看的句子自動停；沒給就是整份清單 */
+  /** 從 Premiere 來的只有聲音：每一句跟面板要一格畫面 */
+  frames?: PremiereLink | null;
   watch?: {
     /** 交片前檢查找到的（值得停的才停，見 lib/watch.ts） */
     issues: Issue[];
     /** 上次看到第幾秒 */
     seen: number;
     onSeen: (t: number) => void;
+    /** 「看完了」那一頁出現、收起來 */
+    onFinished?: (shown: boolean) => void;
     /** 電腦剛聽寫的，還沒有人、也沒有 AI 看過 */
     raw?: boolean;
     /** 開始看之前先確認的東西 */
@@ -295,6 +302,10 @@ export default function SubtitlePreview({
   watchingRef.current = watching;
   const [playing, setPlaying] = useState(false);
   const [stopAt, setStopAt] = useState<number | null>(null);
+  const frameLine = frames && !video ? Math.max(0, stopAt ?? lineAt(cues, time)) : -1;
+  /** 開口之後一點點：切鏡剛好在開口那一格，早一格會是上一個鏡頭 */
+  const frameTime = (i: number) => (cues[i] ? Math.min(cues[i].start + 0.3, (cues[i].start + cues[i].end) / 2) : null);
+  const frame = usePanelFrame(frames ?? null, frameLine < 0 ? null : frameTime(frameLine), [frameTime(frameLine + 1), frameTime(frameLine + 2)].filter((t): t is number => t !== null));
   const [editing, setEditing] = useState<number | null>(null);
   const watchEdit = useRef<number | null>(null);
   // 上次已經看完的：一打開就是「看完了」那一頁，有下一步、也能回去看
@@ -1279,6 +1290,11 @@ export default function SubtitlePreview({
     if (dead) seekTo(c.end - 0.01);
     else playRange(Math.max(0, c.start - 1), c.end);
   }
+  /** 看完了還有剩的：一句一句補看 */
+  function watchLeft() {
+    reviewing.current = true;
+    watchNextStop(-1);
+  }
   /** 空白鍵和大按鈕：開始、暫停、繼續，停住時是「沒問題」 */
   function watchGo() {
     const el = media.current;
@@ -1388,15 +1404,26 @@ export default function SubtitlePreview({
     const i = Math.max(0, watchAt - (stopAt !== null || !playing || time - (cues[watchAt]?.start ?? 0) < 1 ? 1 : 0));
     watchPlay(cues[i]?.start ?? 0);
   }
+  /** 「看完了」那一頁在畫面上 */
+  const finished = watching && begun && ended && !playing && editing === null;
+  const endedAt = useRef(0);
+  useEffect(() => {
+    if (finished) endedAt.current = Date.now();
+    watch?.onFinished?.(finished);
+  }, [finished]); // eslint-disable-line react-hooks/exhaustive-deps
   const watchAt = Math.min(cues.length - 1, editing ?? stopAt ?? lineAt(cues, time));
   function watchKey(e: KeyboardEvent): boolean {
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
     switch (e.key) {
       case " ":
-        watchGo();
+        // 看完了：空白鍵一樣是大按鈕。剛跳到這一頁、按住不放的不算，免得把還沒改的送出去。
+        // 不能用 Enter：整頁都在教人 Enter 是改字，最後一句聽到錯，一按就把錯的放上時間軸
+        if (finished) {
+          if (!e.repeat && Date.now() - endedAt.current > 1000 && !watch?.next.disabled) stops.size ? watchLeft() : watch?.next.onClick();
+        } else watchGo();
         return true;
       case "Enter":
-        if (!begun || (ended && !playing)) return false;
+        if (!begun) return false;
         watchStartEdit(watchAt);
         return true;
       case "ArrowLeft":
@@ -1514,7 +1541,8 @@ export default function SubtitlePreview({
             />
           ) : (
             <>
-              <div className="audio-note">{watching ? "只有聲音" : fallback ? "只播聲音：邊聽邊看斷點" : "只有聲音的檔案：邊聽邊看斷點"}</div>
+              {frame && <img className="stage-frame" src={frame} alt="這一句的畫面" onLoad={(e) => e.currentTarget.naturalHeight && setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)} />}
+              <div className="audio-note" hidden={!!frame}>{watching ? "只有聲音" : fallback ? "只播聲音：邊聽邊看斷點" : "只有聲音的檔案：邊聽邊看斷點"}</div>
               <audio
                 ref={media}
                 src={url || undefined}
@@ -1821,7 +1849,7 @@ export default function SubtitlePreview({
           playing={playing}
           begun={begun}
           finished={ended}
-          stop={stopAt !== null && cues[stopAt] ? { why: stops.get(stopAt) ?? "再聽一次看看", others: otherHearings(cues[stopAt]) } : null}
+          stop={stopAt !== null && cues[stopAt] ? { why: stops.get(stopAt) ?? "再聽一次看看", others: /^太長：[^；]*$/.test(stops.get(stopAt) ?? "") ? [] : otherHearings(cues[stopAt]) } : null}
           editing={editing}
           left={stops.size}
           time={time}
@@ -1850,10 +1878,7 @@ export default function SubtitlePreview({
           onCancel={watchEndEdit}
           onAgain={watchAgain}
           onBack={watchBack}
-          onLeft={() => {
-            reviewing.current = true;
-            watchNextStop(-1);
-          }}
+          onLeft={watchLeft}
           onLang={watchLang}
         />
       ) : (

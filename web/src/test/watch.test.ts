@@ -25,7 +25,7 @@ describe("哪幾句要停", () => {
       { i: 2, kind: "filler", msg: "只有語助詞" },
       { i: 2, kind: "short", msg: "只停 0.3 秒" },
     ];
-    expect(stopsFor(cues, issues).get(0)).toBe("正片寫成「今天去海灘」；15 字，最多 14 字");
+    expect(stopsFor(cues, issues).get(0)).toBe("正片寫成「今天去海灘」；太長：15 個字，最多 14。要縮短按 Enter");
     expect(stopsFor(cues, issues).has(2)).toBe(false);
   });
   it("同一句一直重複：播到第一條停一次，說過沒問題就不再停", () => {

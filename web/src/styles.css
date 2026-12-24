@@ -993,6 +993,86 @@ table.cues tr:last-child td {
   gap: 8px;
 }
 
+/* ---------- 從 Premiere 打開的：上面一條，其他工具滑出來 ---------- */
+.layout.solo {
+  grid-template-columns: 1fr;
+  grid-template-rows: auto 1fr;
+}
+.solo .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  backdrop-filter: saturate(1.5) blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+.solo .topbar .brand {
+  min-width: 0;
+  font-size: 15px;
+}
+.solo .topbar .brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.solo .topbar .btn {
+  flex: none;
+}
+.solo-path {
+  display: flex;
+  align-items: center;
+  gap: 6px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.solo-path li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.solo-path li > span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1.5px solid var(--border);
+  border-radius: 50%;
+  font-size: 12px;
+}
+.solo-path .now {
+  color: var(--text);
+  font-weight: 600;
+}
+.solo-path .now > span {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.solo-path .done > span {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: #fff;
+}
+.solo-path .warn > span,
+.solo-path .warn small {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+@media (max-width: 860px) {
+  .solo-path li:not(.now) {
+    display: none;
+  }
+}
+
 /* ---------- 手機 ---------- */
 @media (max-width: 860px) {
   .layout {
@@ -1075,7 +1155,7 @@ table.cues tr:last-child td {
   margin-bottom: 14px;
 }
 @media (min-width: 861px) {
-  .layout {
+  .layout:not(.solo) {
     background: linear-gradient(to right, var(--panel) calc(var(--sidebar) - 1px), var(--border) calc(var(--sidebar) - 1px), var(--border) var(--sidebar), transparent var(--sidebar));
   }
   .content {
@@ -1316,6 +1396,13 @@ table.cues th:nth-child(3) {
   right: 12px;
   top: 12px;
   width: calc(100% - 24px);
+}
+.stage-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 .audio-note {
   color: #9a9aa5;
@@ -3315,6 +3402,19 @@ button.check-item:hover {
   font-size: 13.5px;
   font-weight: 400;
 }
+/* 按鍵用樣式畫：按鈕念出來還是「開始看」 */
+.watch-main[data-key]::after {
+  content: attr(data-key);
+  margin-left: 4px;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  opacity: 0.85;
+}
 .watch-badge {
   display: grid;
   place-items: center;
@@ -3346,9 +3446,6 @@ button.check-item:hover {
   border-radius: var(--radius-sm);
   font-size: 14px;
 }
-.watch-ask .hint {
-  margin: auto;
-}
 .watch-ask.on {
   background: var(--warn-bg);
   color: var(--warn);
@@ -3372,8 +3469,13 @@ button.check-item:hover {
 .watch-lines {
   display: grid;
   flex: 1;
+  grid-template-rows: 48px minmax(82px, auto) 144px;
   align-content: center;
-  gap: 4px;
+  align-items: center;
+  gap: 6px;
+}
+.watch-lines > :last-child {
+  align-self: start;
 }
 .watch-line {
   display: flex;
@@ -3392,9 +3494,6 @@ button.check-item:hover {
 .watch-line svg {
   flex: none;
   opacity: 0;
-}
-.watch-line.far {
-  font-size: 13.5px;
 }
 .watch-line.now {
   min-height: 82px;
@@ -3685,11 +3784,154 @@ button.watch-line:hover {
 .free-fix .ways-note {
   color: var(--muted);
 }
-.free-fix .ways-more {
+.free-fix.quiet {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.free-fix.quiet .watch-helped {
+  justify-content: flex-start;
+}
+.fix-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.fix-line svg {
+  color: var(--ok);
+}
+.free-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.free-fix.making {
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.wizard-card.wide.narrow {
+  max-width: 680px;
+  margin: 24px auto;
+}
+.making .progress-wrap {
+  margin-top: 0;
+}
+.ask-progress {
+  flex: 1 1 100%;
+}
+/* 算不出幾成：一條來回跑，看得出還在動 */
+.progress.unsure > div {
+  width: 30%;
+  animation: unsure 1.6s ease-in-out infinite alternate;
+}
+@keyframes unsure {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(233%);
+  }
+}
+/* 從 Premiere 來的：標題那一行永遠是「怎麼看｜幾句｜放回 Premiere」，說明和次要的排到最下面 */
+.wizard-card.from-premiere {
+  display: flex;
+  flex-direction: column;
+}
+.from-premiere > .free-fix.quiet {
+  order: 9;
+  margin: 14px 0 0;
+}
+/* 出錯了、沒寫完的不能沉到最下面 */
+.from-premiere > .free-fix.quiet:has(.alert) {
+  order: 0;
+  margin: 0 0 14px;
+}
+.from-premiere > .premiere-head {
+  order: -1;
+}
+.premiere-head {
+  position: sticky;
+  z-index: 6;
+  top: 48px;
+  background: var(--panel);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: -8px 0 6px;
+  padding: 8px 0;
+}
+.premiere-head .segmented {
+  margin: 0;
+}
+.premiere-head .wizard-title,
+.premiere-head .result-note {
+  margin: 0;
+}
+.premiere-head > .btn {
+  margin-left: auto;
+}
+.making h3 {
+  margin: 0;
+  font-size: 20px;
+}
+.making-steps {
   display: grid;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.making-steps > li {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 12px;
+}
+.making-steps > li > div {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+.making-steps > li > div > strong {
+  line-height: 26px;
+}
+.making-steps > .next {
+  color: var(--muted);
+}
+.making-steps > .next strong {
+  font-weight: 500;
+}
+.making-dot {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--border);
+  border-radius: 50%;
+}
+.making-steps > .done .making-dot {
+  border-color: var(--ok, #16803c);
+  background: var(--ok, #16803c);
+  color: #fff;
+}
+.making-steps > .now .making-dot {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 5px var(--panel);
+  background: var(--accent);
+}
+.making-note {
+  color: var(--muted);
+}
+.making-leave {
+  justify-self: start;
 }
 @media (max-width: 640px) {
   .free-fix .ways li {
@@ -3704,6 +3946,24 @@ button.watch-line:hover {
 }
 .premiere-back .alert {
   justify-self: stretch;
+}
+.premiere-back h2,
+.premiere-back p {
+  margin: 0;
+  text-align: center;
+}
+.premiere-todo {
+  justify-self: center;
+  padding: 12px 18px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+}
+.premiere-todo ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+.premiere-unseen {
+  color: var(--warn);
 }
 .final {
   display: grid;
@@ -4105,13 +4365,6 @@ button.watch-line:hover {
     margin: 0 auto;
     /* 捲到這裡的時候讓開上面那條 */
     scroll-margin-top: 64px;
-  }
-  .preview-wrap.watching .watch-ask {
-    order: -1;
-  }
-  /* 手機只留前一句、這句、後一句，釘住的按鈕才不會蓋到這句 */
-  .preview-wrap.watching .watch-line.far {
-    display: none;
   }
   .preview-wrap.watching .watch-ask {
     min-height: 0;

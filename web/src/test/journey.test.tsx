@@ -122,7 +122,7 @@ describe("看一遍之前，先請 Claude 找怪怪的句子", () => {
     await click("貼上 Claude 的回答");
     await wait(() => text().includes("Claude 找了 1 句覺得怪的"), "收下");
     expect(left()).not.toBe(before);
-    expect(left()).toMatch(/還有 \d+ 句要看/);
+    expect(left()).toMatch(/\d+ 句要你看/);
     expect(JSON.parse(localStorage.getItem("atsub.suspects")!)[0].list).toHaveLength(1);
     await click("不要了");
     await wait(() => left() === before, "拿掉");
@@ -332,7 +332,7 @@ describe("短片", () => {
     localStorage.removeItem("atsub.wait");
     await open();
     await pickFile(".drop input[type=file]", vid());
-    expect(S.container.querySelector(".setup-line")!.textContent).toContain("現在就要");
+    expect(S.container.querySelector(".setup-line")!.textContent).toContain("幾分鐘好"); // 選的是「現在就要」
     await act(async () => (S.container.querySelector<HTMLButtonElement>("button.setup-line") ?? btn(/改設定$/)!).click());
     await click("長片");
     expect(S.container.querySelector('[aria-label="什麼時候要"] [aria-checked="true"]')!.textContent).toContain("等一下");

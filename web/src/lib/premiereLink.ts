@@ -1,6 +1,7 @@
 // 從 Premiere 來改字幕：面板在自己的電腦上開一個小門（127.0.0.1），這裡去拿聲音和字幕，改好再送回去。
 // 聲音和字幕只在這台電腦裡走，不經過網路（按「請 Claude」的時候，字幕的文字由面板經過公司的伺服器送給 Claude）。網址裡的 k 是這一份專用的密碼：瀏覽紀錄裡會有，但只有這台電腦、這個網站用得到，面板收掉就失效。
 // 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改。
+import { PREMIERE_TAB, tellPremiereTab } from "./premiereTab";
 import { DEFAULT_PRESET, PRESET_KEY, type VideoKind, applyVariants, getPreset, kindKey, normalizePresetId, pickedKey, variantPairs } from "./presets";
 import { applyReplacementsToLines } from "./exactsub";
 import { CUT_TABLE_VERSION, type CutTable, fileKey } from "./cutscan";
@@ -14,7 +15,7 @@ import { toRows } from "./twoRows";
 
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
-export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes };
+export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes; /** 人說不要等 Claude、要自己改：重新整理也不要又自己開始 */ self?: boolean; /** 面板選了付費的、還沒開始；開始了就拿掉，重新整理不會又花一次 */ way?: "paid"; /** 上次放回去的那一份（hashString）：重新整理之後沒改過，就不要再放一條一樣的 */ sent?: string };
 
 /** 面板給的那一份。時間都是秒，從送來的聲音的開頭算 */
 export type PremiereJob = {
@@ -39,11 +40,13 @@ export type PremiereJob = {
   topic?: string;
   /** 這一集的剪輯腳本或現場文字稿：面板從 Drive 帶來的。舊的面板、沒綁影片的沒有 */
   notes?: EpisodeNotes;
+  /** 在面板按了「最準的（付費）」：打開就直接做付費的，不用再按一次（面板上寫了價錢） */
+  way?: "paid";
   /** 時間軸上那條字幕本來上的顏色（#RRGGBB）：自己下載 SRT 時要帶著；放回去的由面板加 */
   color?: string;
 };
 
-const KEY = "atsub.premiere";
+const KEY = PREMIERE_TAB;
 /** 一打開就先記住要連哪裡：改完權限重新整理，還知道要連誰 */
 const LINK_KEY = "atsub.premiere.link";
 
@@ -69,6 +72,7 @@ export function saveSession(s: PremiereSession | null) {
   } catch {
     // 存不了：重新整理之後要從面板再打開一次
   }
+  tellPremiereTab();
 }
 export function loadLink(): PremiereLink | null {
   try {
@@ -83,6 +87,13 @@ export function saveLink(l: PremiereLink) {
     sessionStorage.setItem(LINK_KEY, JSON.stringify({ port: l.port, token: l.token }));
   } catch {
     // 存不了：重新整理之後要從面板再打開一次
+  }
+}
+export function forgetLink() {
+  try {
+    sessionStorage.removeItem(LINK_KEY);
+  } catch {
+    // 沒有就算了
   }
 }
 /** 現在開著的這個檔是不是從 Premiere 來的那一份 */
@@ -159,6 +170,7 @@ export function readJob(v: unknown): PremiereJob {
     ...(typeof j.names === "string" && j.names.trim() ? { names: j.names.trim().slice(0, 500) } : {}),
     ...(typeof j.topic === "string" && j.topic.trim() ? { topic: j.topic.trim().slice(0, 200) } : {}),
     ...(readNotes(j.notes) ? { notes: readNotes(j.notes) } : {}),
+    ...(j.way === "paid" ? { way: "paid" as const } : {}),
     ...(typeof j.color === "string" && /^#[0-9a-f]{6}$/i.test(j.color) ? { color: j.color } : {}),
   };
 }
@@ -178,6 +190,13 @@ export async function fetchAudio(l: PremiereLink, job: PremiereJob): Promise<Fil
   // 檔名就是時間軸的名字：下載的 SRT、紀錄裡都看得懂。斜線會被當成資料夾
   return new File([blob], `${job.name.replace(/[\\/:*?"<>|]+/g, "_")}.mp3`, { type: "audio/mpeg", lastModified: job.made });
 }
+
+/** 面板現在開著、這一份還在嗎 */
+export const panelHere = (l: PremiereLink): Promise<boolean> =>
+  knock(l, "job").then(
+    (r) => (void r.body?.cancel(), r.ok),
+    () => false,
+  );
 
 /** 放回去之後面板說的：放上時間軸了，或放不上去、為什麼。todo：收到了，但還要人自己做一步 */
 export type SentBack = { ok: boolean; text: string; todo: boolean };

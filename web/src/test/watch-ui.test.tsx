@@ -128,7 +128,7 @@ const now = () => container.querySelector(".watch-line.now")!.textContent;
 describe("看一遍", () => {
   it("一按就用 1.5 倍播；播到沒把握的句子自動停、說為什麼；空白鍵沒問題就接著播；看完只剩下一步", async () => {
     await show();
-    expect(text()).toContain("AI 沒把握的 2 句會自動停下來");
+    expect(text()).toContain("播到要你看的 2 句會自動停");
     expect(container.querySelector(".cue-list")).toBeNull();
     await click(main());
     expect(player.paused).toBe(false);
@@ -147,7 +147,7 @@ describe("看一遍", () => {
     await playTo(20);
     // 太長的那句也會停
     expect(now()).toBe("我們明天早上再一起去海邊看日出吧");
-    expect(text()).toContain("最多 14 字");
+    expect(text()).toContain("最多 14");
     await key(" ");
     await playTo(20);
     expect(player.paused).toBe(true);
@@ -316,10 +316,38 @@ describe("看一遍", () => {
     expect(main().textContent).toContain("從 0:06 接著看");
   });
 
+  it("看完那一頁：空白鍵就是大按鈕，剛跳出來的那一秒不算；Enter 還是改字，不會把錯的送出去", async () => {
+    await show({ at: 10 });
+    await key(" "); // 剛跳到這一頁：不算
+    expect(text()).toContain("看完了，還有 2 句要你看");
+    await key(" ");
+    expect(now()).toBe("吃飯然後回去"); // 空白鍵＝去看那 2 句
+    await key(" ");
+    await playTo(20);
+    await key(" ");
+    expect(text()).toContain("看完了，字幕好了");
+    const before = nexts;
+    await key("Enter"); // 最後一句聽到錯：改它
+    expect(box()).not.toBeNull();
+    expect(nexts).toBe(before);
+  });
+
+  it("看完了、沒有剩的：過了一秒再按空白鍵才到下一步；按住不放的不算", async () => {
+    await show({ at: 10, issues: [], start: cues.filter((c) => !c.review) });
+    expect(text()).toContain("看完了，字幕好了");
+    await key(" "); // 剛跳到這一頁
+    expect(nexts).toBe(0);
+    clock += 1000;
+    await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", repeat: true, bubbles: true, cancelable: true })));
+    expect(nexts).toBe(0);
+    await key(" ");
+    expect(nexts).toBe(1);
+  });
+
   it("看完還有沒確認的：先帶去看那幾句；看完的下次打開直接是下一步", async () => {
     await show({ at: 10 });
     // 一打開就是看完那一頁，不是按了沒反應的「開始看」
-    expect(text()).toContain("看完了，還有 2 句沒確認");
+    expect(text()).toContain("看完了，還有 2 句要你看");
     await click(main());
     expect(now()).toBe("吃飯然後回去");
     await key(" ");
@@ -353,7 +381,7 @@ describe("看一遍", () => {
     expect(now()).toBe("我們明天早上再一起去海邊看日出吧");
     await key(" ");
     expect(player.paused).toBe(true);
-    expect(text()).toContain("看完了，還有 1 句沒確認");
+    expect(text()).toContain("看完了，還有 1 句要你看");
   });
 
   it("名字卡上打好還沒按的：開始看的時候一起改，按鈕寫清楚要改幾個", async () => {

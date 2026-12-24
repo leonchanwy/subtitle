@@ -43,7 +43,10 @@ export default function Premiere() {
       // 人選過的（自己貼的、不要給 Claude 看）比面板帶來的優先
       const picked = pickedNotes(video);
       const notes = picked === undefined ? job.notes : picked;
-      saveSession({ port: link.port, token: link.token, name: job.name, video, cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}), ...(notes ? { notes } : {}) });
+      // 重新整理：說過要自己改的、放回去過的，都還記得
+      const was = loadSession();
+      const same = was?.token === link.token && was.video === video ? { self: was.self, sent: was.sent, way: was.way } : { way: job.way };
+      saveSession({ ...same, port: link.port, token: link.token, name: job.name, video, cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}), ...(notes ? { notes } : {}) });
       keepFile(file);
       window.location.replace("#/transcribe/2");
     } catch (e) {
