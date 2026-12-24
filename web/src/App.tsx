@@ -3,12 +3,12 @@ import { flushSync } from "react-dom";
 import { KeyDrawer, openKeys, useBadKeys, useKeyCount, useLeaveWarning } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
 import Home, { SLOGAN } from "./pages/Home";
-import { IconClapper, IconClock, IconFilm, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
+import { IconCheck, IconClapper, IconClock, IconFilm, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
 import { setRunState, useBusy, useListening, useRunState } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
-import { usePremiereName } from "./lib/premiereTab";
+import { leftPremiere, premiereWorking, usePremiereName, usePremierePath } from "./lib/premiereTab";
 import { useRecording } from "./lib/live/recorder";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
@@ -105,6 +105,7 @@ export default function App() {
   }, [route, runState, recording]);
 
   const premiereName = usePremiereName();
+  const premierePath = usePremierePath();
   let content;
   switch (path) {
     case "translate":
@@ -143,7 +144,10 @@ export default function App() {
   const solo = path === "premiere" || (path === "transcribe" && !!premiereName);
   async function leave() {
     const { canLeaveNow, leavePremiere } = await import("./lib/leavePremiere");
-    if (!canLeaveNow() && !window.confirm("字幕還沒放回 Premiere。\n改過的字會留著：回面板按「再打開網頁」就能接著改，也可以在「紀錄」找到。\n要離開嗎？")) return;
+    if (premiereWorking()) {
+      if (!window.confirm("AI 還沒改完，離開就先停在這裡。\n只是要去剪片的話不用離開，直接切回 Premiere。\n要離開嗎？")) return;
+    } else if (!canLeaveNow() && !window.confirm("字幕還沒放回 Premiere。\n改過的字會留著：回面板按「再打開網頁」就能接著改。\n要離開嗎？")) return;
+    leftPremiere(premiereName); // 換頁之前先記：首頁一打開就要說怎麼回來
     // 先把那一頁收掉（收掉的時候會再存一次），再搬進紀錄
     flushSync(() => setPath(""));
     window.location.hash = "#/";
@@ -167,10 +171,21 @@ export default function App() {
       {solo ? (
         <header className="topbar">
           <span className="brand">
-            <IconFilm size={18} /> <span>上字幕{premiereName && `「${premiereName}」`}</span>
+            <IconFilm size={18} /> <span>改字幕{premiereName && `「${premiereName}」`}</span>
           </span>
+          {path === "transcribe" && premierePath.length > 0 && (
+            <ol className="solo-path" aria-label="走到哪">
+              {premierePath.map((s, i) => (
+                <li key={s.label} className={s.state} aria-current={s.state === "now" ? "step" : undefined}>
+                  <span aria-hidden>{s.state === "done" ? <IconCheck size={14} /> : i + 1}</span>
+                  {s.label}
+                  {s.note && <small>{s.note}</small>}
+                </li>
+              ))}
+            </ol>
+          )}
           <button type="button" className="btn small" onClick={() => void leave()}>
-            離開，回網站
+            離開，回首頁
           </button>
         </header>
       ) : (

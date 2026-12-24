@@ -7,7 +7,7 @@ import { Alert, openApp } from "../components";
 import { IconCheck, IconDownload, IconSparkle } from "../icons";
 import { claudeLink } from "../lib/claudeClips";
 import type { Cue } from "../lib/pipeline/highlights";
-import { dropPanelAsk, failPanelAsk, holdPanelAsk, panelAsk, showPanelAsk, startPanelAsk, usePanelAsk, usePanelAsks } from "../lib/panelAsk";
+import { type PanelAsk, dropPanelAsk, failPanelAsk, holdPanelAsk, panelAsk, showPanelAsk, startPanelAsk, useClaudePace, usePanelAsk, usePanelAsks } from "../lib/panelAsk";
 import { usePanelClaude } from "../lib/usePanelClaude";
 import { doorAsk, dropDoorAsk, useDoorAsks } from "../lib/doorAsk";
 import { useDoorAsk, useDoorToken } from "./DoorAsk";
@@ -47,6 +47,8 @@ export function useAsksOf(token: string) {
   return [...useDoorAsks(), ...usePanelAsks()].filter((a) => a.token === token && !a.failed);
 }
 
+/** 等也沒有用的：再按一次還是一樣 */
+const USED_UP = /額度用完|已經請 Claude 做了/;
 export type AskState = "writing" | "turn" | "stuck";
 export default function AskClaude<C extends Cue>({ id, cues, what, label, go = label, start, prompt, take, hold, onWait, busy, stamp = "", compact, quiet, anytime, onState, children }: {
   /** 哪一份字幕、挑什麼 */
@@ -205,7 +207,7 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
       <div className={compact ? "ask-claude compact direct" : "ask-claude direct"}>
         {now && now.text === undefined && !now.failed ? (
           <>
-            <Waiting since={now.since} />
+            <Waiting since={now.since} quiet={quiet} lines={cues.length} ask={now} />
             {!quiet && (
               <button type="button" className="link-btn" onMouseDown={stay} onClick={() => dropPanelAsk(id)}>
                 不要了
@@ -224,27 +226,31 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
             </button>
           </>
         ) : (
-          <button type="button" className={compact ? "btn" : "btn primary"} onMouseDown={stay} onClick={direct} disabled={busy || !!other}>
-            <IconSparkle size={18} />
-            {wrong ? "再試一次" : go}
-          </button>
+          !(wrong && USED_UP.test(wrong)) && (
+            <button type="button" className={compact ? "btn" : "btn primary"} onMouseDown={stay} onClick={direct} disabled={busy || !!other}>
+              <IconSparkle size={18} />
+              {wrong ? "再試一次" : go}
+            </button>
+          )
         )}
         {!now && !wrong && <small>不用複製貼上，用公司的 Claude 額度。{compact ? null : "字幕的文字會傳給 Claude。"}</small>}
         {wrong && (
-          <Alert kind="error">
-            {wrong}{" "}
+          <>
+            <Alert kind="warn">{wrong}</Alert>
             <button
               type="button"
-              className="link-btn"
+              className={USED_UP.test(wrong) && !compact ? "btn primary" : "btn"}
               onMouseDown={stay}
               onClick={() => {
                 dropPanelAsk(id);
                 setByHand(true);
+                if (quiet) door.ready ? door.ask() : void ask(); // 一下就好，不要換個畫面再按一次
               }}
             >
-              {door.ready ? "改用你自己的 Claude" : "改用複製貼上"}
+              {quiet ? "用我自己的 Claude 改" : door.ready ? "改用你自己的 Claude" : "改用複製貼上"}
             </button>
-          </Alert>
+            {!compact && <small>{door.ready ? "免費，打開 Claude 按一次送出就好。" : "用你自己訂閱的 Claude，免費，要複製、貼上一次。"}聽好的都留著，不用重來。</small>}
+          </>
         )}
         {first}
         {!compact && children}
@@ -313,21 +319,33 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
   );
 }
 
-/** 等的時候看得出有在動：不知道要多久，只說過了多久 */
-function Waiting({ since }: { since: number }) {
+/** 等的時候看得出有在動：知道上次多快就說還要多久，不知道就只說過了多久 */
+function Waiting({ since, quiet, lines, ask }: { since: number; quiet?: boolean; lines: number; ask: PanelAsk }) {
   const [now, setNow] = useState(since);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+  const { value, left } = useClaudePace(quiet ? ask : undefined, lines);
   const sec = Math.max(0, Math.round((now - since) / 1000));
+  const clock = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  if (quiet)
+    return (
+      <div className="progress-wrap ask-progress">
+        <div className="progress-label">
+          <span role="status">Claude 正在寫，{left ? `大約還要 ${Math.max(1, Math.round(left / 60))} 分鐘` : value !== undefined ? "比上次久一點" : "整集大約幾分鐘"}</span>
+          <span className="ask-time">已經 {clock}</span>
+        </div>
+        <div className={value === undefined ? "progress unsure" : "progress"} role="progressbar" aria-label="Claude 正在寫" {...(value === undefined ? {} : { "aria-valuenow": Math.round(value * 100) })}>
+          <div style={value === undefined ? undefined : { width: `${Math.max(3, value * 100)}%` }} />
+        </div>
+      </div>
+    );
   return (
     <p className="ask-waiting">
       <span className="spinner" aria-hidden="true" />
       <span role="status">Claude 正在寫，整集大約要幾分鐘。可以先做別的，不要關掉這一頁。</span>
-      <span className="ask-time">
-        {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, "0")}
-      </span>
+      <span className="ask-time">{clock}</span>
     </p>
   );
 }

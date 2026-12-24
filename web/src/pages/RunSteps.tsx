@@ -41,7 +41,7 @@ export default function RunSteps({ stage, progress, label, third, write, canLeav
 }
 
 /** 做好會跳通知；還沒允許就給一顆鈕，被擋了就說改看哪裡 */
-export function NotifyLine() {
+export function NotifyLine({ short }: { /** 只在能做什麼的時候出現：瀏覽器擋掉了就不說 */ short?: boolean } = {}) {
   const [state, setState] = useState<NotifyState>(() => notifyState());
   // 按「開始」時瀏覽器正在問要不要允許，回答完這裡跟著變
   useEffect(() => {
@@ -56,6 +56,7 @@ export function NotifyLine() {
         做好時通知我
       </button>
     );
+  if (short) return null;
   return (
     <p className="hint notify-line">
       {state === "on" ? <IconBell size={16} /> : <IconBellOff size={16} />}

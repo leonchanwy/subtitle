@@ -49,7 +49,7 @@ function stopReasons(cues: ProofCue[], issues: Issue[], done: ReadonlySet<string
   cues.forEach((c, i) => needsCheck(c) && add(i, "site", whyCheck(c)));
   const odd = new Map(suspects.map((s) => [s.key, s]));
   if (odd.size) cues.forEach((c, i) => odd.has(suspectKey(c)) && add(i, "claude", suspectSays(odd.get(suspectKey(c))!)));
-  for (const x of issues) if (STOP_KINDS.has(x.kind) && cues[x.i]) add(x.i, "check", x.msg);
+  for (const x of issues) if (STOP_KINDS.has(x.kind) && cues[x.i]) add(x.i, "check", x.kind === "zhLong" ? x.msg.replace(/^(\d+) 字，最多 (\d+) 字$/, "太長：$1 個字，最多 $2。要縮短按 Enter") : x.msg);
   return new Map([...why].filter(([i]) => needsCheck(cues[i]) || !done.has(stopKey(cues[i]))).sort((a, b) => a[0] - b[0]));
 }
 

@@ -1,7 +1,7 @@
 // 「放回 Premiere」：把改好的字幕送回面板，面板放上時間軸，再把結果說給人聽。
 import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components";
-import { IconCheck, IconFilm } from "../icons";
+import { IconAlert, IconCheck, IconFilm } from "../icons";
 import { pickNotes } from "../lib/notes";
 import { LinkError, type PremiereSession, loadSession, panelHere, permission, saveSession, sendBack, sessionFor } from "../lib/premiereLink";
 
@@ -87,7 +87,7 @@ export function usePremiere(file: File | null): Premiere | null {
   };
 }
 
-export default function PremiereBack({ premiere: p, onSend, onDownload, disabled, changed, waiting }: { premiere: Premiere; onSend: () => void; onDownload: () => void; disabled?: boolean; /** 放回去之後又改過 */ changed: boolean; /** 還沒好的是什麼：現在關掉就拿不到 */ waiting?: string }) {
+export default function PremiereBack({ premiere: p, onSend, onDownload, disabled, changed, waiting, unseen, onBack, onWatch }: { premiere: Premiere; onSend: () => void; onDownload: () => void; onBack: () => void; /** 電腦轉的、還沒從頭看完：一點都沒看、看到一半 */ unseen?: "none" | "part"; /** 直接去邊播邊看 */ onWatch: () => void; disabled?: boolean; /** 放回去之後又改過 */ changed: boolean; /** 還沒好的是什麼：現在關掉就拿不到 */ waiting?: string }) {
   const done = (p.state === "ok" || p.state === "todo") && !changed;
   // 走開再回來、字沒有改：這次沒有送。不能把上次的「已經放上時間軸」再說一次，時間軸上那條可能已經刪掉了
   const [before] = useState(p.times);
@@ -99,33 +99,67 @@ export default function PremiereBack({ premiere: p, onSend, onDownload, disabled
     return () => clearInterval(t);
   }, [p.away, disabled, p.session.token]); // eslint-disable-line react-hooks/exhaustive-deps
   const again = done && p.state === "ok" && p.times > 0 && p.times === before;
+  // 面板說的第一句是「放好了」，後面每一句都是回 Premiere 還要做的事：一行一件，不要跟綠色的混在一起
+  const [first = "", ...rest] = p.text.split(/(?<=。)/).filter((x) => x.trim());
+  const todo = rest.filter((x) => /眼睛|樣式|看一下|拖/.test(x));
+  const notes = rest.filter((x) => !todo.includes(x));
+  const sent = done && !again;
   return (
     <div className="premiere-back" aria-label="放回 Premiere">
       {p.state === "sending" ? (
         <p role="status" className="premiere-wait">
-          <span className="spinner" aria-hidden /> 正在放回 Premiere「{p.session.name}」…
+          <span className="spinner" aria-hidden /> 正在放回 Premiere…
         </p>
-      ) : (
+      ) : sent ? (
         <>
-          {again && <Alert kind="info">這次沒有再放：字和上次放的一樣。時間軸上那條還在就不用做什麼；刪掉了、想再放一條，按「再放一次」。</Alert>}
-          {done && !again && (
-            <Alert kind={p.state === "todo" ? "warn" : "success"}>
-              {p.state === "ok" && <IconCheck size={18} />} {p.text}
-            </Alert>
+          <span className={`watch-badge ${p.state === "todo" ? "warn" : "ok"}`}>{p.state === "todo" ? <IconAlert size={34} /> : <IconCheck size={34} />}</span>
+          <h2>{p.state === "todo" ? "還差一步" : "放好了"}</h2>
+          <p role="status">{first}</p>
+          {notes.length > 0 && <small>{notes.join("")}</small>}
+          {todo.length > 0 && (
+            <div className="premiere-todo">
+              <strong>回 Premiere 還要做：</strong>
+              <ul>
+                {todo.map((t) => (
+                  <li key={t}>{t}</li>
+                ))}
+              </ul>
+            </div>
           )}
-          {p.state === "failed" && <Alert kind="error">{p.text}</Alert>}
-          {(!done || again) && (
-            <button type="button" className="btn primary big" onClick={onSend} disabled={disabled}>
-              <IconFilm size={24} /> {again || p.state === "failed" ? "再放一次" : changed ? "把新改的放回 Premiere" : "放回 Premiere"}
-            </button>
+          {unseen && (
+            <p className="premiere-unseen">
+              還沒從頭看過，上片前要看一遍。{" "}
+              <button type="button" className="link-btn" onClick={onWatch}>
+                {unseen === "part" ? "接著看" : "從頭看"}
+              </button>
+            </p>
           )}
-          {(p.state === "failed" || p.state === "todo") && (
+          {p.state === "todo" && (
             <button type="button" className="btn" onClick={onDownload}>
               下載 SRT 自己放
             </button>
           )}
-          <small>{done ? (p.state === "todo" ? waiting ? `拖上去就好。${waiting}，好之前先不要關掉這一頁。` : "拖上去之後，這一頁就可以關掉了。" : waiting ? `${waiting}，好之前先不要關掉這一頁。` : "回 Premiere 繼續就好，這一頁可以關掉了。") : `放到「${p.session.name}」，時間會自己對好。`}</small>
+          <small>{waiting ? `${waiting}，好之前先不要關掉這一頁。` : p.state === "todo" ? "拖上去之後，這一頁就可以關掉了。" : "這一頁可以關掉了。"}</small>
         </>
+      ) : (
+        <>
+          {again && <Alert kind="info">這次沒有再放：字和上次放的一樣。時間軸上那條還在就不用做什麼；刪掉了、想再放一條，按「再放一次」。</Alert>}
+          {p.state === "failed" && <Alert kind="error">{p.text}</Alert>}
+          <button type="button" className="btn primary big" onClick={onSend} disabled={disabled}>
+            <IconFilm size={24} /> {again || p.state === "failed" ? "再放一次" : changed ? "把新改的放回 Premiere" : "放回 Premiere"}
+          </button>
+          {p.state === "failed" && (
+            <button type="button" className="btn" onClick={onDownload}>
+              下載 SRT 自己放
+            </button>
+          )}
+          <small>{again ? (waiting ? `${waiting}，好之前先不要關掉這一頁。` : "這一頁可以關掉了。") : `放到「${p.session.name}」，時間會自己對好。`}</small>
+        </>
+      )}
+      {p.state !== "sending" && (
+        <button type="button" className="link-btn" onClick={onBack} disabled={disabled}>
+          還要改字？回去看字幕
+        </button>
       )}
     </div>
   );

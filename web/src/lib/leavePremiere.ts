@@ -1,4 +1,4 @@
-// 從 Premiere 打開的那一頁按「離開，回網站」：改過的字先放進「紀錄」，這個分頁就變回平常的網站。
+// 從 Premiere 打開的那一頁按「離開，回首頁」：改過的字先放進「紀錄」，這個分頁就變回平常的網站。
 // 之後從面板按「再打開網頁」，會從紀錄接回來（premiereLink.ts 的 resumeWork）。
 import { getRunState } from "./busy";
 import { forgetLink, loadSession, saveSession } from "./premiereLink";

@@ -1,6 +1,6 @@
 // 把做到哪裡告訴 Premiere 面板：剪輯師留在 Premiere 剪片，在面板就看得到 AI 正在做什麼、還要多久、什麼時候要他回來。
 // Leon 2026-12-24：「premiere 面板也應該有更多這種目前是等待什麼階段，進度條這些」。舊的面板沒有這個門（404），說一次就不再說。
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { PremiereLink } from "./premiereLink";
 
 export type PanelSay = {
@@ -15,6 +15,8 @@ export type PanelSay = {
 };
 
 let deaf = "";
+let listens = "";
+const watchers = new Set<() => void>();
 let last = { token: "", stage: "", note: "", at: 0 };
 /** 同一個階段最快兩秒說一次：聽的時候一秒會變好幾次 */
 const EVERY = 2000;
@@ -29,10 +31,17 @@ export function tellPanel(l: PremiereLink, s: PanelSay): void {
   void fetch(`http://127.0.0.1:${l.port}/${l.token}/say`, { method: "POST", cache: "no-store", credentials: "omit", headers: { "Content-Type": "application/json" }, body }).then(
     (r) => {
       if (r.status === 404) deaf = l.token;
+      if (r.ok && listens !== l.token) {
+        listens = l.token;
+        for (const f of watchers) f();
+      }
     },
     () => {}, // 面板關著：等一下開了再說
   );
 }
+
+/** 這個面板會顯示我們說的進度（0.10.10 起） */
+export const usePanelListens = (l: PremiereLink | null): boolean => useSyncExternalStore((f) => (watchers.add(f), () => void watchers.delete(f)), () => !!l && listens === l.token);
 
 /** 這個階段還沒變也每 20 秒說一次：面板久久沒聽到，就知道網頁關掉了 */
 export function usePanelSay(l: PremiereLink | null, s: PanelSay | null) {

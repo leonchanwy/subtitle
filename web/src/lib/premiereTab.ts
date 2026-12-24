@@ -15,4 +15,23 @@ export function premiereTabName(): string {
     return "";
   }
 }
+/** 走到哪：從一打開到放好，最上面都是同一條（App.tsx 畫，Transcribe.tsx 說） */
+export type PremiereStep = { label: string; state: "done" | "now" | "next" | "warn"; note?: string };
+const NONE: PremiereStep[] = [];
+let path = NONE;
+export function setPremierePath(next: PremiereStep[]) {
+  if (JSON.stringify(next) === JSON.stringify(path)) return;
+  path = next;
+  tellPremiereTab();
+}
+export const usePremierePath = (): PremiereStep[] => useSyncExternalStore((f) => (watchers.add(f), () => void watchers.delete(f)), () => path);
+
+/** AI 真的在做（不是停下來等人） */
+let working = false;
+export const premiereWorking = (now?: boolean): boolean => (now === undefined ? working : (working = now));
+
+/** 剛離開的那一支：平常的首頁說一次怎麼回來 */
+let left = "";
+export const leftPremiere = (name?: string): string => (name === undefined ? left : (left = name));
+
 export const usePremiereName = (): string => useSyncExternalStore((f) => (watchers.add(f), () => void watchers.delete(f)), premiereTabName);

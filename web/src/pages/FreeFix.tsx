@@ -14,8 +14,9 @@ import { type PremiereLink, hearOnMac, macEar } from "../lib/premiereLink";
 import type { ChunkResult } from "../lib/transcribe";
 import AskClaude, { type AskState, forgetAsked, useOtherAsk } from "./AskClaude";
 import { useClaudeReady } from "./DoorAsk";
-import { usePanelAsk } from "../lib/panelAsk";
-import { type PanelSay, usePanelSay } from "../lib/panelSay";
+import { useClaudePace, usePanelAsk } from "../lib/panelAsk";
+import { premiereWorking } from "../lib/premiereTab";
+import { type PanelSay, usePanelListens, usePanelSay } from "../lib/panelSay";
 import { usePanelClaude } from "../lib/usePanelClaude";
 import { NotifyLine, useRunSignals } from "./RunSteps";
 
@@ -30,7 +31,7 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
 const LEFT = { free: "約 3 處", free3: "約 2.3 處", notes3: "約 1.9 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, panel = null, better, full, notes, onNotes, ask, knows, take, edited, paidFirst = false, onPaidFirst, on, onTurn, extra, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, panel = null, better, full, notes, onNotes, ask, knows, take, edited, paidFirst = false, onPaidFirst, on, onTurn, extra, offer = true, warn, done }: {
   id: string;
   file: File;
   cues: Cue[];
@@ -70,6 +71,10 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   onTurn: (on: boolean) => void;
   /** 改好了還想再找一次的（請 Claude 找怪怪的句子）：和付費的放在一起 */
   extra?: ReactNode;
+  /** 改好了，可是有一段沒寫完：要放在看得到的地方 */
+  warn?: string;
+  /** 「想更準？」要不要給人看 */
+  offer?: boolean;
   /** 收好了：改了幾句、幾句要聽。重新整理過就只剩空的；null 是還沒改 */
   done: string | null;
 }) {
@@ -92,7 +97,10 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   /** 換了文字稿、新的題目還沒做好：先不能按，不然拿去問的是舊的 */
   const stale = !!made && made.notes !== noteText;
   const [error, setError] = useState("");
+  /** 公司的 Claude 正在寫、寫好還沒收：它看的是問的時候那一份，這時候換沒有用 */
+  const writing = usePanelAsk(id);
   const [saving, setSaving] = useState(false);
+  const pace = useClaudePace(writing, cues.length);
   const ear = useRef<AbortController | null>(null);
   const [three, setThree] = useState(false);
   /** 同一件事，給跑到一半的看：一打開就開始聽，那時候還不知道有沒有裝 */
@@ -227,15 +235,13 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     setPasting(null);
     onNotes?.(n);
   };
-  /** 公司的 Claude 正在寫、寫好還沒收：它看的是問的時候那一份，這時候換沒有用 */
-  const writing = usePanelAsk(id);
   const notesBox = onNotes && !(writing && !writing.failed) && (
     <div className="ep-notes">
       {notes ? (
         <small>
           <IconCheck size={16} /> Claude 會一起看{notes.title ? `「${notes.title}」` : "你貼的文字稿"}，人名、店名猜得比較準。{" "}
           <button type="button" className="link-btn" onClick={() => changeNotes(undefined)}>
-            不要給它看
+            不是這一集？拿掉
           </button>
         </small>
       ) : pasting === null ? (
@@ -300,10 +306,11 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     },
   ].filter((w) => !!w);
   const freeWay = three ? (notes ? "notes3" : "free3") : "free";
-  /** 改好了還是很多錯：按了才看得到付費的 */
+  /** 按了「想更準？」 */
   const [redo, setRedo] = useState(false);
-  const more = (paidWays.length > 0 || notesBox || extra) && !paid && (done === null || redo) && (
-    <Advanced key={String(done === null)} open={done !== null} title={done !== null ? "還可以這樣做" : "想更準？"} summary={paidWays.length ? "付費的做法" : "貼這一集的文字稿"}>
+  useEffect(() => setRedo(false), [on, done]); // 換了一份就收起來
+  const more = (paidWays.length > 0 || notesBox || extra) && !paid && (on || redo) && (
+    <Advanced key={String(on)} open={!on} title="想更準？" summary={on ? (paidWays.length ? "付費的做法" : "貼這一集的文字稿") : undefined}>
       {done !== null && extra}
       {done === null && (!notes || !on) && notesBox}
       {paidWays.length > 0 && (
@@ -351,7 +358,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   const yourTurn = (!!second && !!prompt && asking === "turn") || (waitPaid && !full?.start);
   const stuck = !!second && !!prompt && asking === "stuck";
   const busy = on && done === null && !paid && !problem && !yourTurn && !stuck;
-  const doing = hearing?.step === "model" ? "下載聽寫程式" : hearing ? "再聽一遍" : "Claude 正在改";
+  const doing = hearing?.step === "model" ? "第一次用，先準備一下" : hearing ? "電腦再聽一遍" : "Claude 正在改";
   useRunSignals(busy, hearing ? hearing.value : null, doing, !!problem || stuck, "#/transcribe/2", on && yourTurn && !problem ? { mark: "👉 要你按一下", note: "回到這一頁按一下，就會接著做" } : undefined);
 
   const say: PanelSay | null = !on && !paid
@@ -363,43 +370,49 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
         : paying !== null
           ? { stage: "paid", value: paying }
           : hearing
-            ? { stage: "listen", ...(hearing.step === "listen" ? { value: hearing.value, ...(hearing.left ? { left: hearing.left } : {}) } : { note: hearing.step === "model" ? "第一次用，正在下載聽寫程式" : "正在準備" }) }
+            ? { stage: "listen", ...(hearing.step === "listen" ? { value: hearing.value, ...(hearing.left ? { left: hearing.left } : {}) } : { note: hearing.step === "model" ? "第一次用，先準備一下" : "正在準備" }) }
             : stuck
               ? { stage: "stuck", note: "Claude 這次沒有做成，回網頁看要怎麼接著做" }
             : yourTurn
               ? { stage: "turn", note: "回網頁按一下，就會接著做" }
               : second
-                ? { stage: "claude" }
+                ? { stage: "claude", ...pace }
                 : null;
   usePanelSay(panel, say);
+  useEffect(() => {
+    premiereWorking(busy || paid);
+    return () => void premiereWorking(false);
+  }, [busy, paid]);
+  /** 新的面板會跟著顯示進度、好了會叫人；舊的才要靠瀏覽器的通知 */
+  const listens = usePanelListens(panel);
 
-  if (!on && !paid)
+  if (!on && !paid) {
+    const ways = (paidWays.length > 0 || extra || (done === null && notesBox)) && !redo && (offer || done === null);
+    const say = done === null ? "這是電腦轉的草稿，AI 沒有改過。" : done;
+    if (!say && !ways && !redo && !problem) return null;
     return (
-      <section className={done === null ? "free-fix" : "free-fix quiet"} aria-label="請 Claude 改一遍">
-        {done === null ? (
-          <div className="free-again">
-            <button type="button" className="btn" disabled={!!other} onClick={() => onTurn(true)}>
-              <IconSparkle size={18} />
+      <section className="free-fix quiet" aria-label="請 Claude 改一遍">
+        <p className="fix-line">
+          {done && <IconCheck size={16} />}
+          {say && <span>{say}</span>}
+          {done === null && (
+            <button type="button" className="link-btn" disabled={!!other} onClick={() => onTurn(true)}>
               請 Claude 改一遍
             </button>
-            <small>{other ? `Claude 正在做「${other}」，做完再按。` : `免費。這是電腦轉的草稿，錯字還很多。${edited ? "會整份換掉，你改過的字也會換掉，換之前會再問你。" : ""}`}</small>
-          </div>
-        ) : (
-          done && (
-            <p className="watch-helped">
-              <IconCheck size={16} /> {done}
-              {(paidWays.length > 0 || extra) && !redo && (
-                <button type="button" className="link-btn" onClick={() => setRedo(true)}>
-                  還是很多錯？
-                </button>
-              )}
-            </p>
-          )
-        )}
+          )}
+          {ways && (
+            <button type="button" className="link-btn" onClick={() => setRedo(true)}>
+              想更準？
+            </button>
+          )}
+          {done === null && (other || edited) && <small>{other ? `Claude 正在做「${other}」，做完再按。` : "會整份換掉，你改過的字也會換掉，換之前會再問你。"}</small>}
+        </p>
+        {done !== null && warn && <Alert kind="warn">{warn}</Alert>}
         {problem && <Alert kind="error">{problem}</Alert>}
         {more}
       </section>
     );
+  }
 
   /** 正在改：一條路走到哪，一眼看得到。做完的打勾，正在做的才展開 */
   const step = (state: "done" | "now" | "next", title: string, body?: ReactNode) => (
@@ -414,9 +427,15 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     </li>
   );
   const heard = !!second && !hearing && paying === null;
+  /** 停住的時候，另一條走得通的路：和「用我自己的 Claude 改」放在一起 */
+  const meWay = (
+    <button type="button" className="btn making-leave" onClick={leave}>
+      我自己改
+    </button>
+  );
   return (
     <section className="free-fix making" aria-label="請 Claude 改一遍">
-      <h3>正在幫你改字幕</h3>
+      <h3>{stuck || problem ? "停住了，要你選一個" : yourTurn ? "要你按一下" : "AI 正在改字幕"}</h3>
       <ol className="making-steps">
         {step("done", `草稿轉好了，${cues.length} 句`)}
         {waitPaid && !full?.running ? (
@@ -448,7 +467,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
           <>
             {step(
               heard ? "done" : "now",
-              paying !== null || second?.by ? `${better?.name ?? "付費的"} ${heard ? "聽好了" : "再聽一遍"}` : heard ? "再聽了一遍，對照聽錯的字" : "再聽一遍，找聽錯的字",
+              paying !== null || second?.by ? `${better?.name ?? "付費的"} ${heard ? "聽好了" : "再聽一遍"}` : heard ? "電腦又聽了一遍，對照聽錯的字" : "電腦再聽一遍，找聽錯的字",
               paying !== null ? (
                 <>
                   <Progress value={paying} label="大約一分鐘" />
@@ -460,7 +479,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
                 <>
                   <Progress
                     value={hearing.value}
-                    label={hearing.step === "model" ? "第一次用，正在下載聽寫程式（只要一次）" : hearing.step === "open" ? "正在準備…" : hearing.left ? `還要約 ${minutes(hearing.left)}` : "正在聽"}
+                    label={hearing.step === "model" ? "第一次用，先準備一下（只有這次）" : hearing.step === "open" ? "正在準備…" : hearing.left ? `還要約 ${minutes(hearing.left)}` : "正在聽"}
                   />
                   {onlyMac && (
                     <small>
@@ -486,7 +505,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
             )}
             {step(
               heard ? "now" : "next",
-              direct ? "Claude 改錯字、斷句（用公司的額度，不另外花錢）" : "Claude 改錯字、斷句",
+              direct && !stuck ? "Claude 改錯字、斷句（用公司的額度，不另外花錢）" : "Claude 改錯字、斷句",
               prompt ? (
                 <>
                   {second?.missed && !second.by && !direct && (
@@ -515,6 +534,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
                     prompt={() => prompt}
                     busy={saving || stale}
                     stamp={noteText}
+                    children={stuck && meWay}
                     take={(text, _before, sure) => {
                       if (isMalayAnswer(text) || onlyLatin(text, cues)) throw new Error("這是馬來文的回答，貼到「加馬來文」那一格。");
                       checkPasted(text, prompt, knows);
@@ -534,20 +554,17 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
             )}
           </>
         )}
-        {step("next", "你看一遍，按「放回 Premiere」")}
       </ol>
       {problem && <Alert kind="error">{problem}</Alert>}
       {/* 一開始就看得到給它看哪一份：面板可能抓錯集 */}
       {notes && !waiting && !paid && notesBox}
-      <p className="making-note">
-        {yourTurn ? "" : "可以先回 Premiere 剪片。"}不要關掉這一頁，也不要關 Premiere。
-      </p>
-      <NotifyLine />
-      {!paid && (
+      {(busy || paid) && <p className="making-note">可以回 Premiere 剪片，{listens ? "好了面板會說。" : ""}這一頁和 Premiere 先不要關。</p>}
+      {(busy || paid) && !listens && <NotifyLine short />}
+      {!paid && !stuck && (problem ? meWay : (
         <button type="button" className="link-btn making-leave" onClick={leave}>
           不等了，我自己改
         </button>
-      )}
+      ))}
       {more}
     </section>
   );

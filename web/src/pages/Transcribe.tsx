@@ -30,7 +30,7 @@ import { SCRIPT_CLAUDE_MODEL, type ScriptState, confirmedPeople, mergeCandidates
 import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
 import { setRemember, useKeys } from "../lib/keys";
-import { moveOk } from "../lib/watch";
+import { moveOk, stopsFor } from "../lib/watch";
 import { readyFor, snapWithTable } from "../lib/cutscan";
 import { type CutScanView, useCutScan } from "../lib/useCutScan";
 import { friendlyError, getClientOverrides } from "../lib/llm";
@@ -104,6 +104,7 @@ import SuspectHelper from "./SuspectHelper";
 import PremiereBack, { usePremiere } from "./PremiereBack";
 import { hashString } from "../lib/pipeline/stages";
 import { usePanelSay } from "../lib/panelSay";
+import { setPremierePath } from "../lib/premiereTab";
 import FreeFix from "./FreeFix";
 import FreeMalay from "./FreeMalay";
 import { type FreeEars, type FreeInput, PASTED, askCode, freeAsk, promptCode, freeTake } from "../lib/pipeline/freeCompose";
@@ -1233,9 +1234,7 @@ export default function Transcribe() {
     }
     if (!ok) return;
     setEpisode((ep) => (ep ? { ...ep, lines: onCuts(ep.lines) } : ep));
-    const lost = unwrittenLines(keep.made ?? []).length;
-    const listen = (keep.made ?? []).filter((l) => l.status === "needs_review").length - lost;
-    landed(output, `付費 AI 寫好了${lost ? `，還有 ${lost} 句沒寫成，上面可以補` : ""}。${listen > 0 ? `有 ${listen} 句它沒把握，播到那裡會自動停。` : "沒有它沒把握的句子。"}沒標的也可能有錯，用之前整份看過一遍。`);
+    landed(output, "付費 AI 寫好了。");
   }
   const lackFull = [...(keys.elevenlabs ? [] : (["elevenlabs"] as const)), ...(keys.openai ? [] : (["openai"] as const))];
   const fullWay = premiere?.session.from === "local" && file && {
@@ -1256,7 +1255,7 @@ export default function Transcribe() {
     return lines.map((l, i) => ({ ...l, start: at[i].start, end: at[i].end }));
   }
   /** 整份換成新寫好的那一份之後，畫面從頭來過 */
-  function landed(output: Output, said: string) {
+  function landed(output: Output, said: string, warn = "") {
     if (file) forgetAsked(`free:${fileKey(file)}`); // 還在問的那一份是照舊的字幕問的，不收了
     setMode("opus");
     setOutState(output);
@@ -1269,11 +1268,13 @@ export default function Transcribe() {
     removed.current.clear();
     setTake((n) => n + 1);
     setFreeSaid(said);
+    setFreeWarn(warn);
     setTurnedOn(null);
     setBackView("watch"); // 改好了：下一步就是看一遍
   }
   /** 請 Claude 改一遍收好之後說的話 */
   const [freeSaid, setFreeSaid] = useState<string | null>(null);
+  const [freeWarn, setFreeWarn] = useState("");
   /** 人按過「請 Claude 改一遍」「不等了，我自己改」；null 是沒按過，照預設 */
   const [turnedOn, setTurnedOn] = useState<boolean | null>(null);
   /** 請 Claude 加馬來文收好之後說的話 */
@@ -1295,7 +1296,6 @@ export default function Transcribe() {
     const { episode: made, ...meta } = run.result;
     const added = rules.replacements.filter(([a, b]) => !input.replacements?.some(([x, y]) => x === a && y === b));
     const lines = fixTerms(onCuts(made.lines), added, segOpt.punct);
-    const listen = lines.filter((l) => l.status === "needs_review").length;
     setSegOpt(metaSegment(meta) ?? segOpt);
     // 花錢聽的那份字和時間都比較準：之後切句子照它的時間切
     if (second.by && run.main) setResult(run.main);
@@ -1304,7 +1304,7 @@ export default function Transcribe() {
     setEdits(null);
     clearRename();
     oldSave.current = false;
-    landed(output, `Claude 改好了。${listen ? `有 ${listen} 句它沒把握，播到那裡會自動停。` : "沒有它沒把握的句子。"}它聽不到聲音，沒標的也可能有錯，用之前整份看過一遍。${all ? "" : "它沒有寫完，後面的句子還是草稿，也標起來了。"}`);
+    landed(output, "Claude 改好了。", all ? "" : "Claude 沒有寫完，後面的還是草稿，要慢慢聽。");
   }
   /** window 只給整集用：補寫幾句很便宜，不值得等 */
   const makeComposer = (p: ComposePlan, s: RunSetup | null, keepWritten = false) =>
@@ -1664,6 +1664,10 @@ export default function Transcribe() {
   useEffect(() => {
     if (premiere) setBackView(premiere.session.from === "timeline" ? "list" : "watch");
   }, [premiere?.session.token]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** 「看完了」那一頁在畫面上 */
+  const [watchDone, setWatchDone] = useState(false);
+  /** 從頭播到尾了 */
+  const sawAll = !!cues.length && seen >= cues[cues.length - 1].end - 0.5;
   /** 改好之前，畫面上只有這一件事 */
   const making = canFix && (fixing || paying !== null || fulling);
   /** 校對頁改了字幕：存下來，新流程同時寫回 LineRecord（改字記成人改的、標記、說話者名字、切開合併） */
@@ -2069,11 +2073,28 @@ export default function Transcribe() {
         : premiere
           ? { label: "放回 Premiere", icon: <IconFilm size={22} />, hint: "會放上時間軸，時間自己對好。" }
           : { label: "去下載", icon: <IconDownload size={22} /> };
+  const sentThis = !!premiere && step === downloadStep && (premiere.state === "ok" || premiere.state === "todo") && sentSrt === hashString(mainSrt(exportLines));
+  useEffect(() => {
+    if (!premiere) return;
+    const drafted = premiere.session.from !== "timeline";
+    const back = step === downloadStep;
+    setPremierePath([
+      ...(drafted ? [{ label: "AI 改字幕", state: making ? ("now" as const) : isDraft ? ("warn" as const) : ("done" as const), ...(isDraft && !making ? { note: "沒改" } : {}) }] : []),
+      {
+        label: drafted ? "你看一遍" : "改字",
+        // 沒從頭看過就不打勾：等於替沒看的人簽名
+        state: making ? "next" : !back ? "now" : !drafted || twoRows || sawAll ? "done" : "warn",
+        ...(back && drafted && !twoRows && !sawAll ? { note: seen > 1 ? `看到 ${formatClock(seen)}` : "還沒看" } : {}),
+      },
+      { label: "放回 Premiere", state: sentThis ? "done" : back ? "now" : "next" },
+    ]);
+  });
+  useEffect(() => () => setPremierePath([]), []);
   // 改好了、看到哪裡，也跟面板說
-  const doubts = pending;
+  const stopsNow = useMemo(() => (premiere && !making && step === PROOF ? stopsFor(cues, issues, okCues, out.kind !== "source", canAskSuspects ? suspects : []).size : 0), [premiere, making, step, cues, issues, okCues, out.kind, canAskSuspects, suspects]);
   usePanelSay(
     premiere && !making && step === PROOF && result ? premiere.session : null,
-    seen > 1 && minutes ? { stage: "watch", value: Math.min(1, seen / (minutes * 60)) } : { stage: "ready", note: `${cues.length} 句${doubts ? `，${doubts} 句沒把握，播到會自動停` : ""}` },
+    seen > 1 && minutes ? { stage: "watch", value: Math.min(1, seen / (minutes * 60)) } : { stage: "ready", note: `${cues.length} 句${stopsNow ? `，${stopsNow} 句要你看，播到會自動停` : ""}` },
   );
   /** 請訂閱的 Claude 在每句下面寫馬來文 */
   const canMalay = !!premiere && !bilingualFlow && cues.some((c) => /\p{Script=Han}/u.test(c.text));
@@ -2142,12 +2163,12 @@ export default function Transcribe() {
 
   return (
     <ClaudeDoor link={premiere?.session ?? null}>
-    <div ref={top} className={step === PROOF ? "wide-page" : ""}>
+    <div ref={top} className={step === PROOF && !making ? "wide-page" : ""}>
       {/* 從 Premiere 來的：上面那一條已經寫了是哪一支 */}
       {!premiere && (
         <PageHeader icon={<IconMic size={24} />} title="影音轉字幕" desc="放影片、看一遍、下載。" />
       )}
-      {!(making && step === PROOF) && <Stepper steps={steps} step={step} reachable={running || translating ? 0 : reachable} doneUpTo={result ? 1 : 0} onGo={go} />}
+      {!premiere && <Stepper steps={steps} step={step} reachable={running || translating ? 0 : reachable} doneUpTo={result ? 1 : 0} onGo={go} />}
       <WorkAlert />
       <AskClaudeNote />
       {running && trouble && (
@@ -2894,8 +2915,45 @@ export default function Transcribe() {
       )}
 
       {step === PROOF && result && file && (
-        <section className="card wizard-card wide" aria-label="看一遍">
-          {!making && <div className="wizard-head">
+        <section className={`card wizard-card wide ${premiere ? "from-premiere" : ""} ${making ? "narrow" : ""}`} aria-label="看一遍">
+          {premiere && !making && (
+            <div className="premiere-head">
+              {twoRows ? (
+                <h2 className="wizard-title">整份清單</h2>
+              ) : (
+                <Segmented
+                  label="怎麼看"
+                  value={view}
+                  options={[
+                    { value: "watch", label: "邊播邊看" },
+                    { value: "list", label: "整份清單" },
+                  ]}
+                  onChange={(v) => {
+                    (document.activeElement as HTMLElement | null)?.blur?.(); // 改到一半的字先存；空白鍵也不會又按到這顆
+                    setView(v);
+                  }}
+                />
+              )}
+              <span className="result-note">{cues.length} 句</span>
+              {/* 放回去的按鈕永遠在這個位置。「看完了」那一頁右邊就是大按鈕，只有那時候收起來 */}
+              {!(view === "watch" && watchDone) && (
+                <button
+                  type="button"
+                  className={view === "list" ? "btn primary" : "btn watch-quiet"}
+                  // 正在改字就直接按：先不要讓輸入框失去焦點，字存好再送
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    (document.activeElement as HTMLElement | null)?.blur?.();
+                    nextFromProof();
+                  }}
+                  disabled={running}
+                >
+                  {view === "list" || sawAll ? "放回 Premiere" : "沒看完，先放回"}
+                </button>
+              )}
+            </div>
+          )}
+          {!premiere && <div className="wizard-head">
             <h2 className="wizard-title">{view === "watch" ? "看一遍" : "整份清單"}</h2>
             <span className="result-note">
               {view === "watch"
@@ -2905,9 +2963,8 @@ export default function Transcribe() {
                 : `${cues.length} 句${pending ? `，${pending} 句要你確認` : ""}`}
               {" · "}
               {preset.label}
-              {premiere && ` · Premiere「${premiere.session.name}」`}
               {testRanges ? ` · 只跑了 ${testRanges.map((r) => `${formatClock(r.start)}–${formatClock(r.end)}`).join("、")}` : ""}
-              {edits && view === "list" && !premiere ? " · 有修改" : ""}
+              {edits && view === "list" ? " · 有修改" : ""}
             </span>
             {!twoRows && <button
               type="button"
@@ -2997,7 +3054,11 @@ export default function Transcribe() {
                 setTurnedOn(on);
                 premiere.note({ self: !on });
               }}
-              extra={canAskSuspects && !hasAsked(`suspect:${fileKey(file)}`) ? suspectBox(false) : undefined}
+              // 請了之後：清單裡留在這裡等，邊播邊看的時候在右邊那一塊等
+              extra={canAskSuspects && (view === "list" || !hasAsked(`suspect:${fileKey(file)}`)) ? suspectBox(false) : undefined}
+              // 還沒看就先問「想更準？」，等於叫人懷疑：看了一陣子、或改看整份清單才給
+              warn={freeWarn}
+              offer={view === "list" || seen > 30}
               done={isDraft || (fixing && turnedOn) ? null : (freeSaid ?? "")}
             />
           )}
@@ -3017,7 +3078,7 @@ export default function Transcribe() {
           {view === "list" && <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />}
           <SubtitlePreview
             key={take}
-            watch={view === "watch" ? { raw: !!premiere && !newFlow && premiere.session.from !== "timeline", issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", log: watched, onLog: setWatched, ...(canAskSuspects ? { suspects, ...(premiere && !hasAsked(`suspect:${file ? fileKey(file) : ""}`) ? {} : { helper: suspectBox(false) }), later: suspectBox(true) } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating, ...(canMalay ? { also: { label: "加馬來文，再放回", onClick: malayNext } } : {}) } } : undefined}
+            watch={view === "watch" ? { onFinished: setWatchDone, raw: !!premiere && !newFlow && premiere.session.from !== "timeline", issues, seen, onSeen: setSeen, intro: nameGroups.length || canUndoRename ? namesPanel(true) : null, names: nameGroups.length ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang: out.kind !== "source", log: watched, onLog: setWatched, ...(canAskSuspects ? { suspects, ...(premiere && !hasAsked(`suspect:${file ? fileKey(file) : ""}`) ? {} : { helper: suspectBox(false) }), later: suspectBox(true) } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating, ...(canMalay ? { also: { label: "加馬來文，再放回", onClick: malayNext } } : {}), noSkip: !!premiere } } : undefined}
             file={file}
             cues={cues}
             words={result.words}
@@ -3095,15 +3156,11 @@ export default function Transcribe() {
               disabled={running}
             />
           )}
-          <div className="wizard-nav">
-            {premiere ? (
-              <span />
-            ) : (
-              <button className="btn" onClick={() => go(1)} disabled={running}>
-                <IconArrowLeft size={18} />
-                回到準備
-              </button>
-            )}
+          {!premiere && <div className="wizard-nav">
+            <button className="btn" onClick={() => go(1)} disabled={running}>
+              <IconArrowLeft size={18} />
+              回到準備
+            </button>
             {view === "list" ? (
               <button
                 className="btn primary"
@@ -3121,7 +3178,7 @@ export default function Transcribe() {
             ) : (
               <span />
             )}
-          </div>
+          </div>}
           </>}
         </section>
       )}
@@ -3149,8 +3206,8 @@ export default function Transcribe() {
 
       {step === downloadStep && result && (
         <section className="card wizard-card" aria-label="下載">
-          <h2 className="wizard-title">{premiere ? "放回 Premiere" : "下載"}</h2>
-          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} changed={sentSrt !== null && sentSrt !== hashString(mainSrt(exportLines))} waiting={paying !== null || fulling ? "付費的還在聽、還在寫" : claudeOn ? `Claude 還在做「${claudeOn}」` : ""} />}
+          {!premiere && <h2 className="wizard-title">下載</h2>}
+          {premiere && <PremiereBack premiere={premiere} onSend={() => void backToPremiere()} onDownload={downloadOwn} disabled={translating || needMalay} onBack={() => go(PROOF)} unseen={premiere.session.from !== "timeline" && !twoRows && !sawAll ? (seen > 1 ? "part" : "none") : undefined} onWatch={() => { setBackView("watch"); go(PROOF); }} changed={sentSrt !== null && sentSrt !== hashString(mainSrt(exportLines))} waiting={paying !== null || fulling ? "付費的還在聽、還在寫" : claudeOn ? `Claude 還在做「${claudeOn}」` : ""} />}
           {afterwards(<>
           <p className="result-note">
             {cues.length} 句 · {preset.label}
@@ -3456,13 +3513,15 @@ export default function Transcribe() {
             </Advanced>
           )}
           </>)}
-          <div className="wizard-nav">
-            <button className="btn" onClick={() => go(PROOF)} disabled={translating}>
-              <IconArrowLeft size={18} />
-              回去看字幕
-            </button>
-            <span />
-          </div>
+          {!premiere && (
+            <div className="wizard-nav">
+              <button className="btn" onClick={() => go(PROOF)} disabled={translating}>
+                <IconArrowLeft size={18} />
+                回去看字幕
+              </button>
+              <span />
+            </div>
+          )}
         </section>
       )}
     </div>

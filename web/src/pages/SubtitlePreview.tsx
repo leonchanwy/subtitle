@@ -223,6 +223,8 @@ export default function SubtitlePreview({
     /** 上次看到第幾秒 */
     seen: number;
     onSeen: (t: number) => void;
+    /** 「看完了」那一頁出現、收起來 */
+    onFinished?: (shown: boolean) => void;
     /** 電腦剛聽寫的，還沒有人、也沒有 AI 看過 */
     raw?: boolean;
     /** 開始看之前先確認的東西 */
@@ -1288,6 +1290,11 @@ export default function SubtitlePreview({
     if (dead) seekTo(c.end - 0.01);
     else playRange(Math.max(0, c.start - 1), c.end);
   }
+  /** 看完了還有剩的：一句一句補看 */
+  function watchLeft() {
+    reviewing.current = true;
+    watchNextStop(-1);
+  }
   /** 空白鍵和大按鈕：開始、暫停、繼續，停住時是「沒問題」 */
   function watchGo() {
     const el = media.current;
@@ -1397,15 +1404,26 @@ export default function SubtitlePreview({
     const i = Math.max(0, watchAt - (stopAt !== null || !playing || time - (cues[watchAt]?.start ?? 0) < 1 ? 1 : 0));
     watchPlay(cues[i]?.start ?? 0);
   }
+  /** 「看完了」那一頁在畫面上 */
+  const finished = watching && begun && ended && !playing && editing === null;
+  const endedAt = useRef(0);
+  useEffect(() => {
+    if (finished) endedAt.current = Date.now();
+    watch?.onFinished?.(finished);
+  }, [finished]); // eslint-disable-line react-hooks/exhaustive-deps
   const watchAt = Math.min(cues.length - 1, editing ?? stopAt ?? lineAt(cues, time));
   function watchKey(e: KeyboardEvent): boolean {
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
     switch (e.key) {
       case " ":
-        watchGo();
+        // 看完了：空白鍵一樣是大按鈕。剛跳到這一頁、按住不放的不算，免得把還沒改的送出去。
+        // 不能用 Enter：整頁都在教人 Enter 是改字，最後一句聽到錯，一按就把錯的放上時間軸
+        if (finished) {
+          if (!e.repeat && Date.now() - endedAt.current > 1000 && !watch?.next.disabled) stops.size ? watchLeft() : watch?.next.onClick();
+        } else watchGo();
         return true;
       case "Enter":
-        if (!begun || (ended && !playing)) return false;
+        if (!begun) return false;
         watchStartEdit(watchAt);
         return true;
       case "ArrowLeft":
@@ -1831,7 +1849,7 @@ export default function SubtitlePreview({
           playing={playing}
           begun={begun}
           finished={ended}
-          stop={stopAt !== null && cues[stopAt] ? { why: stops.get(stopAt) ?? "再聽一次看看", others: otherHearings(cues[stopAt]) } : null}
+          stop={stopAt !== null && cues[stopAt] ? { why: stops.get(stopAt) ?? "再聽一次看看", others: /^太長：[^；]*$/.test(stops.get(stopAt) ?? "") ? [] : otherHearings(cues[stopAt]) } : null}
           editing={editing}
           left={stops.size}
           time={time}
@@ -1860,10 +1878,7 @@ export default function SubtitlePreview({
           onCancel={watchEndEdit}
           onAgain={watchAgain}
           onBack={watchBack}
-          onLeft={() => {
-            reviewing.current = true;
-            watchNextStop(-1);
-          }}
+          onLeft={watchLeft}
           onLang={watchLang}
         />
       ) : (
