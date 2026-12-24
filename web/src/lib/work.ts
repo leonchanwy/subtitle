@@ -315,7 +315,8 @@ export function loadWork(): SavedWork | null {
 export async function workStoredFor(f: File): Promise<boolean> {
   await chain;
   const w = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
-  return !!w && sameFile(f, w);
+  // newer：另一個分頁改過，這一頁做好的還沒存進去
+  return !!w && sameFile(f, w) && !state.newer;
 }
 
 export function clearWork() {

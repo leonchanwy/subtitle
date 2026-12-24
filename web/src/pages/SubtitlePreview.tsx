@@ -1450,7 +1450,7 @@ export default function SubtitlePreview({
       const typingNow = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
       if (typingNow) return; // 打字中：每一句的輸入框自己處理按鍵
       if (document.querySelector(".drawer")) return; // API key 面板開著
-      if (media.current?.closest("[hidden]")) return; // 人在別頁，這一頁只是在背景跑
+      if (media.current?.closest("[hidden], [inert]")) return; // 人在別頁，這一頁只是在背景跑；或整份要換新的，先鎖住
       if (watchingRef.current) {
         // 用 Tab 選到按鈕時，空白鍵和 Enter 是按那顆鈕
         if ((e.key === " " || e.key === "Enter") && t?.closest?.("button, a, summary, label")) return;

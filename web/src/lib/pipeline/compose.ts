@@ -192,8 +192,8 @@ export type ComposeWindow = "2h" | "8h";
 /** 背景折扣：付原價的幾成（OpenAI 價格頁，2026-12-22 查；2h 那檔整集實測 16–23 分鐘回來，8h 那檔等了 50 分鐘以上還在排） */
 export const WINDOW_RATE: Record<ComposeWindow, number> = { "2h": 0.7, "8h": 0.6 };
 
-/** 送出去的一批：只有 id 是還在等；有 text 是已經拿回來（錢付過了，下次直接用） */
-export type SavedJob = { id: string; window: ComposeWindow; text?: string; inputTokens?: number; outputTokens?: number };
+/** 送出去的一批：只有 id 是還在等；有 text 是已經拿回來（錢付過了，下次直接用）；沒有 window 是照原價寫好的（keepWritten） */
+export type SavedJob = { id: string; window?: ComposeWindow; text?: string; inputTokens?: number; outputTokens?: number };
 
 /** 存著上次送出去的工作，但句子對不上（例如網站更新過斷句）：先停下來說，不要悄悄再付一次 */
 export class StaleJobsError extends Error {
@@ -365,6 +365,8 @@ export type ComposeOptions = ComposeContext & {
   jobs?: Record<string, SavedJob>;
   /** 送出去、拿回來都回報；null 是這批不用留了（取消、失敗、過期） */
   onJob?: (batch: string, job: SavedJob | null) => void;
+  /** 照原價送的，寫好一批也存一批（onJob）：停止、斷線、關掉再開，寫好的不用再付一次 */
+  keepWritten?: boolean;
   /** 每一批都送出去、而且沒有別的請求在跑：這時候關掉分頁不會白付錢 */
   onParked?: (parked: boolean) => void;
   /** 折扣通道不能用時，照原價會不會超過費用上限；false 就不送 */
@@ -682,7 +684,9 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
   };
   const ask = async (q: Request, mark: string): Promise<Reply> => {
     // 已經送出去的，不管這次選什麼都先去拿
-    const window = o.jobs?.[mark]?.window ?? window0;
+    const kept = o.jobs?.[mark];
+    if (kept?.text !== undefined && !kept.window) return account({ text: kept.text, inputTokens: kept.inputTokens ?? 0, outputTokens: kept.outputTokens ?? 0, cachedTokens: 0 }, 1);
+    const window = kept?.window ?? window0;
     if (window) {
       const r = await later(q, mark, window);
       if (r) return r;
@@ -692,7 +696,13 @@ export async function composeLines(input: LineRecord[], o: ComposeOptions): Prom
       if (o.fullPriceOk === false) throw new ComposeError("打折的通道現在不能用，照原價會超過你設的費用上限，所以沒有送", true);
       fullPrice++;
     }
-    return now(q);
+    const r = await now(q);
+    if (o.keepWritten && r.text.trim()) {
+      const job: SavedJob = { id: "", text: r.text, inputTokens: r.inputTokens, outputTokens: r.outputTokens };
+      latest.set(mark, job);
+      o.onJob?.(mark, job);
+    }
+    return r;
   };
   const done = new Map<number, ComposedRow>();
   /** 中文行的收尾：CCY 照定稿的寫法，其他照風格的標點 */
@@ -890,10 +900,10 @@ export type PipelineComposer = {
   sources: CandidateSource[];
   /** 送出前的估算（美元）；fullPrice 是折扣通道不能用、全部照原價的話 */
   estimate(lines: number, minutes: number, fullPrice?: boolean): number | null;
-  run(lines: LineRecord[], o: Omit<ComposeOptions, "apiKey" | "model" | "sources" | "effort" | "flex" | "window" | "jobs" | "onJob" | "onParked" | "ask" | "sleep">): Promise<ComposeOutcome>;
+  run(lines: LineRecord[], o: Omit<ComposeOptions, "apiKey" | "model" | "sources" | "effort" | "flex" | "window" | "jobs" | "onJob" | "keepWritten" | "onParked" | "ask" | "sleep">): Promise<ComposeOutcome>;
 };
 
-export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; flex?: boolean; window?: ComposeWindow; jobs?: Record<string, SavedJob>; onJob?: ComposeOptions["onJob"]; onParked?: ComposeOptions["onParked"]; onTrouble?: ComposeOptions["onTrouble"]; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
+export function createComposer(plan: ComposePlan, apiKey: string, x: { effort?: ComposeEffort; flex?: boolean; window?: ComposeWindow; jobs?: Record<string, SavedJob>; onJob?: ComposeOptions["onJob"]; keepWritten?: boolean; onParked?: ComposeOptions["onParked"]; onTrouble?: ComposeOptions["onTrouble"]; sleep?: (ms: number) => Promise<void> } = {}): PipelineComposer {
   const { provider, model, label, sources, lean } = COMPOSE_PLANS[plan];
   return {
     provider,

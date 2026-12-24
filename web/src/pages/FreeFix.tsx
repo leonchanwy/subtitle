@@ -1,8 +1,8 @@
 // 免費草稿改準一點：這台電腦再聽一遍（第二個免費的耳朵）→ 貼給訂閱的 Claude → 貼回來。全程不用 key、不花錢。
-// 想更準：那一遍改請付費轉錄聽（better），按之前寫清楚多少錢。
+// 三個做法都寫清楚花多少、剩多少錯：免費；付費轉錄聽、訂閱的 Claude 改（better）；全部交給付費 AI（full）。
 import { useEffect, useRef, useState } from "react";
 import { Alert, Progress } from "../components";
-import { IconCheck, IconSparkle, IconStop } from "../icons";
+import { IconCheck, IconStop } from "../icons";
 import { decodeToMono16k } from "../lib/audio";
 import { checkPasted, pastedAll } from "../lib/pipeline/freeCompose";
 import { isMalayAnswer } from "../lib/pipeline/freeMalay";
@@ -19,20 +19,26 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
   const share = (list: string[]) => list.filter((x) => HAN.test(x)).length / Math.max(1, list.length);
   return rows.length > 1 && share(rows) < 0.1 && share(cues.map((c) => c.text)) > 0.5;
 }
+/** 每分鐘還剩幾處會讓觀眾誤會的錯，兩集節目各量 24 分鐘（sweetice-research 035 第五、六段）。改了流程要重量，不要自己估 */
+const LEFT = { free: "約 3 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, better, ask, take, edited, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, onStart, better, full, ask, take, edited, done }: {
   id: string;
   file: File;
   cues: Cue[];
   /** 第二個耳朵聽到的；聽過就存起來，重新整理不用再聽 */
   second: ChunkResult | null;
   onSecond: (r: ChunkResult) => void;
+  /** 按了任何一個做法：前一個做法留下的錯誤可以拿掉了 */
+  onStart?: () => void;
   /**
    * 花錢請好一點的耳朵聽；沒給就不顯示。沒有 key 時 hear 是 null，按了去存 key。
    * 聽到幾成（paying）由那一頁記著：走到別步、別頁再回來都還在，才不會付兩次。
    */
-  better?: { name: string; price: string; hear: (() => void) | null; getKey: () => void; paying: number | null; stop: () => void; error: string };
+  better?: { name: string; price: string; /** 已經付過、聽好留著的 */ kept: boolean; hear: (() => void) | null; getKey: () => void; paying: number | null; stop: () => void; error: string };
+  /** 全部交給付費 AI；沒給就不顯示。沒有 key 時 start 是 null，按了去存 key */
+  full?: { price: string; /** 聽的部分已經付過了 */ kept: boolean; start: (() => void) | null; /** 還缺哪幾家的 key */ lack: string[]; getKey: () => void; running: { label: string; value: number } | null; stop: () => void; error: string };
   ask: () => Promise<string>;
   /** 收下 Claude 的回答；all 是它有沒有寫完 */
   take: (text: string, all: boolean) => Promise<void>;
@@ -86,15 +92,45 @@ export default function FreeFix({ id, file, cues, second, onSecond, better, ask,
     }
   }
 
-  const upgrade = better && !second?.by && (
-    <p className="free-better">
-      想更準：
-      <button type="button" className="btn small" onClick={better.hear ?? better.getKey}>
-        {better.hear ? `請 ${better.name} 聽，${better.price}` : `存 ${better.name} 的 key`}
-      </button>{" "}
-      {better.hear ? "" : `請它聽這支${better.price}，`}錯少將近一半。聲音會傳給 {better.name}。
-    </p>
+  /** 花錢的那兩個；已經付過的不再列 */
+  const paidWays = [
+    better && !second?.by && {
+      id: "better" as const,
+      name: better.kept ? `${better.name} 聽，上次付過了` : `${better.name} 聽，${better.price}`,
+      how: `你訂閱的 Claude 改，要複製、貼上一次。聲音會傳給 ${better.name}。`,
+      button: better.kept ? "用聽好的那份" : better.hear ? `花${better.price}` : `先存 ${better.name} key`,
+      go: better.hear ?? better.getKey,
+    },
+    full && {
+      id: "full" as const,
+      name: `全付費，${full.price}`,
+      how: `${full.kept ? "已經付過的不用再付。" : ""}ElevenLabs 和 OpenAI 聽，OpenAI 邊聽邊寫。不用複製貼上，等幾分鐘就好。聲音會傳給這兩家。`,
+      button: full.start ? `花${full.price}` : `先存 ${full.lack.join("、")} key`,
+      go: full.start ?? full.getKey,
+    },
+  ].filter((w) => !!w);
+  const way = (w: { id: keyof typeof LEFT; name: string; how: string; button: string; go: () => void; main?: boolean }) => (
+    <li key={w.id}>
+      <button
+        type="button"
+        className={w.main ? "btn primary" : "btn"}
+        onClick={() => {
+          // 前一個做法的錯誤不要留著，不然看不出這一次怎麼了
+          setError("");
+          onStart?.();
+          w.go();
+        }}
+      >
+        {w.button}
+      </button>
+      <div>
+        <strong>{w.name}</strong>
+        <span className="way-left">每分鐘剩{LEFT[w.id]}錯</span>
+        <small>{w.how}</small>
+      </div>
+    </li>
   );
+  const note = <small className="ways-note">「錯」是會讓觀眾誤會的地方，用兩集節目量的，每一集會不一樣。不管用哪一個，用之前都要整份看過一遍。</small>;
 
   if (done)
     return (
@@ -105,9 +141,18 @@ export default function FreeFix({ id, file, cues, second, onSecond, better, ask,
   return (
     <section className="free-fix" aria-label="請 Claude 改一遍">
       <p>
-        <strong>這是免費草稿，錯字還很多。</strong>先請 Claude 改一遍，再自己看。用你訂閱的 Claude，不另外花錢。
+        <strong>這是免費草稿，錯字還很多。</strong>
+        {!second && paidWays.length ? "選一個做法改好，再自己看：" : "先請 Claude 改一遍，再自己看。用你訂閱的 Claude，不另外花錢。"}
       </p>
-      {paying !== null ? (
+      {full?.running ? (
+        <>
+          <Progress value={full.running.value} label={full.running.label} />
+          <p>寫好會整份換掉，所以下面先鎖住不能改。可以去做別的，不要關掉這一頁。</p>
+          <button type="button" className="btn small" onClick={full.stop}>
+            <IconStop size={16} /> 停止
+          </button>
+        </>
+      ) : paying !== null ? (
         <>
           <Progress value={paying} label={`${better?.name ?? ""} 正在聽，大約一分鐘。可以先改別的，不要關掉這一頁`} />
           <button type="button" className="btn small" onClick={better!.stop}>
@@ -125,12 +170,13 @@ export default function FreeFix({ id, file, cues, second, onSecond, better, ask,
           </button>
         </>
       ) : !second ? (
-        <div className="actions">
-          <button type="button" className="btn primary" onClick={() => void hear()}>
-            <IconSparkle size={18} /> 開始
-          </button>
-          <small>先讓這台電腦用另一個程式再聽一遍，兩份給 Claude 對著改。聲音不會傳出去；可以先改別的，不要關掉這一頁。</small>
-        </div>
+        <>
+          <ol className="ways">
+            {way({ id: "free", name: "免費", how: "這台電腦用另一個程式再聽一遍，你訂閱的 Claude 改，要複製、貼上一次。聲音不會傳出去。", button: "用免費的", go: () => void hear(), main: true })}
+            {paidWays.map(way)}
+          </ol>
+          {note}
+        </>
       ) : prompt ? (
         <>
           {second.by && (
@@ -161,8 +207,14 @@ export default function FreeFix({ id, file, cues, second, onSecond, better, ask,
       ) : (
         !error && <p className="hint">正在準備要給 Claude 的內容…</p>
       )}
-      {paying === null && !hearing && upgrade}
-      {(error || better?.error) && <Alert kind="error">{error || better?.error}</Alert>}
+      {second && !full?.running && paying === null && !hearing && paidWays.length > 0 && (
+        <div className="ways-more">
+          <p>想更準，可以改用：</p>
+          <ol className="ways">{paidWays.map(way)}</ol>
+          {note}
+        </div>
+      )}
+      {(error || better?.error || full?.error) && <Alert kind="error">{error || better?.error || full?.error}</Alert>}
     </section>
   );
 }
