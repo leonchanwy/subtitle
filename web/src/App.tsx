@@ -6,9 +6,10 @@ import Home, { SLOGAN } from "./pages/Home";
 import { IconCheck, IconClapper, IconClock, IconFilm, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
-import { setRunState, useBusy, useListening, useRunState } from "./lib/busy";
+import { getRunState, setRunState, useBusy, useListening, useRunState } from "./lib/busy";
 import { useHistoryStatus } from "./lib/history";
-import { leftPremiere, premiereWorking, usePremiereName, usePremierePath } from "./lib/premiereTab";
+import { onClaimed } from "./lib/oneTab";
+import { leftPremiere, movedPremiere, premiereTabHas, premiereTabName, premiereWorking, usePremiereName, usePremierePath } from "./lib/premiereTab";
 import { useRecording } from "./lib/live/recorder";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
@@ -153,6 +154,24 @@ export default function App() {
     window.location.hash = "#/";
     await leavePremiere();
   }
+  // 面板又打開了一次同一份：這一頁停著等人就交給新的那一頁，關得掉就自己關掉。付費的在做，誰來要都不給
+  useEffect(
+    () =>
+      onClaimed({
+        has: premiereTabHas,
+        busy: (force) => getRunState() === "running" || (premiereWorking() && !force),
+        give: async () => {
+          (document.activeElement as HTMLElement | null)?.blur?.(); // 改到一半的那一句也算數
+          await new Promise((r) => setTimeout(r)); // 等畫面收下那一句
+          movedPremiere(premiereTabName());
+          flushSync(() => setPath("")); // 收掉的時候會再存一次
+          window.history.replaceState(null, "", "#/");
+          await (await import("./lib/leavePremiere")).handOver();
+          setTimeout(() => window.close(), 200);
+        },
+      }),
+    [],
+  );
   const menu = (
     <button className="icon-btn" aria-label="開啟選單" onClick={() => setMenuOpen((v) => !v)}>
       ☰

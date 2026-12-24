@@ -558,7 +558,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
       {problem && <Alert kind="error">{problem}</Alert>}
       {/* 一開始就看得到給它看哪一份：面板可能抓錯集 */}
       {notes && !waiting && !paid && notesBox}
-      {(busy || paid) && <p className="making-note">可以回 Premiere 剪片，{listens ? "好了面板會說。" : ""}這一頁和 Premiere 先不要關。</p>}
+      {(busy || paid) && <p className="making-note">可以回 Premiere 剪別條，{listens ? "好了面板會說。" : ""}這一頁和 Premiere 先不要關。</p>}
       {(busy || paid) && !listens && <NotifyLine short />}
       {!paid && !stuck && (problem ? meWay : (
         <button type="button" className="link-btn making-leave" onClick={leave}>

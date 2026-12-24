@@ -520,6 +520,53 @@ describe("從 Premiere 打開", () => {
     expect(line(1).value).toBe("我改到一半的");
   });
 
+  /** 假裝另一個分頁：收得到、也說得出話 */
+  const otherTab = () => {
+    const c = new BroadcastChannel("atsub.premiere-tab");
+    const heard: { ask?: string; from?: string; force?: boolean; to?: string; say?: string }[] = [];
+    c.onmessage = (e) => void heard.push(e.data);
+    return { c, heard };
+  };
+
+  it("面板又打開一次同一份：這一頁停著等人，就把改到一半的字存好、交給新的那一頁，自己收掉", async () => {
+    const close = vi.spyOn(window, "close").mockImplementation(() => {});
+    const { c, heard } = otherTab();
+    await openList();
+    line(1).focus();
+    await type(line(1), "打到一半");
+    c.postMessage({ ask: "別份的密碼", from: "乙", force: false });
+    await pause(100);
+    expect(heard.filter((m) => m.to)).toHaveLength(0); // 不是這一份：不關它的事
+    c.postMessage({ ask: panel.token, from: "乙", force: false });
+    await wait(() => heard.some((m) => m.say === "gone"));
+    expect(heard.filter((m) => m.to).map((m) => [m.to, m.say])).toEqual([["乙", "wait"], ["乙", "gone"]]);
+    expect(loadSession()).toBeNull();
+    expect(JSON.stringify(loadWork())).toContain("打到一半"); // 留在自動存檔：新的那一頁直接接著用
+    expect(await listHistory()).toHaveLength(0);
+    expect(text()).toContain("「EP42_full/精剪」在新的分頁打開了，去那一頁接著改。");
+    await wait(() => close.mock.calls.length === 1);
+    c.close();
+  });
+
+  it("另一個分頁的 AI 還在做：不從頭再來一次，請人去那一頁；找不到才在這裡重做", async () => {
+    const { c, heard } = otherTab();
+    const told: boolean[] = [];
+    c.onmessage = (e) => {
+      heard.push(e.data);
+      if (!e.data.ask) return;
+      told.push(e.data.force);
+      c.postMessage({ to: e.data.from, say: e.data.force ? "gone" : "busy" });
+    };
+    await open();
+    await wait(() => text().includes("在另一個分頁做到一半，AI 還沒改完"));
+    expect(loadSession()).toBeNull();
+    expect(panel.asked.filter((x) => x === "audio")).toHaveLength(0);
+    await press(button(/^找不到那一頁，在這裡重新做$/)[0]);
+    await wait(() => loadSession() !== null);
+    expect(told).toEqual([false, true]);
+    c.close();
+  });
+
   it("AI 還在做就按離開：問的是「先停在這裡」，不是「改過的字會留著」", async () => {
     ear.slow = true;
     ear.heard = say("今天我們去夜市", 0);
@@ -1955,7 +2002,8 @@ describe("從 Premiere 打開", () => {
         panel.claude = (p) => (got.push(p), new Promise((r) => (finish = () => r({ ok: true, text: "1|晚到的\n完" }))));
         panel.job = { ...JOB, notes: { title: "別集 剪輯腳本", text: "F- 小芳" } };
         await mine();
-        expect(text()).toContain("Claude 會一起看「別集 剪輯腳本」"); // 還在聽就看得到，抓錯集來得及拿掉
+        await wait(() => text().includes("Claude 會一起看「別集 剪輯腳本」")); // 還在聽就看得到，抓錯集來得及拿掉
+        expect(got).toHaveLength(0);
         await wait(() => text().includes("Claude 正在寫"));
         expect(container.querySelector(".ep-notes")).toBeNull();
         const old = finish;

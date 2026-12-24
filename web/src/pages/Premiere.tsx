@@ -6,10 +6,11 @@ import { IconFilm, IconReplay } from "../icons";
 import { getRunState } from "../lib/busy";
 import { pickedNotes } from "../lib/notes";
 import { LinkError, type PremiereLink, fetchAudio, fetchJob, linkFromHash, loadLink, loadSession, permission, resumeWork, saveLink, saveSession, workFromJob } from "../lib/premiereLink";
+import { claimTab } from "../lib/oneTab";
 import { downloadText } from "../lib/srt";
 import { hydrateWork, keepFile, loadWork, saveWork, savedSrt, videoKey, workName } from "../lib/work";
 
-type State = { step: "ask" | "audio"; name?: string } | { step: "stuck"; why: LinkError["why"]; text?: string };
+type State = { step: "ask" | "audio" | "elsewhere"; name?: string; paid?: boolean } | { step: "stuck"; why: LinkError["why"]; text?: string };
 
 /** Safari 不准 https 的網站連這台電腦，也不會問 */
 const onlySafari = () => /Safari\//.test(navigator.userAgent) && !/Chrom(e|ium)\/|Edg\//.test(navigator.userAgent);
@@ -20,7 +21,8 @@ export default function Premiere() {
   const [asking, setAsking] = useState(false);
   const turn = useRef(0);
 
-  const run = async () => {
+  /** force：另一個分頁還在做，也要改用這一頁 */
+  const run = async (force = false) => {
     const me = ++turn.current;
     const mine = () => me === turn.current;
     if (!link) return setState({ step: "stuck", why: "gone" });
@@ -31,6 +33,12 @@ export default function Premiere() {
     try {
       const job = await fetchJob(link);
       if (!mine()) return;
+      const got = await claimTab(link.token, force);
+      if (!mine()) return;
+      if (got === "busy") {
+        setAsking(false);
+        return setState({ step: "elsewhere", name: job.name, paid: force });
+      }
       setAsking(false);
       setState({ step: "audio", name: job.name });
       const file = await fetchAudio(link, job);
@@ -81,7 +89,20 @@ export default function Premiere() {
     <div>
       <PageHeader icon={<IconFilm size={24} />} title="在網頁改字幕" desc="從 Premiere 拿聲音和字幕過來，改好再放回去。" />
       <section className="card wizard-card" aria-label="連到 Premiere">
-        {state.step !== "stuck" ? (
+        {state.step === "elsewhere" ? (
+          <>
+            <Alert kind="info">
+              「{state.name}」在另一個分頁做到一半，{state.paid ? "用的是付費的，要等它做完，不然錢會白花" : "AI 還沒改完"}。去那一頁等就好，這一頁可以關掉。
+            </Alert>
+            {!state.paid && (
+              <div className="actions">
+                <button type="button" className="btn" onClick={() => void run(true)}>
+                  找不到那一頁，在這裡重新做
+                </button>
+              </div>
+            )}
+          </>
+        ) : state.step !== "stuck" ? (
           <>
             <p role="status" className="premiere-wait">
               <span className="spinner" aria-hidden /> {state.step === "audio" ? `正在拿「${state.name}」的聲音…` : "正在連到 Premiere…"}

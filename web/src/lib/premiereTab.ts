@@ -15,6 +15,14 @@ export function premiereTabName(): string {
     return "";
   }
 }
+/** 這個分頁做的是不是面板的這一份 */
+export function premiereTabHas(token: string): boolean {
+  try {
+    return (JSON.parse(sessionStorage.getItem(PREMIERE_TAB) ?? "null") as { token?: unknown } | null)?.token === token;
+  } catch {
+    return false;
+  }
+}
 /** 走到哪：從一打開到放好，最上面都是同一條（App.tsx 畫，Transcribe.tsx 說） */
 export type PremiereStep = { label: string; state: "done" | "now" | "next" | "warn"; note?: string };
 const NONE: PremiereStep[] = [];
@@ -33,5 +41,8 @@ export const premiereWorking = (now?: boolean): boolean => (now === undefined ? 
 /** 剛離開的那一支：平常的首頁說一次怎麼回來 */
 let left = "";
 export const leftPremiere = (name?: string): string => (name === undefined ? left : (left = name));
+/** 搬到新的分頁去了的那一支 */
+let moved = "";
+export const movedPremiere = (name?: string): string => (name === undefined ? moved : (moved = name));
 
 export const usePremiereName = (): string => useSyncExternalStore((f) => (watchers.add(f), () => void watchers.delete(f)), premiereTabName);

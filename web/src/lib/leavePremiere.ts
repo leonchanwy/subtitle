@@ -29,3 +29,11 @@ export async function leavePremiere(): Promise<void> {
   if (kept) clearWork();
   keepFile(null);
 }
+
+/** 同一份在新的分頁打開了：存好就放手，字留在自動存檔，新的那一頁直接接著用 */
+export async function handOver(): Promise<void> {
+  await workSaved();
+  saveSession(null);
+  forgetLink();
+  keepFile(null);
+}
