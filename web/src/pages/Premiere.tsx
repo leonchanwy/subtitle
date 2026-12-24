@@ -80,7 +80,7 @@ export default function Premiere() {
             </p>
             {asking && (
               <Alert kind="info">
-                網址下面跳出小視窗，問能不能<strong>連到這台電腦上的其他程式</strong>：按<strong>「允許」</strong>。只會問這一次。聲音和字幕只在你的電腦裡走，不會傳到網路上。
+                網址下面跳出小視窗，問能不能<strong>連到這台電腦上的其他程式</strong>：按<strong>「允許」</strong>。只會問這一次。聲音只在你的電腦裡走，不會傳到網路上；字幕的文字只有請 Claude 的時候才傳給它。
               </Alert>
             )}
           </>
@@ -94,7 +94,7 @@ export default function Premiere() {
         ) : state.why === "asked" ? (
           <>
             <Alert kind="warn">
-              剛才還沒有按到「允許」。按「再試一次」，網址下面跳出小視窗時按<strong>「允許」</strong>。聲音和字幕只在你的電腦裡走。
+              剛才還沒有按到「允許」。按「再試一次」，網址下面跳出小視窗時按<strong>「允許」</strong>。聲音只在你的電腦裡走。
             </Alert>
             <div className="actions">{again}</div>
           </>

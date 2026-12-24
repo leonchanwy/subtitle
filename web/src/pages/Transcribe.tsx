@@ -98,7 +98,7 @@ import { HIGHLIGHTS_FROM, type Highlight, linesIn } from "../lib/pipeline/highli
 import { speechTimes } from "../lib/pipeline/speechTimes";
 import { type Output, defaultOutput, isOutput, lastTranslation, loadOutput, outLang, outputName, presetFor, saveOutput, writingFor } from "../lib/output";
 import OutputPick from "./OutputPick";
-import { forgetAsked } from "./AskClaude";
+import { AskClaudeNote, forgetAsked } from "./AskClaude";
 import SuspectHelper from "./SuspectHelper";
 import PremiereBack, { usePremiere } from "./PremiereBack";
 import FreeFix from "./FreeFix";
@@ -2056,6 +2056,7 @@ export default function Transcribe() {
       )}
       <Stepper steps={steps} step={step} reachable={running || translating ? 0 : reachable} doneUpTo={result ? 1 : 0} onGo={go} />
       <WorkAlert />
+      <AskClaudeNote />
       {running && trouble && (
         <Alert kind="warn">{trouble === "offline" ? "現在連不上 AI 服務，請看一下網路。" : "AI 服務現在很忙。"}會自己一直再試（最多約 15 分鐘），不用重按，也不會重複收錢。</Alert>
       )}

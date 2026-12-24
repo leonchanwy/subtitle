@@ -5,7 +5,7 @@ import { Alert, openApp } from "../components";
 import { IconCheck, IconDownload, IconSparkle } from "../icons";
 import { claudeLink } from "../lib/claudeClips";
 import type { Cue } from "../lib/pipeline/highlights";
-import { askPanel } from "../lib/premiereLink";
+import { dropPanelAsk, failPanelAsk, holdPanelAsk, panelAsk, showPanelAsk, startPanelAsk, useHiddenAsks, usePanelAsk } from "../lib/panelAsk";
 import { usePanelClaude } from "../lib/usePanelClaude";
 
 /** 請 Claude 挑的時候，那一份字幕長怎樣：等回答的時候人可能又改了字、換了頁 */
@@ -30,9 +30,10 @@ function keep() {
 export const forgetAsked = (id: string) => {
   asked.delete(id);
   keep();
+  dropPanelAsk(id);
 };
-/** 已經請了 Claude，還沒把回答貼回來 */
-export const hasAsked = (id: string) => asked.has(id);
+/** 已經請了 Claude，還沒把回答貼回來；或面板正在幫忙問 */
+export const hasAsked = (id: string) => asked.has(id) || !!panelAsk(id);
 
 export default function AskClaude<C extends Cue>({ id, cues, label, go = label, start, prompt, take, busy, compact, children }: {
   /** 哪一份字幕、挑什麼 */
@@ -58,38 +59,49 @@ export default function AskClaude<C extends Cue>({ id, cues, label, go = label, 
   const [typing, setTyping] = useState(false);
 
   const panel = usePanelClaude();
-  /** 直接問：什麼時候開始等的 */
-  const [since, setSince] = useState<number | null>(null);
+  /** 直接問的那一件；按鈕離開畫面、換一步再回來都還在（lib/panelAsk.ts） */
+  const now = usePanelAsk(id);
+  useEffect(() => showPanelAsk(id), [id]);
   /** 直接問沒有成：給一條路改回複製貼上 */
   const [byHand, setByHand] = useState(false);
   const [failed, setFailed] = useState("");
-  const wait = useRef<AbortController | null>(null);
-  // 離開這一頁就不等了；面板會留著寫好的，回來再按就拿到
-  useEffect(() => () => wait.current?.abort(), []);
-  async function direct() {
-    if (!panel || wait.current) return;
-    const me = (wait.current = new AbortController());
-    const before = cues;
+  function direct() {
+    if (!panel || (now && !now.failed)) return;
     setFailed("");
-    setSince(Date.now());
     try {
-      const text = await askPanel(panel, prompt(), me.signal);
-      if (!me.signal.aborted) latest.current(text, before);
+      startPanelAsk(id, panel, go, prompt(), cues);
     } catch (e) {
-      if (!me.signal.aborted) setFailed((e as Error).message);
-    } finally {
-      if (wait.current === me) wait.current = null;
-      if (!me.signal.aborted) setSince(null);
+      setFailed((e as Error).message);
     }
   }
   // 等的時候字幕可能又改過：收下答案要用現在的 take，不是按下去那時候的
   const latest = useRef(take);
   latest.current = take;
+  function accept() {
+    const a = panelAsk(id);
+    if (a?.text === undefined) return;
+    try {
+      if (latest.current(a.text, a.before as C[])) dropPanelAsk(id);
+      else holdPanelAsk(id);
+    } catch (e) {
+      const why = (e as Error).message;
+      failPanelAsk(id, /複製|貼/.test(why) ? "Claude 這次的回答用不了。" : why); // 沒有人貼，不要叫人重新貼
+    }
+  }
+  const arrived = now?.text !== undefined && !now.held;
+  useEffect(() => {
+    if (!arrived || busy) return;
+    // 人在別的分頁的時候，瀏覽器不讓網頁問「要換掉嗎」，會直接當成不要：等他回來再收
+    if (!document.hidden) return accept();
+    const back = () => !document.hidden && accept();
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, [arrived, busy]); // eslint-disable-line react-hooks/exhaustive-deps
   const started = useRef(false);
   useEffect(() => {
-    if (!panel || !start || started.current || askedNow) return;
+    if (!panel || !start || started.current || askedNow || now) return;
     started.current = true;
-    void direct();
+    direct();
   }, [panel, start]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** 先複製再打開：指令很長，多半要人自己貼 */
@@ -123,22 +135,41 @@ export default function AskClaude<C extends Cue>({ id, cues, label, go = label, 
   const typeBox = typing && <textarea autoFocus rows={2} value="" placeholder="在這裡按 Ctrl+V（Mac 按 ⌘V）" aria-label="Claude 的回答" onChange={(e) => answer(e.target.value)} />;
   // 看一遍的時候空白鍵、Enter 是給播放用的：按完不要把焦點留在這裡
   const stay = (e: { preventDefault(): void }) => e.preventDefault();
+  const wrong = failed || now?.failed;
   if (panel && !byHand && !askedNow)
     return (
       <div className={compact ? "ask-claude compact direct" : "ask-claude direct"}>
-        {since === null ? (
-          <button type="button" className={compact ? "btn" : "btn primary"} onMouseDown={stay} onClick={() => void direct()} disabled={busy}>
-            <IconSparkle size={18} />
-            {failed ? "再試一次" : go}
-          </button>
+        {now && now.text === undefined && !now.failed ? (
+          <Waiting since={now.since} />
+        ) : now?.text !== undefined ? (
+          <>
+            <button type="button" className={compact ? "btn" : "btn primary"} onMouseDown={stay} onClick={accept} disabled={busy}>
+              <IconCheck size={18} />
+              收下 Claude 寫好的
+            </button>
+            <button type="button" className="link-btn" onMouseDown={stay} onClick={() => dropPanelAsk(id)}>
+              不要了
+            </button>
+          </>
         ) : (
-          <Waiting since={since} />
+          <button type="button" className={compact ? "btn" : "btn primary"} onMouseDown={stay} onClick={direct} disabled={busy}>
+            <IconSparkle size={18} />
+            {wrong ? "再試一次" : go}
+          </button>
         )}
-        {since === null && !failed && <small>不用複製貼上，用公司的 Claude 額度。{compact ? null : "字幕的文字會傳給 Claude。"}</small>}
-        {failed && (
+        {!now && !wrong && <small>不用複製貼上，用公司的 Claude 額度。{compact ? null : "字幕的文字會傳給 Claude。"}</small>}
+        {wrong && (
           <Alert kind="error">
-            {failed}{" "}
-            <button type="button" className="link-btn" onMouseDown={stay} onClick={() => setByHand(true)}>
+            {wrong}{" "}
+            <button
+              type="button"
+              className="link-btn"
+              onMouseDown={stay}
+              onClick={() => {
+                dropPanelAsk(id);
+                setByHand(true);
+              }}
+            >
               改用複製貼上
             </button>
           </Alert>
@@ -212,10 +243,27 @@ function Waiting({ since }: { since: number }) {
   return (
     <p className="ask-waiting">
       <span className="spinner" aria-hidden="true" />
-      <span role="status">Claude 正在寫，整集大約要幾分鐘。可以先看字幕，不要關掉這一頁。</span>
+      <span role="status">Claude 正在寫，整集大約要幾分鐘。可以先做別的，不要關掉這一頁。</span>
       <span className="ask-time">
         {Math.floor(sec / 60)}:{String(sec % 60).padStart(2, "0")}
       </span>
     </p>
+  );
+}
+
+/** 按鈕不在畫面上的（去看一遍、去下一步了）：說還在寫、寫好了要回哪裡收 */
+export function AskClaudeNote() {
+  const hidden = useHiddenAsks();
+  if (!hidden.length) return null;
+  return (
+    <div className="ask-note" role="status">
+      {hidden.map(({ id, ask }) => (
+        <p key={id}>
+          {ask.text === undefined && !ask.failed && <span className="spinner" aria-hidden="true" />}
+          「{ask.name}」{ask.failed ? "沒有做成" : ask.text === undefined ? "還在寫" : "寫好了，還沒放進字幕"}
+          {(ask.failed || ask.text !== undefined) && "，回到剛才按的地方就看得到"}。
+        </p>
+      ))}
+    </div>
   );
 }

@@ -11,6 +11,7 @@ import { type Progress as Hearing, listen } from "../lib/sense/listen";
 import { findModel, hasModel } from "../lib/sense/store";
 import type { ChunkResult } from "../lib/transcribe";
 import AskClaude, { forgetAsked } from "./AskClaude";
+import { dropPanelAsk, panelAsk } from "../lib/panelAsk";
 import { usePanelClaude } from "../lib/usePanelClaude";
 
 const HAN = /\p{Script=Han}/u;
@@ -51,10 +52,12 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
   const [hearing, setHearing] = useState<Hearing | null>(null);
   /** 從 Premiere 來、面板接得到 Claude：不用複製貼上 */
   const direct = !!usePanelClaude();
-  /** 這次打開之後按過做法：聽好了直接請 Claude 改，不用再按 */
-  const [chosen, setChosen] = useState(false);
+  /** 按了一個做法、那時候聽到哪一份：聽到新的才直接請 Claude 改。只是去存 key、按了停止，不能自己開始 */
+  const [chosen, setChosen] = useState<{ had: ChunkResult | null } | null>(null);
   const paying = better?.paying ?? null;
-  const [prompt, setPrompt] = useState("");
+  /** of：這份指令是照哪一次聽的做的。換成花錢聽的那一刻，舊的還在，不能拿去問 */
+  const [made, setMade] = useState<{ of: ChunkResult; text: string } | null>(null);
+  const prompt = made && made.of === second ? made.text : "";
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const ear = useRef<AbortController | null>(null);
@@ -69,9 +72,10 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
   // 聽好了就把要給 Claude 的先準備好：按下去才準備，瀏覽器會不讓複製
   useEffect(() => {
     if (!second || done) return;
-    setPrompt("");
+    const of = second;
+    setMade(null);
     void ask().then(
-      (p) => alive.current && setPrompt(p),
+      (text) => alive.current && setMade({ of, text }),
       (e: unknown) => alive.current && setError((e as Error)?.message ?? String(e)),
     );
   }, [second, done]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -123,7 +127,8 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
           // 前一個做法的錯誤不要留著，不然看不出這一次怎麼了
           setError("");
           onStart?.();
-          setChosen(true);
+          setChosen({ had: second });
+          if (panelAsk(id)?.failed) dropPanelAsk(id);
           w.go();
         }}
       >
@@ -196,7 +201,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, bet
             cues={cues}
             label="複製，打開 Claude"
             go="請 Claude 改"
-            start={chosen}
+            start={!!chosen && second !== chosen.had}
             prompt={() => prompt}
             busy={saving}
             take={(text) => {

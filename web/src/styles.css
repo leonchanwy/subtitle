@@ -3539,6 +3539,7 @@ button.watch-line:hover {
   font-size: 1.05rem;
 }
 .ask-waiting .spinner,
+.ask-note .spinner,
 .premiere-wait .spinner {
   border-color: var(--border);
   border-top-color: var(--accent);
@@ -3585,6 +3586,19 @@ button.watch-line:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+.ask-note {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.ask-note p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
 }
 .ask-time {
   font-variant-numeric: tabular-nums;
