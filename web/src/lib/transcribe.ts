@@ -71,6 +71,8 @@ export type ProviderDef = {
   /** 能標出笑聲等聲音事件 */
   soundEvents?: boolean;
   needsEndpoint?: boolean;
+  /** 那家公告的停用日（UTC）。到那天就不再列出、不再自動選，也不再送 */
+  retiresOn?: string;
   note: string;
   buildRequest: (o: TranscribeOptions, chunk: Blob) => Promise<{ url: string; init: RequestInit }>;
   parse: (json: unknown) => ChunkResult;
@@ -445,8 +447,10 @@ export const PROVIDERS: ProviderDef[] = [
     chunkSec: 600,
     supportsPrompt: true,
     supportsTerms: false,
+    retiresOn: "2027-02-26",
     note: "OpenAI 公告 whisper-1 在 2027 年 2 月 26 日停用。新的 GPT Transcribe 沒有逐字時間，不能當主稿，但可以當第三家，只重聽前兩家有分歧的片段。",
     async buildRequest(o, chunk) {
+      if (isRetired(this)) throw new TranscribeError(WHISPER1_ENDED); // 停用前做到一半、之後才接著做的
       const lang = o.language === "yue" ? "zh" : singleLanguage(o.language);
       return {
         url: "https://api.openai.com/v1/audio/transcriptions",
@@ -456,6 +460,16 @@ export const PROVIDERS: ProviderDef[] = [
     parse: parseWhisper,
   },
 ];
+
+/** 這家的轉錄已經停用了 */
+export function isRetired(p: ProviderDef, now = Date.now()): boolean {
+  return !!p.retiresOn && now >= Date.parse(p.retiresOn);
+}
+
+/** OpenAI 沒有另一個會給逐字時間的模型；Groq 跑的是同一系列的 Whisper，格式一樣、也比較便宜 */
+const INSTEAD = "請填 Groq 的 key（同一系列的 Whisper，一小時約 US$0.11，原本是 US$0.36），或填 ElevenLabs 的 key（最準）。";
+export const WHISPER1_ENDING = `OpenAI 的轉錄（whisper-1）在 2027 年 2 月 26 日停用，之後只有 OpenAI 的 key 就不能轉錄。${INSTEAD}`;
+export const WHISPER1_ENDED = `OpenAI 的轉錄（whisper-1）已經停用，OpenAI 的 key 只能用來寫字幕和校對。${INSTEAD}`;
 
 export function getProvider(id: ProviderId): ProviderDef {
   return PROVIDERS.find((p) => p.id === id)!;

@@ -488,6 +488,27 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(button("重新做一次")!.disabled).toBe(true);
   }, 30000);
 
+  it("只有 OpenAI 的 key：停用前可以做，先提醒；停用後不能開始，說清楚要換哪一家；加了 Groq 就可以", async () => {
+    mockApis();
+    await toStep3();
+    await act(async () => (["elevenlabs", "google", "anthropic"] as const).forEach((k) => setKey(k, "")));
+    expect(button("開始做字幕")!.disabled).toBe(false);
+    expect(container.textContent).toContain("在 2027 年 2 月 26 日停用");
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-03-01"));
+    try {
+      await act(async () => setKey("openai", "sk-again"));
+      expect(button("開始做字幕")!.disabled).toBe(true);
+      expect(container.textContent).toContain("已經停用");
+      expect(container.querySelector(".need-key")!.textContent).toContain("ElevenLabs");
+      await act(async () => setKey("groq", "gsk-x"));
+      expect(button("開始做字幕")!.disabled).toBe(false);
+      expect(container.textContent).not.toContain("已經停用");
+    } finally {
+      now.mockRestore();
+      setKey("groq", "");
+    }
+  }, 30000);
+
   it("中途停住：再按開始接著做，不再付轉錄費；沒寫成的句子可以只補那幾句；補人名只重寫字幕", async () => {
     const calls = mockApis();
     const real = globalThis.fetch;
