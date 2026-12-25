@@ -1,5 +1,5 @@
 // 影音轉字幕：音訊切段、各家服務的請求格式與回應解析、斷句成 SRT
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { encodeWav, findCutPoints, splitToChunks } from "../lib/audio";
 import {
   type ProviderId,
@@ -10,6 +10,7 @@ import {
   cuesToSrt,
   getProvider,
   isMostlyCjk,
+  isRetired,
   parseTerms,
   transcribeChunks,
 } from "../lib/transcribe";
@@ -134,6 +135,16 @@ describe("各家服務的請求格式", () => {
     const p = getProvider("openai");
     const { init } = await p.buildRequest({ ...opts, language: "yue", model: "whisper-1" }, new Blob(["x"]));
     expect((init.body as FormData).get("language")).toBe("zh");
+  });
+
+  it("OpenAI whisper-1：停用日前照常；到了那天不再送出，說清楚換哪一家", async () => {
+    const p = getProvider("openai");
+    expect(isRetired(p, Date.parse("2027-02-25T23:59:59Z"))).toBe(false);
+    expect(isRetired(p, Date.parse("2027-02-26T00:00:00Z"))).toBe(true);
+    expect(isRetired(getProvider("groq"), Date.parse("2030-01-01"))).toBe(false);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-03-01"));
+    await expect(p.buildRequest({ ...opts, model: "whisper-1" }, new Blob(["x"]))).rejects.toThrow("Groq");
+    now.mockRestore();
   });
 
   it("Azure 網址檢查", () => {

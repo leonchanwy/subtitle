@@ -82,6 +82,9 @@ import {
   type TranscribeOptions,
   LANGUAGES,
   PROVIDERS,
+  WHISPER1_ENDED,
+  WHISPER1_ENDING,
+  isRetired,
   TranscribeError,
   chunksFor,
   getProvider,
@@ -359,7 +362,7 @@ export default function Transcribe() {
   const [jump, setJump] = useState<{ i: number; n: number } | undefined>(undefined);
   const toTrad = useToTraditional();
   const kind: VideoKind = preset.kind;
-  const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v), "elevenlabs"));
+  const [providerId, setProviderId] = useState<ProviderId>(() => stored<ProviderId>(PROVIDER_KEY, (v) => PROVIDERS.some((p) => p.id === v && !isRetired(p)), "elevenlabs"));
   // 進階設定裡選的轉錄服務（沒選過就是 ElevenLabs）；實際用哪家見下面的 provider
   const chosenProvider = getProvider(providerId);
   const [chosenModel, setModel] = useState(chosenProvider.models[0].id);
@@ -542,7 +545,7 @@ export default function Transcribe() {
   }, [file]);
 
   const endpoint = keys.azureEndpoint;
-  const hasKeyFor = (p: ProviderDef) => !!keys[p.keyId] && (!p.needsEndpoint || !!endpoint);
+  const hasKeyFor = (p: ProviderDef) => !isRetired(p) && !!keys[p.keyId] && (!p.needsEndpoint || !!endpoint);
   // 主稿：選的那家沒有 key 就自動換有 key 的（ElevenLabs 最準，再來 Gemini Transcribe），剪輯不用自己選
   const mainId = hasKeyFor(chosenProvider) ? providerId : (MAIN_ORDER.find((id) => hasKeyFor(getProvider(id))) ?? providerId);
   const provider = getProvider(mainId);
@@ -591,6 +594,8 @@ export default function Transcribe() {
         ? "只有 OpenAI 的 key 也可以：這次轉錄、斷句、校對都用它。"
         : `${chosenProvider.short} 還沒填 key，這次改用 ${provider.short} 轉錄${providerId === "elevenlabs" ? "，錯字會多一些；填了 ElevenLabs 的 key 最準" : ""}。`
       : null,
+    mainId === "openai" && canTranscribe ? WHISPER1_ENDING : null,
+    !canTranscribe && !!keys.openai && isRetired(getProvider("openai")) ? WHISPER1_ENDED : null,
     mode === "opus" && !lackAi ? (picked.note ?? null) : null,
     lackAi && canTranscribe ? "先不填也可以開始：這次只轉錄、依停頓斷句，沒有 AI 幫你校對。" : null,
     mode === "opus" && effectiveMode === "rule" && !lackAi ? "還沒填 Claude 的 key，這次先用依停頓斷句；填了就會交給 Claude Opus 校對。" : null,
@@ -2167,7 +2172,7 @@ export default function Transcribe() {
     .join(" · ");
 
   const recommended = PROVIDERS.filter((p) => p.recommended).sort((a, b) => RECOMMENDED_ORDER.indexOf(a.id) - RECOMMENDED_ORDER.indexOf(b.id));
-  const others = PROVIDERS.filter((p) => !p.recommended);
+  const others = PROVIDERS.filter((p) => !p.recommended && !isRetired(p));
 
   return (
     <ClaudeDoor link={premiere?.session ?? null}>

@@ -567,7 +567,9 @@ CCY 長影片改成「邊聽邊寫」（`pipeline/compose.ts`）：把聲音（�
   - whisper-1 的逐字時間中間沒有停頓，原本會黏成長句。現在用它自己分的句子（`Word.lineStart`，`transcribe.ts` 的 `markLineStarts`）：CCY 照它切，一般影片只當加分（`presets.ts` 的 `OWN_LINE`）。
   - 兩集整集和定稿比（只看斷句，沒有請 AI 寫）：斷點 F 56.2／52.2 → 76.2／77.7。六段一分鐘的節目短片走完整流程：斷點 58.5 → 76.0（ElevenLabs＋OpenAI 是 76.2），字差 10.2%（ElevenLabs＋OpenAI 是 11.4%，六分鐘的樣本，當作一樣準）。
   - 少了什麼：分不出是誰在講話、沒有笑聲這類聲音事件。
-  - **whisper-1 在 2027-02-26 停用**。到時 OpenAI 如果還沒有會給逐字時間的模型，只有 OpenAI 的 key 就不能轉錄，要再填一把 ElevenLabs 或 Gemini 的 key。
+  - **whisper-1 在 2027-02-26 停用**，OpenAI 沒有另一個會給逐字時間的模型（2026-12-25 查過官方文件，客服 12-13 也這樣回）。網站到那天自動不再用它（`transcribe.ts` 的 `retiresOn`），之前先提醒去填 Groq 或 ElevenLabs 的 key。
+  - 建議換成 Groq 的 `whisper-large-v3`：同一系列、同樣的格式和句子切法，一小時 US$0.111（whisper-1 是 0.36）。**還沒有用真的節目比過兩家的逐字時間**，要花一點 API 費才能比。
+  - OpenAI 如果出了會給逐字時間的模型，改 `openai` 那一項的 `models` 和 `retiresOn` 就可以。
 - 一把轉錄的 key 都沒有，才不能開始。
 
 和分步流程比，同一段 5 分鐘（分步沒有跑過整集，照 5 分鐘實測換算一集約 US$4.2）：
