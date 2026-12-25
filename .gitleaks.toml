@@ -1,0 +1,12 @@
+# 金鑰掃描（.github/workflows/check.yml）的設定：用內建的規則，下面是確認過的誤報。
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "測試用的假 key、假密碼"
+regexTarget = "secret"
+regexes = ['''^sk_test_1234567890$''', '''^(0123456789abcdef)+$''']
+
+[[allowlists]]
+description = "聽寫模型的雜湊，不是金鑰"
+paths = ['''^web/src/lib/sense/model\.json$''']
