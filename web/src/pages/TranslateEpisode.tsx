@@ -5,6 +5,7 @@ import { Alert, CopyButton, Field, NeedKeys, PageHeader, Progress, Result, RowPi
 import { IconGlobe } from "../icons";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
+import { startPaid } from "../lib/busy";
 import { PRICES_CHECKED, formatUsd, translateLinesCost } from "../lib/cost";
 import { loadGlossary } from "../lib/glossary";
 import { recordTranslate } from "../lib/history";
@@ -79,7 +80,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   const output = rowsMode(rows);
   const [downloaded, setDownloaded] = useState(!!initial?.reopenedAt);
   const abort = useRef<AbortController | null>(null);
-  useLeaveWarning(translated && !downloaded);
+  useLeaveWarning(running || (translated && !downloaded));
   const toTrad = useToTraditional();
 
   const used = normalizePresetId(preset) ?? "ccy-long";
@@ -104,6 +105,8 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
     const ctrl = new AbortController();
     abort.current = ctrl;
     setRunning(true);
+    const finish = startPaid("translate");
+    let ok = false;
     try {
       const opts = {
         apiKey,
@@ -118,6 +121,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
         onProgress: (d: number, t: number) => setProgress(t ? d / t : 1),
       };
       const r = onlyStale ? await retranslateStale(lines, opts) : await translateLines(lines, opts);
+      ok = !r.fatalError && !r.failures.length;
       setLines(r.lines);
       setFlags(r.flags);
       setTranslated(true);
@@ -133,6 +137,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
     } catch (e) {
       setError(friendlyError(e, provider));
     } finally {
+      finish(ok);
       setRunning(false);
       abort.current = null;
     }

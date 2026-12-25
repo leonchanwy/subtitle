@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { IconGlobe } from "../icons";
+import { startPaid } from "../lib/busy";
 import { translateCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import {
@@ -75,6 +76,8 @@ function standardOptions(subs: Subtitle[], langs: SpokenLang[] | undefined, styl
 }
 
 const failed = (v?: string) => !v || v.startsWith("[翻譯失敗]") || v.startsWith("[翻譯缺失]") || v.startsWith("[Translation") || v === "[System Error]";
+
+const countFailed = (trans: Translation[]) => trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length;
 
 const ICONS: Record<BatchStatus["status"], string> = { pending: "⏳", running: "🔄", success: "✅", failed: "❌" };
 
@@ -169,7 +172,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
   const [layout, setLayout] = useState<{ rows: string[]; ccy: boolean } | null>(null);
   const abort = useRef<AbortController | null>(null);
   const [downloaded, setDownloaded] = useState(!!reopen);
-  useLeaveWarning(!!result && !downloaded);
+  useLeaveWarning(running || (!!result && !downloaded));
   // 從「紀錄」打開：語言和選項回到當時的設定，重新翻譯時也一樣
   useEffect(() => {
     if (!reopen) return;
@@ -234,6 +237,8 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     const ctrl = new AbortController();
     abort.current = ctrl;
     setRunning(true);
+    const finish = startPaid("translate");
+    let ok = false;
     const t0 = performance.now();
     try {
       const langs = handoff?.file === file ? handoff?.langs : undefined;
@@ -261,11 +266,13 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
       void recordTranslate(done, `${provider} ${model}`, handoff?.preset).catch(() => {});
       setDownloaded(false);
       setLayout(null);
+      ok = !fatalError && !countFailed(trans);
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);
       else setNotice(`完成，共 ${subs.length} 條，花了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒。`);
     } catch (e) {
       setError(friendlyError(e, provider));
     } finally {
+      finish(ok);
       setRunning(false);
       abort.current = null;
     }
@@ -279,7 +286,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
   const canColor = !!result && [result.lang1, result.lang2].includes(MS);
   const color = canColor && lay?.ccy ? CCY_COLOR : undefined;
   const output = useMemo(() => (result && lay ? formatSrtRows(result.subs, result.trans, lay.rows, color) : ""), [result, lay, color]);
-  const failedCount = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
+  const failedCount = result ? countFailed(result.trans) : 0;
   // 交片前檢查：中文一行、馬來文一行（華馬混講用合併後的結果）；翻譯失敗的那行不檢查
   const checkCues = useMemo<CheckCue[]>(() => {
     if (!result?.standard) return [];

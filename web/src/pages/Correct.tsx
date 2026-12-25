@@ -2,6 +2,7 @@ import { isCcy } from "../lib/presets";
 import { useRef, useState } from "react";
 import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { IconSpell } from "../icons";
+import { startPaid } from "../lib/busy";
 import { correctCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, friendlyError } from "../lib/llm";
@@ -29,7 +30,7 @@ export default function Correct() {
   const [cues, setCues] = useState<CorrectedCue[] | null>(reopen?.data.cues ?? null);
   const stats = useSrtStats(file);
   const [downloaded, setDownloaded] = useState(!!reopen);
-  useLeaveWarning(!!cues && !downloaded);
+  useLeaveWarning(running || (!!cues && !downloaded));
   const systemChars = systemPrompt(terms.split("\n").map((t) => t.trim()).filter(Boolean)).length;
   const costFor = (m: string) => (s: { lines: number; chars: number }) => correctCost(m, s, systemChars);
   const [edits, setEdits] = useState<Record<string, string>>(reopen?.data.edits ?? {});
@@ -54,14 +55,18 @@ export default function Correct() {
     abort.current = ctrl;
     setRunning(true);
     setProgress(0);
+    const finish = startPaid("correct");
+    let ok = false;
     try {
       const r = await correctAll(provider, apiKey, model, srt, termList(), setProgress, ctrl.signal);
       setCues(r.cues);
       setDownloaded(false);
       record(r.cues, {});
+      ok = true;
     } catch (e) {
       setError(friendlyError(e, provider));
     } finally {
+      finish(ok);
       setRunning(false);
     }
   }

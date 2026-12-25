@@ -475,6 +475,9 @@ export function setPendingOpen(e: HistoryEntry | null) {
   pendingOpen = e;
 }
 
+/** 有沒有要在這個工具打開、還沒取走的（只看，不取） */
+export const hasPendingOpen = (tool: Tool): boolean => pendingOpen?.tool === tool;
+
 export function takePendingOpen<K extends HistoryData["kind"]>(tool: K): (HistoryEntry & { data: Extract<HistoryData, { kind: K }> }) | null {
   const e = pendingOpen;
   if (!e || e.tool !== tool || e.data?.kind !== tool) return null;
