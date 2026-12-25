@@ -50,7 +50,12 @@ export function parseSrt(raw: string): Subtitle[] {
   if (matches.length === 0) {
     throw new Error("無法解析 SRT 檔案，請確認檔案格式正確。");
   }
-  return matches;
+  return uniqueIds(matches, "id");
+}
+
+/** 兩個 SRT 接在一起時編號會重複。翻譯、手動修改都用編號認句子，重複的會拿到別句的字：整份重新編號 */
+export function uniqueIds<K extends string, T extends Record<K, string>>(rows: T[], key: K): T[] {
+  return new Set(rows.map((r) => r[key])).size === rows.length ? rows : rows.map((r, i) => ({ ...r, [key]: String(i + 1) }));
 }
 
 export const FAIL_MARKER_ZH = "[翻譯失敗]";

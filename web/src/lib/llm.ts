@@ -176,7 +176,7 @@ export function isAuthError(e: unknown): boolean {
     s.includes("invalid x-api-key") ||
     s.includes("invalid api key") ||
     s.includes("incorrect api key") ||
-    s.includes("401") ||
+    /\b401\b/.test(s) || // 「14010 tokens」不是 key 的問題
     (e as { status?: number })?.status === 401
   );
 }

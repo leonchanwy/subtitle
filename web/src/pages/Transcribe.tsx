@@ -610,7 +610,7 @@ export default function Transcribe() {
   const rules = useMemo(() => glossaryRules(glossary, mergeTerms(episodeNames(names), scriptTerms)), [glossary, names, scriptTerms]);
   // 送給轉錄服務的名單：這集人名排最前面、再來是腳本確認的詞，名單有上限時先截掉後面的
   const sttTerms = useMemo(() => mergeTerms([...episodeNames(names), ...scriptTerms], rules.terms), [names, scriptTerms, rules]);
-  const brandNames = useMemo(() => glossaryEntries(glossary).filter((e) => e.group === "brands").map((e) => e.zh), [glossary]);
+  const brandNames = useMemo(() => [...new Set(glossaryEntries(glossary).filter((e) => e.group === "brands").map((e) => e.zh))], [glossary]);
   function setOut(o: Output) {
     setOutState(o);
     saveOutput(presetId, o);

@@ -87,7 +87,7 @@ describe.each([
       expect(b.model).toBe("gpt-5.2");
       expect(b.temperature).toBe(0.1);
       expect(b.reasoning_effort).toBe("none");
-      expect(b.max_completion_tokens).toBe(4000);
+      expect(b.max_completion_tokens).toBe(16000);
       expect(b.response_format.type).toBe("json_schema");
       expect(b.messages[0].role).toBe("system");
     } else {

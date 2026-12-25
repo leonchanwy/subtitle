@@ -55,6 +55,7 @@ cd web
 npm install
 npm run dev      # http://localhost:5173
 npm test         # 單元測試、和原本 Python 版的比對、介面測試
+npm run check    # 型別、測試、打包一次跑完（不下載辨識模型）
 npm run build    # 輸出到 web/dist
 ```
 

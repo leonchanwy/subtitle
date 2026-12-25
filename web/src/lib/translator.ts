@@ -37,7 +37,8 @@ import {
   zhmsSystemPrompt,
 } from "./zhms";
 
-export const MAX_TOKENS = 4000;
+// 推理模型的思考也算在裡面，4000 會用在思考上、翻譯寫到一半就斷。這是上限，沒用到的不收錢
+export const MAX_TOKENS = 16000;
 export const TEMPERATURE = 0.1;
 export const BATCH_SIZE = 30;
 export const LANGUAGE_OPTIONS = ["繁體中文", "英文", "日文", "馬來語", "廣東話口語", "德文"];
@@ -239,7 +240,7 @@ async function callOpenAI(opts: TranslateOptions, messages: { role: "system" | "
       model: opts.model,
       messages,
       response_format: format,
-      max_completion_tokens: MAX_TOKENS,
+      max_completion_tokens: reasoning ? MAX_TOKENS : 4000, // 舊的模型上限只有 4096
     };
     if (reasoning && opts.reasoningEffort) params.reasoning_effort = opts.reasoningEffort;
     if (supportsSamplingParams(opts.model, reasoning ? opts.reasoningEffort : null)) params.temperature = opts.temperature ?? TEMPERATURE;
