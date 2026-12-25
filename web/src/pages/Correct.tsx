@@ -1,11 +1,12 @@
 import { isCcy } from "../lib/presets";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { errorNote } from "../errorNote";
 import { IconSpell } from "../icons";
 import { startPaid } from "../lib/busy";
 import { aboutUsd, correctCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, friendlyError } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey } from "../lib/llm";
 import { type Corrected, type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, buildSrt, correctAll, correctLeft, defaultTerms, loadTerms, saveTerms, systemPrompt, validateSrt, whichCues } from "../lib/corrector";
 import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
 import { recordCorrect, takePendingOpen } from "../lib/history";
@@ -25,7 +26,7 @@ export default function Correct() {
   );
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
   const [saved, setSaved] = useState(false);
   const [cues, setCues] = useState<CorrectedCue[] | null>(reopen?.data.cues ?? null);
   /** 還沒檢查的句子：那幾批沒做成，可以只重送這些 */
@@ -69,7 +70,7 @@ export default function Correct() {
   async function send(work: (signal: AbortSignal) => Promise<Corrected>) {
     const ctrl = new AbortController();
     abort.current = ctrl;
-    const why = (e: unknown) => (ctrl.signal.aborted ? "已停止。" : friendlyError(e, provider));
+    const why = (e: unknown) => (ctrl.signal.aborted ? "已停止。" : errorNote(e, provider));
     setError(null);
     setRunning(true);
     setProgress(0);

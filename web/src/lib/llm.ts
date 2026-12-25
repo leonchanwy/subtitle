@@ -73,7 +73,7 @@ export async function geminiText(
     signal,
   });
   const data = (await res.json().catch(() => ({}))) as {
-    error?: { message?: string; status?: string };
+    error?: { message?: string; status?: string; details?: unknown };
     candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
     promptFeedback?: { blockReason?: string };
   };
@@ -81,8 +81,10 @@ export async function geminiText(
     const msg = data.error?.message ?? `HTTP ${res.status}`;
     if (res.status === 400 && /api key/i.test(msg)) throw new AuthenticationError(msg);
     if (res.status === 401 || res.status === 403) throw new AuthenticationError(msg);
-    if (res.status === 429) throw new QuotaExceededError(msg);
-    throw new Error(`Gemini：${msg}`);
+    // 每分鐘的上限和每天的額度都回 429、說法也一樣，要看 details：前者等一下就好，不是要加值
+    const limits = JSON.stringify(data.error?.details ?? "");
+    if (res.status === 429 && (!limits.includes("PerMinute") || limits.includes("PerDay"))) throw new QuotaExceededError(msg);
+    throw Object.assign(new Error(res.status === 429 ? "Gemini：429 Too many requests per minute" : `Gemini：${msg}`), { status: res.status });
   }
   if (data.promptFeedback?.blockReason) throw new Error(`Gemini 拒絕處理這段內容（${data.promptFeedback.blockReason}）。`);
   const c = data.candidates?.[0];
@@ -190,10 +192,30 @@ export function isCorsOrNetworkError(e: unknown): boolean {
 export const badKeyMessage = (who = "") => (who ? `${who} 說這把 key 不能用（API key 無效）。按「API Key」換一把再試。` : "API key 無效。按「API Key」檢查一下再試。");
 export const quotaMessage = (who = "") => (who ? `${who} 的額度用完了，key 沒有問題。加值後再按一次。` : "這家服務的額度用完了，key 沒有問題。加值後再按一次。");
 
+const rawMessage = (e: unknown) => String((e as { message?: string })?.message ?? e).trim();
+
+/** 對方太忙、送太快、一時出錯：等一下再送就好，key 和內容都沒有問題 */
+export function isBusyError(e: unknown): boolean {
+  const s = rawMessage(e);
+  if (/[\u4e00-\u9fff]/.test(s)) return false; // 已經是我們寫好的說明，照原樣
+  const status = (e as { status?: number })?.status ?? 0;
+  if (status === 408 || status === 429 || status >= 500) return true;
+  return /^(408|429|5\d\d) |overloaded|rate[ _-]?limit|too many requests|(service|temporarily) unavailable|internal server error|bad gateway/i.test(s);
+}
+export const busyMessage = (who = "") => `${who ? `${who} 現在` : "對方"}太忙，等一分鐘再按一次。`;
+
 /** who：現在用的是哪一家（Claude、OpenAI、Gemini） */
 export function friendlyError(e: unknown, who = ""): string {
   if (e instanceof AuthenticationError || isAuthError(e)) return badKeyMessage(who);
   if (e instanceof QuotaExceededError || isQuotaError(e)) return quotaMessage(who);
   if (isCorsOrNetworkError(e)) return "連不到 API 服務，請確認網路連線，或稍後再試。";
-  return String((e as { message?: string })?.message ?? e).slice(0, 200);
+  if (isBusyError(e)) return busyMessage(who);
+  return rawMessage(e).slice(0, 200);
+}
+
+/** 換成人話之後，對方原本的訊息（給要查的人看）；沒有換過就是空的。key 錯的不給，裡面可能有 key 的一部分 */
+export function errorDetail(e: unknown, who = ""): string {
+  if (e instanceof AuthenticationError || isAuthError(e)) return "";
+  const raw = rawMessage(e).slice(0, 600);
+  return raw.startsWith(friendlyError(e, who)) ? "" : raw;
 }

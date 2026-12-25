@@ -1,7 +1,8 @@
 // 翻譯頁的新框架流程：從影音轉字幕帶過來每句一筆的資料（Episode），照鎖定的原文翻中文行和馬來文行。
 // 講的語言那一行直接用原話，不送模型；原話版、全中文版、雙語版都從同一份資料輸出。
-import { useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Alert, CopyButton, Field, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
+import { errorNote } from "../errorNote";
 import { IconGlobe } from "../icons";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
@@ -10,7 +11,7 @@ import { PRICES_CHECKED, formatUsd, translateLinesCost } from "../lib/cost";
 import { loadGlossary } from "../lib/glossary";
 import { recordTranslate } from "../lib/history";
 import { useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, friendlyError } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, isBusyError } from "../lib/llm";
 import { type SrtRow, exportIssues, lineText, linesToSrt, lockNew, rowsMode } from "../lib/pipeline/lock";
 import { type LineTranslateFlag, type TranslateTarget, type ZhRowChoice, keepWords, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
@@ -71,7 +72,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   const models = provider === "Claude" ? CLAUDE_MODELS : provider === "Gemini" ? GEMINI_MODELS : OPENAI_SUGGESTED_MODELS;
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
   const [notice, setNotice] = useState<string | null>(initial?.reopenedAt ? `從紀錄打開的翻譯結果（${new Date(initial.reopenedAt).toLocaleString()}）。可以換格式下載，或繼續翻譯。` : null);
   const [flags, setFlags] = useState<LineTranslateFlag[]>([]);
   const [translated, setTranslated] = useState(!!initial?.reopenedAt);
@@ -132,10 +133,18 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
       const parts = [`送模型翻了 ${r.asked.zh} 句中文行、${r.asked.ms} 句馬來文行`, `${r.spoken.zh + r.spoken.ms} 行直接用原話`];
       if (r.costUsd != null) parts.push(`這次大約 ${formatUsd(r.costUsd)}`);
       if (r.fatalError) setError(`${r.fatalError} 已經翻好的部分仍可下載。`);
-      else if (r.failures.length) setError(`有 ${r.failures.reduce((n, f) => n + f.ids.length, 0)} 句沒有翻成功，再按一次會只重送這些句子。`);
+      else if (r.failures.length) {
+        const n = r.failures.reduce((n, f) => n + f.ids.length, 0);
+        const busy = r.failures.find((f) => isBusyError(f.message))?.message;
+        setError(
+          <>
+            有 {n} 句沒有翻成功，再按一次會只重送這些句子。{busy && errorNote(busy, provider)}
+          </>,
+        );
+      }
       setNotice(`完成：${parts.join("，")}。`);
     } catch (e) {
-      setError(friendlyError(e, provider));
+      setError(errorNote(e, provider));
     } finally {
       finish(ok);
       setRunning(false);

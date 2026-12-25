@@ -626,6 +626,15 @@ textarea {
   font-size: 14px;
   white-space: pre-wrap;
 }
+/* 對方原本的訊息，收起來 */
+.error-raw {
+  margin-top: 6px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.error-raw summary {
+  cursor: pointer;
+}
 .alert.error {
   background: var(--err-bg);
   color: var(--err);

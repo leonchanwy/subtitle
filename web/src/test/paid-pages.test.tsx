@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "../App";
+import { errorNote } from "../errorNote";
 import { getPaid, isBusy, seenPaid, startPaid } from "../lib/busy";
 import { clearHistory, listHistory } from "../lib/history";
 import { clearKeys, setKey } from "../lib/keys";
@@ -139,6 +140,13 @@ it("錯字修正有一批沒做成：做好的看得到，按一下只重送那�
   await wait(() => shown().textContent!.includes("找到 2 處修正"));
   expect(sent).toEqual(["41"]);
   expect(shown().textContent).not.toContain("沒檢查到");
+});
+
+it("對方太忙：畫面先說人話，原本的訊息收在下面", async () => {
+  await act(async () => root.render(errorNote(Object.assign(new Error("529 Overloaded"), { status: 529 }), "Claude")));
+  expect(box.firstChild!.textContent).toBe("Claude 現在太忙，等一分鐘再按一次。");
+  expect(box.querySelector("details")!.open).toBe(false);
+  expect(box.querySelector("details")!.textContent).toContain("529 Overloaded");
 });
 
 it("同一頁有兩份在做：兩份都好了才算好；做的時候網頁不會自己重新整理", () => {

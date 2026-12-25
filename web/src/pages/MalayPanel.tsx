@@ -1,14 +1,15 @@
 // 下載步驟裡的翻譯行（預設馬來文，也可以是其他語言）：看完一遍按下一步就自動寫，寫完只問 AI 沒把握的幾句，一次一句。
 // 和翻譯頁用同一套程式（lib/pipeline/translate.ts）：講馬來文的句子直接用原話，只翻講華文、英文的句子。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, NeedKeys, Progress, Segmented } from "../components";
 import { useToTraditional } from "../CheckPanel";
+import { errorNote } from "../errorNote";
 import { IconAlert, IconCheck, IconGlobe } from "../icons";
 import { type CheckCue, malayBudget, runChecks } from "../lib/checks";
 import { aboutUsd, translateLinesCost } from "../lib/cost";
 import type { Glossary } from "../lib/glossary";
 import { type Keys, useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, MALAY_MODEL, friendlyError } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, MALAY_MODEL } from "../lib/llm";
 import { notify } from "../lib/notify";
 import { exportIssues, lineText, lockNew, setTranslation } from "../lib/pipeline/lock";
 import { type ZhRowChoice, keepWords, msWritten, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
@@ -98,7 +99,7 @@ export default function MalayPanel({
   const apiKey = keys[KEY_OF[provider]];
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   /** 寫的時候人可能去了別頁：通知點回這一步 */
@@ -157,7 +158,7 @@ export default function MalayPanel({
       else notify(`${label}寫好了`, "點一下回去下載雙語字幕", window.location.hash.startsWith("#/transcribe") ? undefined : backTo.current);
       setNotice(`AI 寫了 ${r.n} 句${label}${r.costUsd != null ? `，${aboutUsd(r.costUsd).trim()}` : ""}。`);
     } catch (e) {
-      setError(friendlyError(e, provider));
+      setError(errorNote(e, provider));
     } finally {
       abort.current = null;
       setRunning(false);
