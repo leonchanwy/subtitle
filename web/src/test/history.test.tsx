@@ -23,7 +23,7 @@ import {
 } from "../lib/history";
 import { setKey, clearKeys } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
-import { kvDelete, kvGet, kvList, kvSet, localStorageBackend, memoryBackend, setBackend } from "../lib/store";
+import { bringBack, kvDelete, kvGet, kvList, kvSet, localStorageBackend, memoryBackend, setBackend } from "../lib/store";
 import { LEGACY_KEY, WORK_KEY, clearWork, hydrateWork, loadWork, markDownloaded, saveWork, workSaved, workStoredFor } from "../lib/work";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -91,6 +91,32 @@ describe("儲存層", () => {
     expect(localStorage.getItem("atsub.preset")).toBe("ccy-long");
     await b.clear("kv");
     localStorage.removeItem("atsub.preset");
+  });
+
+  it("資料庫暫時打不開時存在 localStorage 的會搬回來；比較新的留著，分不出來的兩份都留", async () => {
+    const db = memoryBackend();
+    const ls = localStorageBackend();
+    await db.put("history", "both", { id: "both", updatedAt: 5, title: "舊" });
+    await db.put("history", "newer", { id: "newer", updatedAt: 9, title: "資料庫的" });
+    await db.put("kv", "work", { id: "A", savedAt: 1 });
+    await ls.put("history", "lost", { id: "lost", updatedAt: 3 });
+    await ls.put("history", "both", { id: "both", updatedAt: 6, title: "新" });
+    await ls.put("history", "newer", { id: "newer", updatedAt: 2, title: "備用的" });
+    await ls.put("kv", "work", { id: "B", savedAt: 2 });
+    await bringBack(db, ls);
+    expect(await db.get("history", "lost")).toEqual({ id: "lost", updatedAt: 3 });
+    expect(await db.get("history", "both")).toMatchObject({ title: "新" });
+    expect(await db.get("history", "newer")).toMatchObject({ title: "資料庫的" });
+    expect(await ls.entries("history")).toEqual([]);
+    // 正在做的是另一集：不能蓋掉，也不能丟掉
+    expect(await db.get("kv", "work")).toMatchObject({ id: "A" });
+    expect(await ls.get("kv", "work")).toMatchObject({ id: "B" });
+    // 存不進資料庫：備用的那份要留著
+    await ls.put("history", "full", { id: "full", updatedAt: 1 });
+    await bringBack({ ...db, put: () => Promise.reject(new Error("滿了")) }, ls);
+    expect(await ls.get("history", "full")).toBeTruthy();
+    await ls.clear("history");
+    await ls.clear("kv");
   });
 });
 

@@ -41,7 +41,9 @@
 **定位（Leon 2026-12-22）：網頁版現在是 POC，用來驗證字幕怎麼做才準、才省。未來所有東西都會整合進 Premiere Pro 插件**
 （另一個 repo `leonchanwy/sweetice-premiere`，已在開發）。現在不用去改插件，但做網頁版時要守住：
 
-- 字幕的核心（`src/lib/pipeline/`、`learn.ts`、`cost.ts`）不碰畫面，瀏覽器和 Node 都能跑；命令列版跑的就是同一份程式。
+- 字幕的核心（`src/lib/pipeline/`、`learn.ts`、`cost.ts`）不碰畫面，瀏覽器和 Node 都能跑；命令列版跑的就是同一份程式。`core-boundary.test.ts` 會一路跟著 import 檢查，牽到 React 就不通過；多一個核心檔就加進那份清單。
+- PR 會自動掃金鑰（`check.yml` 的 `secrets`，免費的 gitleaks）。誤報加進根目錄的 `.gitleaks.toml`；真的金鑰一推上來就要先作廢，只刪掉沒有用。
+- 資料庫暫時打不開時，紀錄會先存在 localStorage，下次打得開會自動搬回來（`store.ts` 的 `bringBack`）。
   新功能的邏輯放這裡，`src/pages/` 只放畫面，之後才能整塊搬過去。
 - 網頁專用、之後要換掉的：key 和名詞表存在瀏覽器（`keys.ts`、`glossary.ts` 的 localStorage）、紀錄存在 IndexedDB（`store.ts`、`history.ts`）。
 - 插件那邊的「聲音轉字幕」目前接的是另一套 Audit 服務（audit-extension.com），不是這裡的流程。

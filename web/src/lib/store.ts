@@ -160,11 +160,38 @@ function localStorageWorks(): boolean {
   }
 }
 
+/**
+ * 上次資料庫暫時打不開（別的分頁佔住、逾時）時存在 localStorage 的，搬回資料庫。不搬的話，下次資料庫打得開，那幾筆就再也看不到。
+ * 只有存進去了、或資料庫裡同一份比較新，才刪掉 localStorage 那份；分不出來的（例如正在做的是另一集）兩份都留著。
+ */
+export async function bringBack(db: Backend, ls: Backend): Promise<void> {
+  type Dated = { id?: unknown; updatedAt?: unknown; savedAt?: unknown } | null;
+  const at = (v: Dated) => Number(v?.updatedAt ?? v?.savedAt ?? NaN);
+  for (const s of STORES) {
+    for (const [k, v] of await ls.entries(s)) {
+      if (v == null) continue; // 讀不出來的不動
+      try {
+        const now = (await db.get(s, k)) as Dated | undefined;
+        if (now !== undefined) {
+          const same = now?.id !== undefined && now.id === (v as Dated)?.id;
+          if (!same || !Number.isFinite(at(now)) || !Number.isFinite(at(v as Dated))) continue;
+        }
+        if (now === undefined || at(v as Dated) > at(now)) await db.put(s, k, v);
+        await ls.delete(s, k);
+      } catch {
+        // 這一筆下次再搬
+      }
+    }
+  }
+}
+
 /** 依序試 IndexedDB、localStorage、記憶體 */
 export async function openBackend(): Promise<Backend> {
   if (typeof indexedDB !== "undefined") {
     try {
-      return await indexedDbBackend();
+      const db = await indexedDbBackend();
+      if (typeof localStorage !== "undefined") await bringBack(db, localStorageBackend()).catch(() => {});
+      return db;
     } catch {
       // 改用下一個
     }
@@ -193,7 +220,20 @@ export async function get<T = unknown>(store: StoreName, key: string): Promise<T
   return (await (await backend()).get(store, key)) as T | undefined;
 }
 export async function put(store: StoreName, key: string, value: unknown): Promise<void> {
-  return (await backend()).put(store, key, value);
+  await (await backend()).put(store, key, value);
+  if (store === "history") void keepStorage();
+}
+
+let asked = false;
+/** 請瀏覽器不要在硬碟快滿時自己清掉紀錄（Chrome 自己決定、不會跳視窗）。做好第一份字幕才問，一次就好 */
+async function keepStorage(): Promise<void> {
+  if (asked) return;
+  asked = true;
+  try {
+    if (!(await navigator.storage?.persisted?.())) await navigator.storage?.persist?.();
+  } catch {
+    // 有些瀏覽器不提供
+  }
 }
 export async function remove(store: StoreName, key: string): Promise<void> {
   return (await backend()).delete(store, key);
