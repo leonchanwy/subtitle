@@ -1,7 +1,7 @@
 // 翻譯頁的新框架流程：從影音轉字幕帶過來每句一筆的資料（Episode），照鎖定的原文翻中文行和馬來文行。
 // 講的語言那一行直接用原話，不送模型；原話版、全中文版、雙語版都從同一份資料輸出。
 import { type ReactNode, useMemo, useRef, useState } from "react";
-import { Alert, CopyButton, Field, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
+import { Alert, CopyButton, Field, NeedAiKey, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
 import { errorNote } from "../errorNote";
 import { IconGlobe } from "../icons";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
@@ -258,7 +258,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
             估算，價格查於 {PRICES_CHECKED}。
           </p>
         </Field>
-        <NeedKeys ids={[provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"]} />
+        <NeedAiKey id={provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"} what="中文加馬來文可以" />
         <RunButton running={running} disabled={!apiKey || (plan.send === 0 && plan.filled.zh + plan.filled.ms === 0)} need={!apiKey ? "先填上面的 API Key" : "這一集沒有要翻的句子"} onRun={() => run(false)} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {running && <Progress value={progress} label="翻譯中" />}
         {error && <Alert kind="error">{error}</Alert>}

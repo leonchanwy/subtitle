@@ -169,4 +169,16 @@ describe("按不下去的時候說缺什麼", () => {
     await act(async () => setKey("elevenlabs", "x"));
     expect(box.querySelector(".need-key")!.textContent).not.toContain("沒有 key？");
   });
+
+  it("翻譯、錯字修正也一樣：說哪幾家都可以，還有 Premiere 面板；有一把 AI 的 key 就不說", async () => {
+    for (const hash of ["#/translate", "#/correct"]) {
+      await go(hash);
+      const said = box.querySelector(".need-key")!.textContent;
+      expect(said).toContain("Claude、OpenAI、Google AI Studio 有一把就能用");
+      expect(said).toContain("在 Premiere 的 Sweetice 面板「剪輯 › 上字幕」做，用 Google 登入一次就好");
+    }
+    expect(box.querySelector(".need-key")!.textContent).not.toContain("馬來文");
+    await act(async () => setKey("openai", "x"));
+    expect(box.querySelector(".need-key small")).toBeNull();
+  });
 });

@@ -1,6 +1,6 @@
 import { isCcy } from "../lib/presets";
 import { type ReactNode, useRef, useState } from "react";
-import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { Advanced, Alert, Field, FileDrop, NeedAiKey, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { errorNote } from "../errorNote";
 import { IconSpell } from "../icons";
 import { startPaid } from "../lib/busy";
@@ -155,7 +155,7 @@ export default function Correct() {
           )}
           <PriceLine fn={costFor(model)} stats={stats} model={model} />
         </Field>
-        <NeedKeys ids={[provider === "Claude" ? "anthropic" : provider === "Gemini" ? "google" : "openai"]} />
+        <NeedAiKey id={provider === "Claude" ? "anthropic" : provider === "Gemini" ? "google" : "openai"} />
         <RunButton running={running} disabled={!file || !apiKey} need={!file ? "先放字幕檔" : "先填上面的 API Key"} onRun={run} onStop={() => abort.current?.abort()} label="開始修正" runningLabel="修正中…" />
         {running && <Progress value={progress} label="修正中" />}
         {error && <Alert kind="error">{error}</Alert>}

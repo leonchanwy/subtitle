@@ -1,5 +1,5 @@
 import { type JSX, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, useLeaveWarning } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, panelInstead, useLeaveWarning } from "../components";
 import { IconArrowLeft, IconArrowRight, IconClock, IconDownload, IconEye, IconGear, IconGlobe, IconList, IconMic, IconPause, IconPerson, IconPlay, IconReplay, IconSparkle, IconStyle, IconFilm, IconPortrait } from "../icons";
 import { errorNote } from "../errorNote";
 import { askNotify } from "../lib/notify";
@@ -2623,7 +2623,7 @@ export default function Transcribe() {
               ...(lackAi ? [planKey(wantPlan)] : []),
             ])]}
           >
-            {!Object.values(keys).some(Boolean) && "沒有 key？在 Premiere 的 Sweetice 面板「剪輯 › 上字幕」做，用 Google 登入一次就好。"}
+            {!Object.values(keys).some(Boolean) && panelInstead()}
           </NeedKeys>
           {fallbackNotes.map((n) => (
             <p key={n} className="fallback-note">
