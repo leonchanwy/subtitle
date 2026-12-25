@@ -3,10 +3,10 @@ import { useRef, useState } from "react";
 import { Advanced, Alert, Field, FileDrop, NeedKeys, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { IconSpell } from "../icons";
 import { startPaid } from "../lib/busy";
-import { correctCost } from "../lib/cost";
+import { aboutUsd, correctCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, friendlyError } from "../lib/llm";
-import { type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, buildSrt, correctAll, defaultTerms, loadTerms, saveTerms, systemPrompt, validateSrt } from "../lib/corrector";
+import { type Corrected, type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, buildSrt, correctAll, correctLeft, defaultTerms, loadTerms, saveTerms, systemPrompt, validateSrt, whichCues } from "../lib/corrector";
 import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
 import { recordCorrect, takePendingOpen } from "../lib/history";
 
@@ -28,14 +28,21 @@ export default function Correct() {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [cues, setCues] = useState<CorrectedCue[] | null>(reopen?.data.cues ?? null);
+  /** 還沒檢查的句子：那幾批沒做成，可以只重送這些 */
+  const [left, setLeft] = useState<string[]>(reopen?.data.left ?? []);
   const stats = useSrtStats(file);
   const [downloaded, setDownloaded] = useState(!!reopen);
   useLeaveWarning(running || (!!cues && !downloaded));
   const systemChars = systemPrompt(terms.split("\n").map((t) => t.trim()).filter(Boolean)).length;
   const costFor = (m: string) => (s: { lines: number; chars: number }) => correctCost(m, s, systemChars);
   const [edits, setEdits] = useState<Record<string, string>>(reopen?.data.edits ?? {});
+  // 重送的時候人還可以繼續改字，存的時候要拿最新的
+  const editsNow = useRef(edits);
+  editsNow.current = edits;
   // 存進「紀錄」：完成時和下載時（下載時連同手動改的地方）
-  const record = (c: CorrectedCue[], e: Record<string, string>) => void recordCorrect(file?.name ?? "subtitle.srt", c, e, `${provider} ${model}`, handoff?.preset).catch(() => {});
+  const record = (c: CorrectedCue[], e: Record<string, string>, l: string[]) => void recordCorrect(name.current, c, e, `${provider} ${model}`, handoff?.preset, l).catch(() => {});
+  /** 畫面上這份結果的檔名：做好之後可能又選了別的檔 */
+  const name = useRef(file?.name ?? "subtitle.srt");
   const abort = useRef<AbortController | null>(null);
 
   const termList = () => terms.split("\n").map((t) => t.trim()).filter(Boolean);
@@ -44,6 +51,7 @@ export default function Correct() {
     if (!file || !apiKey) return;
     setError(null);
     setCues(null);
+    setLeft([]);
     setEdits({});
     const srt = await readFileText(file);
     const v = validateSrt(srt);
@@ -51,20 +59,32 @@ export default function Correct() {
       setError(`SRT 格式有問題：${v.message}`);
       return;
     }
+    name.current = file.name;
+    await send((signal) => correctAll(provider, apiKey, model, srt, termList(), setProgress, signal));
+  }
+
+  /** 只重送沒做成的那幾句，做好的、手動改過的都留著 */
+  const resend = () => send((signal) => correctLeft({ provider, apiKey, model }, { cues: cues!, left }, termList(), { onProgress: setProgress, signal }));
+
+  async function send(work: (signal: AbortSignal) => Promise<Corrected>) {
     const ctrl = new AbortController();
     abort.current = ctrl;
+    const why = (e: unknown) => (ctrl.signal.aborted ? "已停止。" : friendlyError(e, provider));
+    setError(null);
     setRunning(true);
     setProgress(0);
     const finish = startPaid("correct");
     let ok = false;
     try {
-      const r = await correctAll(provider, apiKey, model, srt, termList(), setProgress, ctrl.signal);
+      const r = await work(ctrl.signal);
       setCues(r.cues);
+      setLeft(r.left);
       setDownloaded(false);
-      record(r.cues, {});
-      ok = true;
+      record(r.cues, editsNow.current, r.left);
+      ok = !r.left.length;
+      if (!ok) setError(why(r.error));
     } catch (e) {
-      setError(friendlyError(e, provider));
+      setError(why(e));
     } finally {
       finish(ok);
       setRunning(false);
@@ -72,6 +92,9 @@ export default function Correct() {
   }
 
   const changes = cues?.filter((c) => c.original !== c.content) ?? [];
+  const unchecked = new Set(left);
+  const leftChars = cues?.reduce((n, c) => n + (unchecked.has(c.index) ? c.content.replace(/\s/g, "").length : 0), 0) ?? 0;
+  const leftCost = left.length ? costFor(model)({ lines: left.length, chars: leftChars }) : null;
   const autoSrt = cues ? buildSrt(cues) : "";
   const editedSrt = cues ? buildSrt(cues.map((c) => ({ ...c, content: edits[c.index] ?? c.content }))) : "";
 
@@ -140,16 +163,28 @@ export default function Correct() {
         <section className="card result">
           <div className="result-head">
             <span className="result-check" aria-hidden>
-              ✓
+              {left.length ? "!" : "✓"}
             </span>
             <div>
-              <h2>{changes.length ? `找到 ${changes.length} 處修正` : "沒有需要修正的地方"}</h2>
-              <p>{changes.length ? "劃線的是原文，下面的框可以再手動改。" : "字幕裡的字都沒有改動。"}</p>
+              <h2>{changes.length ? `找到 ${changes.length} 處修正` : left.length ? "還沒檢查完" : "沒有需要修正的地方"}</h2>
+              <p>{changes.length ? "劃線的是原文，下面的框可以再手動改。" : left.length ? "檢查過的句子都沒有改動。" : "字幕裡的字都沒有改動。"}</p>
             </div>
           </div>
+          {left.length > 0 && (
+            <>
+              <Alert kind="warn">
+                還有 {left.length} 條沒檢查到（{whichCues(cues, left)}），字先照原本的。做好的都留著，只重送這幾條就好，不用整份再付一次。
+              </Alert>
+              <div className="actions">
+                <button className="btn" onClick={() => void resend()} disabled={running || !apiKey}>
+                  {running ? "修正中…" : `只重送這 ${left.length} 條${leftCost == null ? "" : `（${aboutUsd(leftCost)}）`}`}
+                </button>
+              </div>
+            </>
+          )}
           {reopen && cues === reopen.data.cues && <Alert kind="info">這是從紀錄打開的修正結果，可以繼續改、再下載。</Alert>}
           <div className="actions">
-            <button className="btn primary big" onClick={() => (downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt"), setDownloaded(true), cues && record(cues, edits))}>
+            <button className="btn primary big" onClick={() => (downloadText(editedSrt, Object.keys(edits).length ? "edited_corrected.srt" : "corrected.srt"), setDownloaded(true), record(cues, edits, left))}>
               下載修正後的 SRT
             </button>
             {Object.keys(edits).length > 0 && (
@@ -165,7 +200,10 @@ export default function Correct() {
             <Advanced title="查看每一處修改" open={changes.length <= 12}>
               {changes.map((c) => (
                 <div key={c.index} className="change">
-                  <div className="change-head">#{c.index}</div>
+                  <div className="change-head">
+                    #{c.index}
+                    {unchecked.has(c.index) && "・AI 還沒檢查，只轉了繁體"}
+                  </div>
                   <div className="change-orig">{c.original}</div>
                   <textarea rows={2} value={edits[c.index] ?? c.content} onChange={(e) => setEdits({ ...edits, [c.index]: e.target.value })} />
                 </div>

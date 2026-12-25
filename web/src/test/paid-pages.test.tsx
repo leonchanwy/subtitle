@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "../App";
 import { getPaid, isBusy, seenPaid, startPaid } from "../lib/busy";
-import { clearHistory } from "../lib/history";
+import { clearHistory, listHistory } from "../lib/history";
 import { clearKeys, setKey } from "../lib/keys";
 import { setClientOverridesForTests } from "../lib/llm";
 import { handOff } from "../lib/srt";
@@ -60,13 +60,13 @@ function slow() {
   setClientOverridesForTests({ baseURL: "https://fake.test", fetch: () => reply });
   return (t: string) => act(async () => answer(t));
 }
-async function start(hash: string, label: string) {
+async function start(hash: string, label: string, srt = "1\n00:00:00,000 --> 00:00:01,000\n我們去沙拉月\n\n") {
   setKey("anthropic", "sk-ant-test");
   await go(hash);
   await wait(() => !!shown()?.querySelector("input[type=file]"));
   const input = shown().querySelector<HTMLInputElement>("input[type=file]")!;
   await act(async () => {
-    Object.defineProperty(input, "files", { value: [new File(["1\n00:00:00,000 --> 00:00:01,000\n我們去沙拉月\n\n"], "trip.srt")], configurable: true });
+    Object.defineProperty(input, "files", { value: [new File([srt], "trip.srt")], configurable: true });
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await wait(() => !!btn(label) && !btn(label)!.disabled);
@@ -113,6 +113,32 @@ describe("付費的做到一半離開", () => {
     await wait(() => shown().textContent!.includes("新的.srt"));
     expect(shown().querySelector(".result")).toBeNull();
   });
+});
+
+it("錯字修正有一批沒做成：做好的看得到，按一下只重送那幾條；紀錄也記得還沒檢查完", async () => {
+  const sent: string[] = [];
+  let refuse = true;
+  setClientOverridesForTests({
+    baseURL: "https://fake.test",
+    fetch: async (_i, init) => {
+      const user = String(JSON.parse(String(init?.body)).messages[0].content);
+      const first = user.match(/\n(\d+)\|/)![1];
+      sent.push(first);
+      if (first === "41" && refuse) return new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "m", content: [], stop_reason: "refusal", usage: { input_tokens: 1, output_tokens: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+      return claude(`${first}|改過`);
+    },
+  });
+  await start("#/correct", "開始修正", Array.from({ length: 60 }, (_, i) => `${i + 1}\n00:00:${String(i % 60).padStart(2, "0")},000 --> 00:00:${String(i % 60).padStart(2, "0")},900\n好\n`).join("\n"));
+  await wait(() => shown().textContent!.includes("還有 20 條沒檢查到（第 41–60 條）"));
+  expect(shown().textContent).toContain("找到 1 處修正");
+  let left: string[] | undefined;
+  await wait(() => (void listHistory().then((l) => (left = l[0]?.data?.kind === "correct" ? l[0].data.left : undefined)), left?.length === 20));
+  refuse = false;
+  sent.length = 0;
+  await act(async () => Array.from(shown().querySelectorAll("button")).find((b) => b.textContent!.startsWith("只重送這 20 條"))!.click());
+  await wait(() => shown().textContent!.includes("找到 2 處修正"));
+  expect(sent).toEqual(["41"]);
+  expect(shown().textContent).not.toContain("沒檢查到");
 });
 
 it("同一頁有兩份在做：兩份都好了才算好；做的時候網頁不會自己重新整理", () => {

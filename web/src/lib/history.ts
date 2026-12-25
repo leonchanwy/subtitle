@@ -84,6 +84,8 @@ export type CorrectData = {
   kind: "correct";
   cues: CorrectedCue[];
   edits: Record<string, string>;
+  /** 還沒檢查的句子（那幾批沒做成）；都做完就沒有 */
+  left?: string[];
 };
 export type HistoryData = TranscribeData | TranslateData | CorrectData;
 
@@ -278,7 +280,7 @@ export function episodeFiles(base: string, ep: Episode, zhRow: "zh" | "source" =
 }
 
 /** 錯字修正完成或下載時（下載時連同手動改的地方一起存） */
-export function recordCorrect(sourceName: string, cues: CorrectedCue[], edits: Record<string, string>, service?: string, preset?: string) {
+export function recordCorrect(sourceName: string, cues: CorrectedCue[], edits: Record<string, string>, service?: string, preset?: string, left: string[] = []) {
   const edited = correctedSrt(cues, edits);
   const files: HistoryFile[] = [{ label: "修正後的 SRT", name: `${stripExt(sourceName)}_corrected.srt`, content: edited }];
   if (Object.keys(edits).length) files.push({ label: "自動修正版（不含手動改的）", name: `${stripExt(sourceName)}_auto.srt`, content: correctedSrt(cues, {}) });
@@ -290,7 +292,7 @@ export function recordCorrect(sourceName: string, cues: CorrectedCue[], edits: R
     service,
     lines: cues.length,
     files,
-    data: { kind: "correct", cues, edits },
+    data: { kind: "correct", cues, edits, ...(left.length ? { left } : {}) },
   });
 }
 
