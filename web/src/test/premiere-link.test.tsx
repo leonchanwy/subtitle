@@ -2787,6 +2787,18 @@ describe("從 Premiere 打開", () => {
     });
   });
 
+  it("面板比網頁新：叫人重新整理網頁，不是去更新面板", async () => {
+    panel.job = { ...JOB, v: 2 };
+    await open(HASH);
+    await wait(() => text().includes("面板比這個網頁新"));
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent?.trim())).toContain("重新整理");
+    expect(text()).not.toContain("請先更新面板");
+  });
+  it("面板太舊、沒有寫第幾版：叫人更新面板", async () => {
+    panel.job = { ...JOB, v: undefined };
+    await open(HASH);
+    await wait(() => text().includes("請先更新面板"));
+  });
   it("沒有號碼密碼、或別人亂給的網址：不會去連", async () => {
     await open("#/premiere?p=80&k=xyz");
     await wait(() => text().includes("連不到 Premiere 的面板"));

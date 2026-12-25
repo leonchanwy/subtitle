@@ -1,6 +1,6 @@
 // 從 Premiere 來改字幕：面板在自己的電腦上開一個小門（127.0.0.1），這裡去拿聲音和字幕，改好再送回去。
 // 聲音和字幕只在這台電腦裡走，不經過網路（按「請 Claude」的時候，字幕的文字由面板經過公司的伺服器送給 Claude）。網址裡的 k 是這一份專用的密碼：瀏覽紀錄裡會有，但只有這台電腦、這個網站用得到，面板收掉就失效。
-// 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改。
+// 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改；講好的樣本在 test/fixtures/premiere-link.json，兩邊各放一份、都用它跑測試。
 import { PREMIERE_TAB, tellPremiereTab } from "./premiereTab";
 import { DEFAULT_PRESET, PRESET_KEY, type VideoKind, applyVariants, getPreset, kindKey, normalizePresetId, pickedKey, variantPairs } from "./presets";
 import { applyReplacementsToLines } from "./exactsub";
@@ -17,6 +17,9 @@ import { toRows } from "./twoRows";
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
 export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes; /** 人說不要等 Claude、要自己改：重新整理也不要又自己開始 */ self?: boolean; /** 面板選了付費的、還沒開始；開始了就拿掉，重新整理不會又花一次 */ way?: "paid"; /** 什麼時候記的：舊分頁被 Chrome 收掉再點回來，它記的是舊的 */ at?: number; /** 付費的開始過：停掉或沒做成之後從面板再打開一頁，要停下來讓人選，不能自己又開始、也不能悄悄改走免費的 */ tried?: boolean; /** 上次放回去的那一份（hashString）：重新整理之後沒改過，就不要再放一條一樣的 */ sent?: string };
+
+/** 看得懂的格式是第幾版。多加一個可以沒有的欄位不用變；拿掉、改名、改意思才加一，而且網站要先上線 */
+export const LINK_VERSION = 1;
 
 /** 面板給的那一份。時間都是秒，從送來的聲音的開頭算 */
 export type PremiereJob = {
@@ -138,9 +141,9 @@ export function sessionFor(f: File | null): PremiereSession | null {
   return s && s.video === videoKey({ fileName: f.name, fileSize: f.size, fileModified: f.lastModified }) ? s : null;
 }
 
-/** asked：問了還沒按「允許」；blocked：按過不准；gone：面板關了、或這一份已經收掉了；bad：給的東西看不懂 */
+/** asked：問了還沒按「允許」；blocked：按過不准；gone：面板關了、或這一份已經收掉了；stale：面板比這個網頁新；bad：給的東西看不懂 */
 export class LinkError extends Error {
-  why: "asked" | "blocked" | "gone" | "bad";
+  why: "asked" | "blocked" | "gone" | "stale" | "bad";
   /** 那邊有回應，只是沒有這一份了（收起來了）；沒有回應是面板關著 */
   answered = false;
   /** says：比種類更清楚的一句話；沒有就由畫面照種類說 */
@@ -191,6 +194,8 @@ const timed = (list: unknown): Timed[] =>
 
 export function readJob(v: unknown): PremiereJob {
   const j = v as Partial<PremiereJob> | null;
+  // 網頁開著好幾天、面板先更新了：要更新的是網頁，不能叫人去更新面板
+  if (typeof j?.v === "number" && j.v > LINK_VERSION) throw new LinkError("stale");
   if (!j || j.v !== 1 || typeof j.name !== "string" || !num(j.made) || !num(j.seconds)) throw new LinkError("bad");
   const cues = timed(j.cues).filter((c) => c.end > c.start);
   if (!cues.length) throw new LinkError("bad", "裡面沒有字幕");
