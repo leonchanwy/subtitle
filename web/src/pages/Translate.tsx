@@ -480,7 +480,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
           )}
         </Advanced>
         <NeedKeys ids={[provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"]} />
-        <RunButton running={running} disabled={!file || !apiKey} onRun={start} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
+        <RunButton running={running} disabled={!file || !apiKey} need={!file ? "先放字幕檔" : "先填上面的 API Key"} onRun={start} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {(running || active.length > 0) && (
           <>
             <Progress value={progress} label={statuses.length ? `已完成 ${done}／${statuses.length} 批` : "準備中…"} />

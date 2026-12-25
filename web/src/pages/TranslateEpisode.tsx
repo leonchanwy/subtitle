@@ -245,7 +245,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
           </p>
         </Field>
         <NeedKeys ids={[provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"]} />
-        <RunButton running={running} disabled={!apiKey || (plan.send === 0 && plan.filled.zh + plan.filled.ms === 0)} onRun={() => run(false)} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
+        <RunButton running={running} disabled={!apiKey || (plan.send === 0 && plan.filled.zh + plan.filled.ms === 0)} need={!apiKey ? "先填上面的 API Key" : "這一集沒有要翻的句子"} onRun={() => run(false)} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {running && <Progress value={progress} label="翻譯中" />}
         {error && <Alert kind="error">{error}</Alert>}
       </Section>

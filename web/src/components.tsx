@@ -286,7 +286,7 @@ export function KeyDrawer() {
 }
 
 /** 頁面上缺 key 的提示，按一下打開 key 面板 */
-export function NeedKeys({ ids }: { ids: Provider[] }) {
+export function NeedKeys({ ids, children }: { ids: Provider[]; /** 沒有 key 的人還能怎麼做 */ children?: ReactNode }) {
   const { keys } = useKeys();
   const missing = ids.filter((id) => !keys[id]);
   if (!missing.length) return null;
@@ -295,7 +295,10 @@ export function NeedKeys({ ids }: { ids: Provider[] }) {
       <span className="need-key-icon">
         <IconKey size={18} />
       </span>
-      <span>還需要 {missing.map((m) => KEY_LABEL[m]).join("、")} 的 API Key</span>
+      <span>
+        還需要 {missing.map((m) => KEY_LABEL[m]).join("、")} 的 API Key
+        {children && <small>{children}</small>}
+      </span>
       <button className="btn small" onClick={() => openKeys(missing[0], ids)}>
         填入
       </button>
@@ -597,7 +600,8 @@ export function CopyButton({ text, label = "複製", small, title }: { text: str
   );
 }
 
-export function RunButton({ running, disabled, onRun, onStop, label, runningLabel }: { running: boolean; disabled: boolean; onRun: () => void; onStop?: () => void; label: string; runningLabel: string }) {
+/** need：按不下去的時候，按鈕旁邊說還缺什麼 */
+export function RunButton({ running, disabled, need, onRun, onStop, label, runningLabel }: { running: boolean; disabled: boolean; need?: string | false; onRun: () => void; onStop?: () => void; label: string; runningLabel: string }) {
   return (
     <div className="actions">
       <button className="btn primary big" disabled={disabled || running} onClick={onRun}>
@@ -614,6 +618,7 @@ export function RunButton({ running, disabled, onRun, onStop, label, runningLabe
           停止
         </button>
       )}
+      {!running && disabled && need && <span className="run-need">{need}</span>}
     </div>
   );
 }

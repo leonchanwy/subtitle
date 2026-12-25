@@ -42,7 +42,7 @@ export default function Resize() {
             <input type="number" min={1} max={200} value={size2} onChange={(e) => (setSize2(+e.target.value), setXml(null))} />
           </Field>
         </div>
-        <RunButton running={false} disabled={!file} onRun={run} label="做好檔案" runningLabel="轉換中…" />
+        <RunButton running={false} disabled={!file} need="先放字幕檔" onRun={run} label="做好檔案" runningLabel="轉換中…" />
         {error && <Alert kind="error">{error}</Alert>}
       </Section>
       {xml && file && (

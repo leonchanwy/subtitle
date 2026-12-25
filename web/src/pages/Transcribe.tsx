@@ -2875,7 +2875,9 @@ export default function Transcribe() {
               ...(provider.needsEndpoint ? [provider.keyId, "azureEndpoint" as const] : [provider.keyId]),
               ...(lackAi ? [planKey(wantPlan)] : []),
             ])]}
-          />
+          >
+            {!Object.values(keys).some(Boolean) && "沒有 key？在 Premiere 的 Sweetice 面板「剪輯 › 上字幕」做，用 Google 登入一次就好。"}
+          </NeedKeys>
           {fallbackNotes.map((n) => (
             <p key={n} className="fallback-note">
               {n}
