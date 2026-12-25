@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 
 const SRC = resolve(import.meta.dirname, "..");
 const tsFiles = (dir: string) => readdirSync(join(SRC, dir)).filter((f) => f.endsWith(".ts")).map((f) => join(dir, f));
-const CORE = [...tsFiles("lib/pipeline"), ...tsFiles("cli"), ...["learn", "cost", "transcribe", "srt", "timesync", "ttml", "corrector", "presets", "live/sync"].map((f) => `lib/${f}.ts`)];
+const CORE = [...tsFiles("lib/pipeline"), ...tsFiles("cli"), ...["learn", "cost", "transcribe", "srt", "timesync", "ttml", "corrector", "presets", "services", "live/sync"].map((f) => `lib/${f}.ts`)];
 
 /** 這個檔真的會載入的東西：import x from、export … from、import "x"、import("x") */
 function importsOf(code: string): string[] {
