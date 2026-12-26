@@ -857,7 +857,7 @@ export default function Transcribe() {
       output,
     };
   }
-  /** 從 Premiere 來的免費草稿，想更準：花一點錢請 ElevenLabs 聽（寫的還是訂閱的 Claude）。量過的，見 sweetice-research 035 第五、六段 */
+  /** 從 Premiere 來的免費草稿，想更準：花一點錢請 ElevenLabs 聽（寫的還是訂閱的 Claude）。量過的，見 研究紀錄 035 第五、六段 */
   const eleven = getProvider("elevenlabs");
   const elevenModel = eleven.models[0].id;
   const [payError, setPayError] = useState("");

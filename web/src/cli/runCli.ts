@@ -374,12 +374,16 @@ export function decodeWav(bytes: Uint8Array): Float32Array {
   for (let o = 12; o + 8 <= bytes.length; ) {
     const id = tag(o);
     const size = dv.getUint32(o + 4, true);
-    if (id === "fmt ") fmt = { format: dv.getUint16(o + 8, true), channels: dv.getUint16(o + 10, true), rate: dv.getUint32(o + 12, true), bits: dv.getUint16(o + 22, true) };
+    if (id === "fmt ") {
+      if (size < 16 || o + 24 > bytes.length) throw new Error("WAV 檔頭格式不完整。");
+      fmt = { format: dv.getUint16(o + 8, true), channels: dv.getUint16(o + 10, true), rate: dv.getUint32(o + 12, true), bits: dv.getUint16(o + 22, true) };
+    }
     if (id === "data") data = { off: o + 8, len: Math.min(size, bytes.length - o - 8) };
     o += 8 + size + (size % 2);
   }
   if (!fmt || !data) throw new Error("WAV 檔缺少 fmt 或 data 區段。");
   const { channels, rate, bits } = fmt;
+  if (channels < 1 || channels > 64 || rate <= 0 || rate > 768000) throw new Error("WAV 檔的聲道數或取樣率不正確。");
   const format = fmt.format === 0xfffe ? (bits === 32 ? 3 : 1) : fmt.format;
   const bps = bits / 8;
   if (!(format === 1 && [16, 24, 32].includes(bits)) && !(format === 3 && bits === 32)) throw new Error(`這個 WAV 的格式讀不了（格式 ${fmt.format}、${bits} 位元），請用 ffmpeg 轉檔。`);
@@ -429,7 +433,8 @@ const MONO = `aresample=${TARGET_SAMPLE_RATE}:async=1:first_pts=0:ochl=mono:rema
 
 function ffmpegPcm(path: string, from: number | null, len: number | null): Promise<Float32Array> {
   return new Promise((ok, fail) => {
-    const args = ["-nostdin", "-v", "error", ...(from != null ? ["-ss", String(from)] : []), "-i", path, ...(len != null ? ["-t", String(len)] : []), "-vn", "-af", MONO, "-f", "f32le", "pipe:1"];
+    const inputPath = resolve(path);
+    const args = ["-nostdin", "-v", "error", ...(from != null ? ["-ss", String(from)] : []), "-i", inputPath, ...(len != null ? ["-t", String(len)] : []), "-vn", "-af", MONO, "-f", "f32le", "pipe:1"];
     const p = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
     const chunks: Buffer[] = [];
     let errText = "";
@@ -449,7 +454,7 @@ function ffmpegPcm(path: string, from: number | null, len: number | null): Promi
 export const nodeAudio: AudioTools = {
   hasFfmpeg: () => !spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).error,
   probe(path) {
-    const r = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path], { encoding: "utf8" });
+    const r = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", resolve(path)], { encoding: "utf8" });
     const n = Number(String(r.stdout ?? "").trim());
     return r.error || !Number.isFinite(n) || n <= 0 ? null : n;
   },

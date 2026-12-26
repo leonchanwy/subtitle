@@ -30,7 +30,9 @@ async function pump(): Promise<void> {
         if (!r) return;
         continue;
       }
-      kept.set(key, URL.createObjectURL(await r.blob()));
+      const blob = await r.blob().catch(() => null);
+      if (!blob) continue;
+      kept.set(key, URL.createObjectURL(blob));
       for (const old of [...kept.keys()].slice(0, Math.max(0, kept.size - KEEP))) {
         URL.revokeObjectURL(kept.get(old)!);
         kept.delete(old);
@@ -50,7 +52,12 @@ export function usePanelFrame(l: PremiereLink | null, at: number | null, next: n
     if (!l || at === null) return setShown("");
     const look = () => {
       const url = kept.get(key);
-      if (url) setShown(url);
+      if (url) {
+        // 最近看到的搬到尾端，往回翻時不會把正在看的這格清掉
+        kept.delete(key);
+        kept.set(key, url);
+        setShown(url);
+      }
     };
     look();
     watchers.add(look);

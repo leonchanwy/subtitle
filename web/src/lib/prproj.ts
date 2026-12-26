@@ -35,12 +35,16 @@ export function captionText(b64: string): string {
     const body = field(12 + v.getUint32(12, true), 0);
     const runs = body < 0 ? -1 : field(body, 0);
     if (runs < 0) return "";
+    const n = v.getUint32(runs, true);
+    if (runs + 4 + 4 * n > bytes.length) return "";
     let out = "";
-    for (let i = 0, n = v.getUint32(runs, true); i < n; i++) {
+    for (let i = 0; i < n; i++) {
       const at = runs + 4 + 4 * i;
       const s = field(at + v.getUint32(at, true), 0);
       if (s < 0) continue;
-      out += new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(s + 4, s + 4 + v.getUint32(s, true)));
+      const len = v.getUint32(s, true);
+      if (s + 4 + len > bytes.length) return "";
+      out += new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(s + 4, s + 4 + len));
     }
     return out.replace(/\r\n?|[\u2028\u2029\u0003]/g, "\n").replace(/[ \t]*\n[ \t]*/g, "\n").replace(/\n{2,}/g, "\n").trim();
   } catch {
@@ -50,12 +54,20 @@ export function captionText(b64: string): string {
 }
 
 const OBJECT = /\n\t<(Block|CaptionDataClipTrackItem|CaptionDataClipTrack|DataTrackGroup|Sequence) ObjectU?ID="([^"]+)"/g;
+/** 單一 XML 物件緩衝上限：避免少結尾標籤造成記憶體無限膨脹 */
+const MAX_OBJECT_CHARS = 64 * 1024 * 1024;
+/** 整份解壓縮上限：真實 90 MB 專案約展開 2–3 GB，設 8 GB 擋惡意壓縮炸彈 */
+const MAX_PROJECT_BYTES = 8 * 1024 ** 3;
 type Item = { start: number; end: number; blocks: string[] };
 
 class Collector {
   private buf = "";
   private open: { tag: string; id: string; at: number } | null = null;
   private seek = 0;
+  private readonly maxObjectChars: number;
+  constructor(maxObjectChars = MAX_OBJECT_CHARS) {
+    this.maxObjectChars = maxObjectChars;
+  }
   /** 每塊字幕的代號（BinaryHash）；一樣的內容 Premiere 只存一次，其他塊只寫代號 */
   blocks = new Map<string, string>();
   texts = new Map<string, string>();
@@ -84,6 +96,7 @@ class Collector {
       const end = this.buf.indexOf(close, this.seek);
       if (end < 0) {
         this.buf = this.buf.slice(this.open.at);
+        if (this.buf.length > this.maxObjectChars) throw new ProjectError("這個專案檔太大或格式異常，讀不了，請匯出 SRT 再放。");
         this.seek = Math.max(1, this.buf.length - close.length);
         this.open.at = 0;
         return;
@@ -141,11 +154,13 @@ const unescapeXml = (s: string) => s.replace(/&(lt|gt|quot|apos|amp);/g, (_, e: 
 export class ProjectError extends Error {}
 
 /** 讀專案檔裡每個有字幕的序列。onProgress 給 0–1 */
-export async function readProject(file: Blob, o: { onProgress?: (p: number) => void; signal?: AbortSignal } = {}): Promise<PrSequence[]> {
+export async function readProject(file: Blob, o: { onProgress?: (p: number) => void; signal?: AbortSignal; maxBytes?: number; maxObjectChars?: number } = {}): Promise<PrSequence[]> {
   const head = new Uint8Array(await file.slice(0, 2).arrayBuffer());
   const gz = head[0] === 0x1f && head[1] === 0x8b;
   if (!gz && head[0] !== 0x3c) throw new ProjectError("這個檔案不是 Premiere 專案檔，請放 .prproj 或 SRT。");
+  const maxBytes = o.maxBytes ?? MAX_PROJECT_BYTES;
   let read = 0;
+  let decoded = 0;
   const counted = file.stream().pipeThrough(
     new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
       transform(chunk, c) {
@@ -157,17 +172,19 @@ export async function readProject(file: Blob, o: { onProgress?: (p: number) => v
   );
   const reader = (gz ? counted.pipeThrough(new DecompressionStream("gzip")) : counted).getReader();
   const dec = new TextDecoder("utf-8");
-  const col = new Collector();
+  const col = new Collector(o.maxObjectChars ?? MAX_OBJECT_CHARS);
   try {
     for (;;) {
       if (o.signal?.aborted) throw new DOMException("已停止", "AbortError");
       const { done, value } = await reader.read();
       if (done) break;
+      decoded += value.byteLength;
+      if (decoded > maxBytes) throw new ProjectError("這個專案檔太大或格式異常，讀不了，請匯出 SRT 再放。");
       col.push(dec.decode(value, { stream: true }));
     }
     col.push(dec.decode());
   } catch (e) {
-    if ((e as Error)?.name === "AbortError") throw e;
+    if ((e as Error)?.name === "AbortError" || e instanceof ProjectError) throw e;
     throw new ProjectError("這個專案檔讀到一半壞掉了，請在 Premiere 重新存檔再放一次。");
   } finally {
     reader.cancel().catch(() => {});
