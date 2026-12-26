@@ -1,6 +1,6 @@
 // 從 Premiere 來改字幕：面板在自己的電腦上開一個小門（127.0.0.1），這裡去拿聲音和字幕，改好再送回去。
 // 聲音和字幕只在這台電腦裡走，不經過網路（按「請 Claude」的時候，字幕的文字由面板經過公司的伺服器送給 Claude）。網址裡的 k 是這一份專用的密碼：瀏覽紀錄裡會有，但只有這台電腦、這個網站用得到，面板收掉就失效。
-// 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改；講好的樣本在 test/fixtures/premiere-link.json，兩邊各放一份、都用它跑測試。
+// 面板那半在 Premiere 面板 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改；講好的樣本在 test/fixtures/premiere-link.json，兩邊各放一份、都用它跑測試。
 import { PREMIERE_TAB, tellPremiereTab } from "./premiereTab";
 import { DEFAULT_PRESET, PRESET_KEY, type VideoKind, applyVariants, getPreset, kindKey, normalizePresetId, pickedKey, variantPairs } from "./presets";
 import { applyReplacementsToLines } from "./exactsub";
@@ -293,7 +293,7 @@ function addSpent(token: string, usd: number) {
     // 記不下來：不說就好
   }
 }
-/** 和面板上寫的一樣（sweetice-premiere 的 core/check-list.ts） */
+/** 和面板上寫的一樣（Premiere 面板 的 core/check-list.ts） */
 export const spentText = (usd: number): string => (usd <= 0 ? "" : usd < 0.01 ? "用了不到 US$0.01 的公司額度。" : `大約用了 US$${usd.toFixed(2)} 的公司額度。`);
 
 /** 面板在這台 Mac 用 Whisper 再聽一遍的狀況（面板那半：cep-plugin/src/web-edit.ts 的 more）。舊的面板、沒裝的都是 missing */

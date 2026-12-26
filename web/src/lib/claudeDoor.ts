@@ -1,6 +1,6 @@
 // 從 Premiere 來的字幕：請 Claude 做事不用複製貼上。題目經過面板的小門給 Claude 桌面版的 Sweetice 連接器，寫好交回來，這裡自己收下。
 // 一樣是人自己開的 Claude、自己按送出，用的是人自己的訂閱；網站只把題目放在這台電腦的面板裡，不經過網路。
-// 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-tasks.ts 和 cep-plugin/src/web-edit.ts（task、said），兩邊的格式要一起改。
+// 面板那半在 Premiere 面板 的 uxp-plugin/src/core/web-tasks.ts 和 cep-plugin/src/web-edit.ts（task、said），兩邊的格式要一起改。
 import { type PremiereLink, knock } from "./premiereLink";
 
 /** on 現在就拿得到；off 連接器裝了、Claude 還沒打開；none 拿不到（舊的面板、沒裝連接器），照舊複製貼上 */

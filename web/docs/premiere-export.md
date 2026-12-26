@@ -16,7 +16,7 @@
 | --- | --- | --- | --- | --- |
 | 每層一份 SRT | 可以，是字幕軌 | 幾乎沒有，要在 Premiere 用字幕軌樣式一次套 | 高，SRT 一定能匯入 | 做了 |
 | FCP7 XML 文字產生器 | 應該可以（Adobe 說 FCP7 的字幕標題會轉過來） | 文字、時間、字形、字級、顏色、位置、角度；陰影描邊底框沒有 | 中，沒在真的 Premiere 驗證 | 做了 |
-| 面板 JSON＋Motion Graphics 範本 | 可以，是圖形 | 全部（樣式做在範本裡） | 高，但要靠 sweetice-premiere 面板 | 定好格式 |
+| 面板 JSON＋Motion Graphics 範本 | 可以，是圖形 | 全部（樣式做在範本裡） | 高，但要靠 Premiere 面板 | 定好格式 |
 | TTML／IMSC 帶顏色位置 | 可以，是字幕軌 | 不確定 Premiere 匯入時保留多少 | 低到中 | 沒做 |
 | 透明 PNG＋XML | 不行，是圖片 | 全部（畫在圖上） | 中，字形要瀏覽器裡有 | 沒做 |
 | Premiere 的「資料驅動」範本 | 範本裡可以 | 範本決定 | 不適合字幕 | 沒做 |
@@ -25,7 +25,7 @@
 
 1. **馬上能用**：下載 zip，把每一層的 SRT 拖進 Premiere，各層存一個字幕軌樣式（小字一個、大字一個……），之後每支片直接套。
 2. **想少做一點**：試 `cards.xml`。如果 Premiere 真的把它變成可改字的文字圖層，位置和顏色都會先擺好，只要補陰影、描邊和底框。
-3. **長遠**：sweetice-premiere 面板讀 `cards.json`，用 `insertMogrtFromPath` 依卡的種類放對應的 .mogrt，再用 `MogrtText.setText` 填字。樣式全部做在範本裡，最接近交片標準。
+3. **長遠**：Premiere 面板讀 `cards.json`，用 `insertMogrtFromPath` 依卡的種類放對應的 .mogrt，再用 `MogrtText.setText` 填字。樣式全部做在範本裡，最接近交片標準。
 
 ## 研究過程和限制
 
@@ -129,13 +129,13 @@ type Card = {
 | --- | --- |
 | `01-dialog-host.srt`… | 每層一份 SRT。順序由下到上：小字（有兩個以上角色時依角色分檔）、內心話、大字、人物標籤、花字。同一層時間重疊的句子分到 `-2` 檔，因為一條字幕軌上的字幕不能疊在一起 |
 | `cards.xml` | FCP7 XML，一個 1080×1920 的序列，每層一條（或幾條）視訊軌，每張卡一段文字 |
-| `cards.json` | 給 sweetice-premiere 面板的資料 |
+| `cards.json` | 給 Premiere 面板的資料 |
 | `README.txt` | 簡短說明 |
 
 - zip 用 store 模式（不壓縮），檔名是 UTF-8 並設好旗標。程式產生的檔名是英文；如果 `baseName` 用中文，macOS 和 Windows 11 的內建解壓縮看得懂，很舊的 Windows 10 可能顯示亂碼（沒有在 Windows 上實測）。測試裡用 Python 的 zipfile 和 unzip 都打得開。
 - 時間碼支援 23.976、24、25、29.97（可選 drop frame）、30、50、59.94（可選 drop frame）、60。秒數換影格四捨五入到最近一格；drop frame 時間碼用分號（`00:01:00;02`）。
 
-## 面板 JSON 格式（給 sweetice-premiere）
+## 面板 JSON 格式（給 Premiere 面板）
 
 完整範例：[`premiere-panel-example.json`](./premiere-panel-example.json)。重點欄位：
 
@@ -186,7 +186,7 @@ type Card = {
 - origin 的單位和方向（往下是正還是負）。
 - SRT 裡的 `<font color>` 會不會被讀（程式沒有用到）。
 - Premiere 匯入 SRT 時對 29.97 等影格率的對齊方式（程式給的是毫秒，Premiere 會自己對齊影格）。
-- 面板 JSON 實際接 UXP API 的效果（sweetice-premiere 這次沒讀也沒動）。
+- 面板 JSON 實際接 UXP API 的效果（Premiere 面板 這次沒讀也沒動）。
 - zip 在 Windows 檔案總管的解壓縮（只在 Linux 用 Python zipfile 和 unzip 驗證過）。
 - 思源黑體在 Premiere 裡的家族名稱：電腦上裝的是 Adobe Fonts 的「Source Han Sans TC」還是 Google 的「Noto Sans CJK TC／Noto Sans TC」，名稱不同，字形可能會顯示成缺字形。
 
