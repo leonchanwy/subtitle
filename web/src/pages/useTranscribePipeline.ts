@@ -1,5 +1,5 @@
 // Transcribe 流程組裝 hook：設定快照、腳本摘要、付費進度保存、runPipeline 與音訊解碼
-import { type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction, useMemo } from "react";
+import { type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction, useMemo, useState } from "react";
 import { AudioReadError, decodeToMono16k } from "../lib/audio";
 import { rangesSeconds } from "../lib/ranges";
 import { loadTraditionalConverter } from "../lib/exactsub";
@@ -11,6 +11,7 @@ import { type FlowPlan } from "../lib/pipeline/deps";
 import { audioListener } from "../lib/pipeline/listen";
 import { type PipelineDeps, type PipelineInput, claudeJudge, gptThird, providerTranscriber, runPipeline } from "../lib/pipeline/run";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
+import { type EpisodeNotes, pickNotes, pickedNotes } from "../lib/notes";
 import { type Output, presetFor, writingFor } from "../lib/output";
 import { type Preset, type PresetId, type SegmentOptions, optionsFromPreset, variantPairs, wordingRules, writingOf } from "../lib/presets";
 import type { TimeRange } from "../lib/ranges";
@@ -20,6 +21,7 @@ import { APP_VERSION } from "../lib/version";
 import { loadTranscriptTraditional } from "../lib/zhConvert";
 import type { ProofCue } from "../lib/proofread";
 import type { estimate } from "../lib/cost";
+import { fileKey } from "./HighlightsPanel";
 import type { Premiere } from "./PremiereBack";
 import type { RunStage } from "./RunSteps";
 import { AUTO_CUT_MOVE, type KeepDraft, type Prior, type RunMeta, LOST_WARNING, metaSegment, metaWarnings, writtenJobs } from "./transcribeParts";
@@ -166,9 +168,26 @@ export function useTranscribePipeline({
   );
   const brandTerms = useMemo(() => [...new Set(glossaryEntries(glossary).filter((e) => e.group === "brands").flatMap((e) => [e.zh, e.ms]).map((n) => n.trim()).filter(Boolean))], [glossary]);
 
+  /** 這集的文字稿：從 Premiere 來的由面板帶來，自己選影片的在「準備」貼，記在這台電腦，換影片就不會用到別集的 */
+  const ownId = file && !premiere ? fileKey(file) : "";
+  const kept = useMemo(() => (ownId ? (pickedNotes(ownId) ?? undefined) : undefined), [ownId]);
+  const [own, setOwn] = useState<{ id: string; notes?: EpisodeNotes }>();
+  const ownNotes = own && own.id === ownId ? own.notes : kept;
+  const setOwnNotes = (notes: EpisodeNotes | undefined) => {
+    pickNotes(ownId, notes ?? null);
+    setOwn({ id: ownId, notes });
+  };
+  /** 只在寫中文字幕時給 AI 看：文字稿是中文寫的，照原文寫（馬來文節目）的沒考過，怕它跟著寫成中文 */
+  const canNote = (output: Output) => writingFor(preset, output) !== "general";
+  const notesFor = (output: Output) => (canNote(output) ? (premiere ? premiere.session.notes : ownNotes) : undefined);
+  /** 付費的只有「最準確」考過（研究紀錄 044：會誤導的錯少四成），其他做法不給 */
+  const paidNotes = (p: FlowPlan, output: Output) => (p === "best" ? notesFor(output)?.text : undefined);
+
   /** 現在畫面上的設定，跑一次要用到的全部 */
   function makeSetup(): RunSetup {
+    const notes = composing ? paidNotes(plan, out) : undefined;
     return {
+      ...(notes ? { notes } : {}),
       presetId,
       preset: presetFor(preset, out),
       output: out,
@@ -249,6 +268,7 @@ export function useTranscribePipeline({
       writing: writingOf(s.preset),
       collapseRepeats: !!s.preset.collapseRepeats,
       scriptSummary: summary.text,
+      ...(s.notes ? { episodeNotes: s.notes } : {}),
       show: s.show,
       topic: s.topic,
       extraPrompt: s.extraPrompt,
@@ -269,6 +289,7 @@ export function useTranscribePipeline({
         names: episodeNames(s.names),
         ...(summary.text ? { scriptSummaryBy: summary.by } : {}),
         rangesText: s.rangesText,
+        ...(s.notes ? { episodeNotesChars: s.notes.length } : {}),
       },
     };
   }
@@ -402,9 +423,6 @@ export function useTranscribePipeline({
     return true;
   }
 
-  /** 這集的文字稿只在寫中文字幕時給 Claude 看：文字稿是中文寫的，照原文寫（馬來文節目）的沒考過，怕它跟著寫成中文 */
-  const canNote = (output: Output) => writingFor(preset, output) !== "general";
-  const notesFor = (output: Output) => (canNote(output) ? premiere?.session.notes : undefined);
   const freeOutput: Output = out.kind === "to" ? { kind: "zh" } : out;
 
   return {
@@ -418,6 +436,9 @@ export function useTranscribePipeline({
     runNew,
     canNote,
     notesFor,
+    paidNotes,
+    ownNotes,
+    setOwnNotes,
     freeOutput,
   };
 }

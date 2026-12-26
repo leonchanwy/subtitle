@@ -114,10 +114,8 @@ export type PipelineInput = {
   writing?: Writing;
   /** 收尾時把連講兩三次的詞留一次（Preset.collapseRepeats） */
   collapseRepeats?: boolean;
-  /** 腳本摘要（只放摘要，不放整份腳本） */
-  scriptSummary?: string;
-  /** 這集的剪輯腳本或現場文字稿，整份：只給一次寫定稿的模型猜聽錯的字（compose.ts 的 episodeNotes）。不寫進結果檔（裡面有沒剪進去的話） */
-  episodeNotes?: string;
+  scriptSummary?: string; // 只放摘要，不放整份腳本
+  /** 剪輯腳本或現場文字稿，整份：只給一次寫定稿的模型猜聽錯的字。不寫進結果檔（裡面有沒剪進去的話） */ episodeNotes?: string;
   show?: string;
   topic?: string;
   /** 使用者給 Claude 的額外說明，接在節目背景後面 */
@@ -587,8 +585,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         pcm: input.pcm,
         sampleRate: rate,
         terms: input.terms,
-        scriptSummary: input.scriptSummary,
-        ...(input.episodeNotes ? { notes: input.episodeNotes } : {}),
+        scriptSummary: input.scriptSummary, ...(input.episodeNotes ? { notes: input.episodeNotes } : {}),
         background,
         // CCY 的中文行一律轉繁體，和全中文版翻譯一樣；一般寫法照「轉成繁體」的設定
         toTraditional: !input.writing || input.writing === "ccy" || toTrad ? deps.toTraditional : undefined,

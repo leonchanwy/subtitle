@@ -1,11 +1,12 @@
 // Transcribe 第 1 步「準備」上半部與底部按鈕區（待續卡片、檔案選取、片種／風格／做法、NeedKeys、開始按鈕）
-import type { MutableRefObject, ReactNode } from "react";
+import { type MutableRefObject, type ReactNode, useState } from "react";
 import { Alert, FileDrop, NeedKeys, Segmented, openKeys } from "../components";
 import { IconClock, IconEye, IconFilm, IconGear, IconGlobe, IconPerson, IconPlay, IconPortrait, IconReplay, IconSparkle, IconStyle } from "../icons";
 import { aboutUsd } from "../lib/cost";
 import { type Glossary, episodeNames } from "../lib/glossary";
 import type { HistoryEntry } from "../lib/history";
 import { panelInstead, setOwn } from "../lib/keys";
+import type { EpisodeNotes } from "../lib/notes";
 import { type Output, lastTranslation, outputName } from "../lib/output";
 import type { PendingRun } from "../lib/pending";
 import { type FlowPlan, PLAN_LABEL } from "../lib/pipeline/deps";
@@ -18,6 +19,7 @@ import { downloadText } from "../lib/srt";
 import { formatClock, type TimeRange } from "../lib/ranges";
 import type { EarReady } from "../lib/localEar";
 import { madeBefore, openEntry } from "../lib/reopen";
+import EpNotes from "./EpNotes";
 import OutputPick from "./OutputPick";
 import RunSteps, { type RunStage } from "./RunSteps";
 import ScriptPanel from "./ScriptPanel";
@@ -29,7 +31,7 @@ export type ModeCardItem = { m: SegMode; plan?: FlowPlan; icon: ReactNode; label
 
 export function TranscribeSetupSection({
   running, halfway, file, resume, setResume, made, setMade, local, ear, earNames,
-  paying, autoKind, saveNowRef, names, setNames, topic, setTopic, script, setScript,
+  paying, autoKind, saveNowRef, names, setNames, topic, setTopic, script, setScript, notes, onNotes,
   usedForRef, setFile, reachableRef, setResult, setEdits, setEpisode, setRunMeta, setRangesText,
   restore, resumePending, dropPending, askStyle, askLong, unknownShort, kind, presetId, preset,
   pickPreset, pickable, out, setOut, effectiveMode, mode, composing, canTranscribe, glossary,
@@ -46,6 +48,8 @@ export function TranscribeSetupSection({
   autoKind: MutableRefObject<boolean>; saveNowRef: MutableRefObject<(() => void) | null>;
   names: string; setNames: (v: string) => void; topic: string; setTopic: (v: string) => void;
   script: ScriptState | null; setScript: (s: ScriptState | null) => void;
+  /** 這集的剪輯腳本或現場文字稿；這個做法用不到就沒有 onNotes */
+  notes?: EpisodeNotes; onNotes?: (n: EpisodeNotes | undefined) => void;
   usedForRef: MutableRefObject<{ file: File; names: string; topic: string; script: ScriptState | null } | null>;
   setFile: (f: File | null) => void; reachableRef: MutableRefObject<number>;
   setResult: (v: null) => void; setEdits: (v: null) => void; setEpisode: (v: null) => void; setRunMeta: (v: null) => void;
@@ -70,6 +74,7 @@ export function TranscribeSetupSection({
   rerunClaude: () => Promise<void>; result: unknown; go: (n: number) => void;
   abortRef: MutableRefObject<AbortController | null>; ready: boolean; run: () => Promise<void>;
 }) {
+  const [pasting, setPasting] = useState<string | null>(null);
   return (
     <section className="card wizard-card" aria-label="準備">
       {!running &&
@@ -184,6 +189,7 @@ export function TranscribeSetupSection({
           <input value={names} onChange={(e) => setNames(e.target.value)} disabled={running} placeholder="來賓的名字，用逗號分開（最常被聽錯）" aria-label="這一集的人名" />
           {episodeNames(names).length > 2 && <p className="name-chips" aria-label={`填了 ${episodeNames(names).length} 個名字`}>{episodeNames(names).map((n) => <span key={n}>{n}</span>)}</p>}
           <ScriptPanel script={script} onScript={setScript} glossary={glossary} keys={keys} names={names} onNames={setNames} disabled={running} />
+          {file && !local && !running && onNotes && <EpNotes who="OpenAI" notes={notes} onNotes={onNotes} pasting={pasting} setPasting={setPasting} />}
         </div>
         {!premiere && <EarLine local={local} ear={ear} running={running} to={earNames} onOwn={() => openKeys()} onLocal={() => setOwn(false)} />}
         <button type="button" className="setup-line" aria-expanded={setupOpen} onClick={() => setSetupOpen(!setupOpen)} disabled={running}>

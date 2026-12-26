@@ -171,7 +171,7 @@ export function estimate(o: {
   /** 新流程：Opus 只判斷要看的句子（取代 opus 的整份校對估算） */
   judge?: boolean;
   /** 一次寫定稿（取代重聽和判斷） */
-  composer?: { model: string; label: string; flex?: boolean; window?: "2h" | "8h" } | null;
+  composer?: { model: string; label: string; flex?: boolean; window?: "2h" | "8h"; /** 文字稿幾個字 */ notesChars?: number } | null;
   mixed?: boolean;
   terms?: boolean;
   script?: { model: string; label: string; chars: number } | null;
@@ -186,7 +186,7 @@ export function estimate(o: {
   if (o.second) add(o.second.label, sttCost(o.second.id, o.second.model, o.minutes, { terms: o.terms }));
   if (o.third) add(o.third.label, sttCost(o.third.id, o.third.model, o.minutes * (o.third.share ?? THIRD_SHARE)));
   if (o.listener) add(o.listener.label, listenCost(o.minutes, o.listener.model));
-  if (o.composer) add(o.composer.label, composeCostFor(Math.round(o.minutes * LINES_PER_MINUTE), o.minutes, o.composer.model, { flex: o.composer.flex, window: o.composer.window }));
+  if (o.composer) add(o.composer.label, composeCostFor(Math.round(o.minutes * LINES_PER_MINUTE), o.minutes, o.composer.model, { flex: o.composer.flex, window: o.composer.window, notesChars: o.composer.notesChars }));
   if (o.judge) add("Claude Opus", judgeCost(o.minutes, { second: !!o.second, third: !!o.third, thirdAll: (o.third?.share ?? THIRD_SHARE) >= 1, listener: !!o.listener }));
   else if (o.opus) add("Claude Opus", opusCost(o.minutes, !!o.second, !!o.mixed));
   if (o.script) add(o.script.label, scriptCost(o.script.model, o.script.chars));

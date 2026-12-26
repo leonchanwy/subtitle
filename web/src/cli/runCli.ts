@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TARGET_SAMPLE_RATE } from "../lib/audio";
-import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, formatEntryLine, glossaryRules, parseGlossaryFile, defaultGlossary, glossaryEntries } from "../lib/glossary";
+import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, glossaryRules, defaultGlossary, glossaryEntries } from "../lib/glossary";
 import { type KeySet, MissingKeyError, type RunDeps, createDeps, estimateRun, type FlowPlan, PLAN_LABEL, pickPlan } from "../lib/pipeline/deps";
 import { type PipelineInput, type PipelineRun, expandTranscript, finishLines, runPipeline } from "../lib/pipeline/run";
 import { readThrough } from "../lib/pipeline/readthrough";
@@ -22,7 +22,6 @@ import { type PresetId, PRESET_IDS, basePreset, writingOf, wordingRules, getPres
 import { type TimeRange, formatClock, parseRanges } from "../lib/ranges";
 import { runSummary } from "../lib/pipeline/runResult";
 import { runReportMarkdown } from "../lib/runScore";
-import { parseNameList } from "../lib/score";
 import {
   type ScriptAiProvider,
   type ScriptAiResult,
@@ -42,9 +41,11 @@ import {
 import { llmCost, lockedTranslateCost, translateLinesCost, readCostFor } from "../lib/cost";
 import { DEFAULT_TRANSLATE_MODEL, setClientOverridesForTests } from "../lib/llm";
 import { defaultLanguage } from "../lib/lang";
-import { tidyNotes } from "../lib/notes";
 import type { LineRecord, RunResult } from "../lib/pipeline/types";
+import { glossaryFromFile, readEpisodeNotes } from "./episodeFiles";
 import { judgeFiles, loadOpenCc } from "./judgeCli";
+
+export { glossaryFromFile };
 
 export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或影片檔 [選項]
 
@@ -502,19 +503,6 @@ export type EpisodeContext = {
 /** 讀好的名詞檔、這集人名、腳本（還沒組成這集的名詞） */
 export type EpisodeInputs = { glossary: Glossary; entries: GlossaryEntry[]; names: string[]; script: ScriptState | null; notes: string[] };
 
-/** 名詞檔（Audit 網頁版匯出的 JSON 或 CSV）轉成名詞表；讀不懂的格式退回只讀人名欄 */
-export function glossaryFromFile(text: string): { glossary: Glossary; entries: GlossaryEntry[]; note?: string } {
-  const p = parseGlossaryFile(text);
-  const glossary = Object.fromEntries(GROUPS.map((g) => [g, ""])) as Glossary;
-  if (p.error || !p.entries.length) {
-    const forms = parseNameList(text).flatMap((n) => n.forms);
-    glossary.people = forms.join("\n");
-    return { glossary, entries: forms.map((zh) => ({ group: "people", zh, ms: "", misheard: [] })), note: `名詞檔不是 Audit 網頁版匯出的格式${p.error ? `（${p.error}）` : ""}，只讀了 ${forms.length} 個名字。` };
-  }
-  for (const g of GROUPS) glossary[g] = p.entries.filter((e) => e.group === g).map((e) => formatEntryLine(e)).join("\n");
-  return { glossary, entries: p.entries, ...(p.skipped.length ? { note: `名詞檔有 ${p.skipped.length} 行沒有讀進來。` } : {}) };
-}
-
 /** 讀名詞檔、這集人名、腳本（腳本只用程式抽詞，不花錢） */
 export async function loadEpisodeInputs(a: Pick<CliArgs, "glossary" | "script" | "names"> & { preset?: PresetId }, read: (p: string) => Uint8Array, exists: (p: string) => boolean): Promise<EpisodeInputs> {
   const notes: string[] = [];
@@ -540,16 +528,6 @@ export async function loadEpisodeInputs(a: Pick<CliArgs, "glossary" | "script" |
     script = newScript(body, basename(a.script), glossary);
   }
   return { glossary, entries, names, script, notes };
-}
-
-/** 整份文字稿：和網站從 Premiere 帶來的那份用同一個整理（notes.ts） */
-async function readEpisodeNotes(path: string, io: Pick<CliIo, "readBytes" | "exists">): Promise<string> {
-  if (!io.exists(path)) throw new Error(`找不到文字稿 ${path}`);
-  const ext = extname(path).toLowerCase();
-  if (ext === ".pdf") throw new Error("PDF 的文字讀不準（尤其是中文），請把文字稿存成 .txt、.md 或 .docx 再給。");
-  const text = tidyNotes(ext === ".docx" ? await readDocx(io.readBytes(path)) : decodeText(io.readBytes(path)));
-  if (!text) throw new Error(`文字稿 ${path} 裡沒有字`);
-  return text;
 }
 
 /** 照網站的方式組這集的名詞：這集人名在前、再來腳本確認的詞、最後名詞表。script 有給時用它取代 inputs.script（例如 AI 整理過的） */
@@ -759,8 +737,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     const inputs = await loadEpisodeInputs(a, io.readBytes, io.exists);
     let ctx = contextFrom(inputs);
     const episodeNotes = a.episodeNotes ? await readEpisodeNotes(a.episodeNotes, io) : "";
-    if (episodeNotes) say(`這集的文字稿 ${episodeNotes.length.toLocaleString("en-US")} 個字，給寫字幕的模型看。`);
-    for (const n of ctx.notes) say(n);
+    for (const n of [...(episodeNotes ? [`這集的文字稿 ${episodeNotes.length.toLocaleString("en-US")} 個字，給寫字幕的模型看。`] : []), ...ctx.notes]) say(n);
     say(`這集人名 ${ctx.names.length} 個、名詞 ${ctx.terms.length} 個${ctx.scriptSummary ? "、有腳本摘要" : ""}`);
 
     // AI 整理腳本：開始前先決定用哪一家、算進預估；--dry-run 不呼叫

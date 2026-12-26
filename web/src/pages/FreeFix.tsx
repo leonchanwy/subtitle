@@ -5,7 +5,7 @@ import { Advanced, Alert, Progress } from "../components";
 import { IconCheck, IconSparkle, IconStop } from "../icons";
 import { decodeToMono16k } from "../lib/audio";
 import { checkPasted, pastedAll } from "../lib/pipeline/freeCompose";
-import { type EpisodeNotes, readNotes } from "../lib/notes";
+import type { EpisodeNotes } from "../lib/notes";
 import { isMalayAnswer } from "../lib/pipeline/freeMalay";
 import type { Cue } from "../lib/pipeline/highlights";
 import { type Progress as Hearing, listen } from "../lib/sense/listen";
@@ -14,6 +14,7 @@ import { type PremiereLink, hearOnMac, macEar, spentOn, spentText } from "../lib
 import type { ChunkResult } from "../lib/transcribe";
 import AskClaude, { type AskState, forgetAsked, useOtherAsk } from "./AskClaude";
 import { useClaudeReady } from "./DoorAsk";
+import EpNotes from "./EpNotes";
 import { useClaudePace, usePanelAsk } from "../lib/panelAsk";
 import { premiereWorking } from "../lib/premiereTab";
 import { type PanelSay, usePanelListens, usePanelSay } from "../lib/panelSay";
@@ -252,54 +253,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     onNotes?.(n);
   };
   const notesBox = onNotes && !(writing && !writing.failed) && (
-    <div className="ep-notes">
-      {notes ? (
-        <small>
-          <IconCheck size={16} /> Claude 會一起看{notes.title ? `「${notes.title}」` : "你貼的文字稿"}，人名、店名猜得比較準。{" "}
-          <button type="button" className="link-btn" onClick={() => changeNotes(undefined)}>
-            不是這一集？拿掉
-          </button>
-        </small>
-      ) : pasting === null ? (
-        <small>
-          有這一集的剪輯腳本或現場文字稿？{" "}
-          <button type="button" className="link-btn" onClick={() => setPasting("")}>
-            貼上來
-          </button>
-          ，人名、店名會更準。
-        </small>
-      ) : (
-        <>
-          <label>
-            在 Google 文件全選、複製，貼在這裡
-            <textarea
-              rows={4}
-              value={pasting}
-              onChange={(e) => setPasting(e.target.value)}
-              // 貼上就用，不用再按一次：「用這份」沒按到，Claude 就沒看到
-              onPaste={(e) => {
-                const text = e.clipboardData.getData("text");
-                if (!text.trim()) return;
-                e.preventDefault();
-                changeNotes(readNotes({ title: "", text: `${pasting}\n${text}` }));
-              }}
-              autoFocus
-            />
-          </label>
-          <button
-            type="button"
-            className="btn small"
-            disabled={!pasting.trim()}
-            onClick={() => changeNotes(readNotes({ title: "", text: pasting }))}
-          >
-            用這份
-          </button>{" "}
-          <button type="button" className="link-btn" onClick={() => setPasting(null)}>
-            不貼了
-          </button>
-        </>
-      )}
-    </div>
+    <EpNotes who="Claude" notes={notes} onNotes={changeNotes} pasting={pasting} setPasting={setPasting} />
   );
 
   /** 花錢的那兩個；已經付過的不再列 */
@@ -316,7 +270,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
       id: "full" as const,
       ready: !!full.start,
       name: `全付費，${full.price}`,
-      how: `${full.kept ? "已經付過的不用再付。" : ""}ElevenLabs 和 OpenAI 聽，OpenAI 邊聽邊寫。不用複製貼上，等幾分鐘就好。聲音會傳給這兩家。`,
+      how: `${full.kept ? "已經付過的不用再付。" : ""}ElevenLabs 和 OpenAI 聽，OpenAI 邊聽邊寫。不用複製貼上，等幾分鐘就好。聲音會傳給這兩家${notes ? "，文字稿會傳給 OpenAI" : ""}。`,
       button: full.start ? `花${full.price}` : `先存 ${full.lack.join("、")} key`,
       go: full.start ?? full.getKey,
     },
