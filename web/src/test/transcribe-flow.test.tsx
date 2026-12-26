@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { clearHistory } from "../lib/history";
-import { clearKeys, setKey } from "../lib/keys";
+import { clearKeys, setKey, setOwn } from "../lib/keys";
 import { getClientOverrides, setClientOverridesForTests } from "../lib/llm";
 import { clearPending, loadPendings, savePending } from "../lib/pending";
 import { clearWork, keepFile, loadWork, workSaved } from "../lib/work";
@@ -476,6 +476,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     await clickText("回到準備");
     await wait(() => !!button("重新做一次"));
     await act(async () => {
+      setOwn(true); // 選了用自己的 key，但一把都沒填
       setKey("google", "");
       setKey("openai", "");
       setKey("anthropic", "");

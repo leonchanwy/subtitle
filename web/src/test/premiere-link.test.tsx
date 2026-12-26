@@ -1569,6 +1569,8 @@ describe("從 Premiere 打開", () => {
         expect(button(/^花約 US\$0\.04$/)).toHaveLength(0);
         expect(button(/^先存/).map((b) => b.textContent)).toEqual(["先存 ElevenLabs key", "先存 ElevenLabs、OpenAI key"]);
         await press(button(/^先存/)[0]);
+        // 先打開「用自己的 AI key」，才有地方填
+        await act(async () => document.querySelector<HTMLInputElement>('[role="dialog"] [role="switch"]')!.click());
         expect(document.querySelector('[role="dialog"]')?.textContent).toContain("ElevenLabs");
         expect(paid).toHaveLength(0);
       });

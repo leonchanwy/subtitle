@@ -1,11 +1,15 @@
 // 影音轉字幕那一頁用的小元件、選項和記在瀏覽器裡的設定名稱（從 Transcribe.tsx 搬出來的，這裡不放那一頁的狀態）
-import { IconCheck, IconDownload, IconEye, IconGlobe, IconSparkle, IconUpload, IconFilm, IconLandscape } from "../icons";
-import { type PendingRun, type WaitChoice } from "../lib/pending";
+import { IconCheck, IconDownload, IconEar, IconEye, IconGlobe, IconSparkle, IconUpload, IconFilm, IconLandscape } from "../icons";
+import { convertLinesToTraditional } from "../lib/exactsub";
+import { MIXED } from "../lib/lang";
+import { type PendingRun, type RunSetup, type WaitChoice } from "../lib/pending";
 import { PRICES_CHECKED, PRICE_NOTES, estimate, formatUsd } from "../lib/cost";
 import { type SavedJob } from "../lib/pipeline/compose";
 import type { LineRecord, RunResult } from "../lib/pipeline/types";
 import { type PresetId, DEFAULT_PRESET, kindKey, type SegmentOptions, type VideoKind, getPreset, normalizePresetId } from "../lib/presets";
-import { type ChunkResult, type ProviderDef, type ProviderId } from "../lib/transcribe";
+import type { TimeRange } from "../lib/ranges";
+import { type ChunkResult, type ProviderDef, type ProviderId, type TranscribeOptions, TranscribeError, canTraditional, chunksFor, promptWithTerms, transcribeChunks } from "../lib/transcribe";
+import { type EarReady, HEARS } from "../lib/localEar";
 import { type FreeInput } from "../lib/pipeline/freeCompose";
 
 export const PROVIDER_KEY = "atsub.transcribeProvider";
@@ -143,6 +147,32 @@ export function ProviderCard({ p, selected, hasKey, onPick, disabled, compact, p
   );
 }
 
+/** 誰來聽、東西會不會送出去。預設是這台電腦；用自己的 key 是另外打開的 */
+export function EarLine({ local, ear, to, running, onOwn, onLocal }: { local: boolean; ear: EarReady | null; /** 用自己的 key 時會送去哪幾家 */ to: string[]; running: boolean; onOwn: () => void; onLocal: () => void }) {
+  return (
+    <div className="ear-line">
+      <IconEar size={20} />
+      {local ? (
+        <span>
+          <strong>這台電腦自己聽，影片和聲音不會上傳</strong>
+          <small>
+            聽得懂{HEARS}。<b>馬來語還聽不懂</b>，那幾段會空白或寫錯，要自己補。人名和同音字也常會錯。
+            {ear && !ear.have && `第一次要下載聽寫程式（${ear.mb} MB），之後不用。`}
+          </small>
+        </span>
+      ) : (
+        <span>
+          <strong>用你自己的 AI key</strong>
+          <small>聲音和字幕會送到 {to.join("、")}，費用算你自己的。</small>
+        </span>
+      )}
+      <button type="button" className="link-btn" onClick={local ? onOwn : onLocal} disabled={running}>
+        {local ? "想更準、要翻譯？用自己的 AI key" : "改用這台電腦聽，免費"}
+      </button>
+    </div>
+  );
+}
+
 export function CostLine({ cost, providers, minutes }: { cost: ReturnType<typeof estimate> | null; providers: ProviderId[]; minutes: number | null }) {
   if (!cost) return <p className="cost-line">選好影片後會顯示這次大概要花多少錢。</p>;
   const known = cost.parts.filter((p) => p.usd != null);
@@ -207,3 +237,55 @@ export function keepFreeAsked(code: string, v: FreeKept) {
     // 存不下：這一頁沒關就還在
   }
 }
+
+/** 送給某一家轉錄服務的設定 */
+export function buildSttOptions(
+  p: ProviderDef,
+  mdl: string,
+  s: Pick<RunSetup, "terms" | "language" | "prompt" | "diarize">,
+  apiKey: string,
+  endpoint: string,
+): TranscribeOptions {
+  const { terms, language: lang, prompt: say, diarize: who } = s;
+  return {
+    apiKey,
+    model: mdl,
+    language: lang,
+    // 沒有專有名詞欄位的 Whisper 類服務：名單接在提示詞後面
+    prompt: p.supportsPrompt ? (p.supportsTerms ? say : promptWithTerms(say, terms)) : undefined,
+    terms: p.supportsTerms && terms.length ? terms : undefined,
+    temperature: p.supportsPrompt ? 0 : undefined,
+    endpoint,
+    diarize: who,
+  };
+}
+
+/** 依停頓斷句用：只轉錄主稿，轉成繁體 */
+export async function runTranscribeWith(
+  p: ProviderDef,
+  opts: TranscribeOptions,
+  samples: Float32Array,
+  ranges: TimeRange[] | null,
+  toTraditional: boolean,
+  language: string,
+  signal: AbortSignal,
+  onProgress: (f: number) => void,
+): Promise<ChunkResult> {
+  let r = await transcribeChunks(
+    p,
+    opts,
+    // 有選時間範圍就只送那幾段，回來的時間已經加回整集的位置
+    chunksFor(samples, p.chunkSec, ranges),
+    { signal, onProgress: (done, total) => onProgress(total ? done / total : 0) },
+  );
+  if (!r.words.length && !r.segments.length) throw new TranscribeError(`${p.short} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
+  const sample = r.text || r.words.map((w) => w.text).join("");
+  if (toTraditional && (language === MIXED || canTraditional(sample))) {
+    const wt = await convertLinesToTraditional(r.words.map((w) => w.text));
+    const st = await convertLinesToTraditional(r.segments.map((s) => s.text));
+    const [tt] = await convertLinesToTraditional([r.text]);
+    r = { words: r.words.map((w, i) => ({ ...w, text: wt[i] ?? w.text })), segments: r.segments.map((s, i) => ({ ...s, text: st[i] ?? s.text })), text: tt ?? r.text };
+  }
+  return r;
+}
+

@@ -2932,6 +2932,27 @@ button.check-item:hover {
 .names-field > input {
   width: 100%;
 }
+/* 誰來聽、東西會不會送出去：一直看得到，不收在設定裡 */
+.ear-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 10px;
+}
+.ear-line > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.ear-line > span {
+  flex: 1 1 260px;
+}
+.ear-line small {
+  display: block;
+  margin-top: 2px;
+}
+.ear-line > .link-btn {
+  margin-left: 30px;
+}
 .preset-pick .hint {
   display: block;
 }

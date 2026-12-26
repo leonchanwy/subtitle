@@ -9,7 +9,7 @@ export function NeedAiKey({ id, what }: { id: "anthropic" | "openai" | "google";
     <NeedKeys ids={[id]}>
       {none && (
         <>
-          Claude、OpenAI、Google AI Studio 有一把就能用，在上面的「AI 服務」換。
+          這一步還不能在這台電腦上做，要用自己的 AI key。Claude、OpenAI、Google AI Studio 有一把就能用，在上面的「AI 服務」換。
           <br />
           {panelInstead(what)}
         </>

@@ -2,11 +2,11 @@
 import * as ort from "onnxruntime-web/wasm";
 import cmvn from "../lib/sense/cmvn.json";
 import { type Cue, toCues } from "../lib/sense/cut";
-import { greedy, senseFeatures, wordsOf } from "../lib/sense/feats";
+import { greedy, langOf, senseFeatures, wordsOf } from "../lib/sense/feats";
 import { type Manifest, readModel } from "../lib/sense/store";
 
 export type SenseIn = { type: "open"; manifest: Manifest } | { type: "hear"; id: number; pcm: Float32Array; offset: number };
-export type SenseOut = { type: "ready" } | { type: "heard"; id: number; cues: Cue[]; words?: Cue[] } | { type: "error"; id?: number; message: string };
+export type SenseOut = { type: "ready" } | { type: "heard"; id: number; cues: Cue[]; words?: Cue[]; /** 認出來的語言 */ lang?: string } | { type: "error"; id?: number; message: string };
 
 const post = (m: SenseOut) => (self as unknown as Worker).postMessage(m);
 let session: ort.InferenceSession | null = null;
@@ -36,8 +36,9 @@ self.onmessage = async (e: MessageEvent<SenseIn>) => {
     const said = greedy(out.data as Float32Array, out.dims[1], tokens);
     const until = m.offset + m.pcm.length / 16000;
     const cues = toCues(said, m.offset, until);
+    const heardLang = langOf(out.data as Float32Array, tokens);
     out.dispose();
-    post({ type: "heard", id: m.id, cues, words: wordsOf(said, m.offset, until) });
+    post({ type: "heard", id: m.id, cues, words: wordsOf(said, m.offset, until), lang: heardLang });
   } catch (err) {
     post({ type: "error", ...(m.type === "hear" && { id: m.id }), message: String((err as Error)?.message ?? err) });
   }

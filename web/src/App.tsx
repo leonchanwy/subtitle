@@ -248,7 +248,7 @@ export default function App() {
         <header className="topbar">
           {menu}
           {brand(false)}
-          <button className="icon-btn" aria-label="API Key" onClick={() => openKeys()}>
+          <button className="icon-btn" aria-label="自己的 AI key" onClick={() => openKeys()}>
             <IconKey size={18} />
           </button>
         </header>
@@ -284,8 +284,8 @@ export default function App() {
           <div className="sidebar-foot">
             <button className="key-btn" onClick={() => openKeys()}>
               <IconKey size={18} />
-              <span>API Key</span>
-              <span className={`pill ${badKeys ? "warn" : keyCount ? "ok" : ""}`}>{badKeys ? `${badKeys} 把不能用` : keyCount ? `已填 ${keyCount}` : "未填"}</span>
+              <span>自己的 AI key</span>
+              <span className={`pill ${badKeys ? "warn" : keyCount ? "ok" : ""}`}>{badKeys ? `${badKeys} 把不能用` : keyCount ? `已填 ${keyCount}` : "選填"}</span>
             </button>
           </div>
         </aside>

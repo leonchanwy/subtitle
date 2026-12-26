@@ -9,7 +9,7 @@ export const SLOGAN = "影片進得來，字幕出得去，剪輯發大財。";
 
 const STEPS = [
   { icon: <IconUpload size={30} />, title: "放影片", desc: "填來賓的名字，按開始" },
-  { icon: <IconEye size={30} />, title: "看一遍", desc: "AI 沒把握的句子會自動停下來問你" },
+  { icon: <IconEye size={30} />, title: "看一遍", desc: "邊播邊看，聽錯的直接改" },
   { icon: <IconDownload size={30} />, title: "下載", desc: "拿字幕檔（SRT）放進 Premiere" },
 ];
 
@@ -48,7 +48,7 @@ export default function Home() {
           <IconPlay size={20} />
           開始做字幕
         </a>
-        <p className="hint">免安裝，用你自己的 API key。檔案和 key 只會送到你選的 AI 服務，不經過我們的伺服器。</p>
+        <p className="hint">免安裝、免費，不用 API key：字幕在你的電腦上做，影片和聲音不會上傳。想更準或要翻譯，再用自己的 AI key。</p>
       </section>
     </div>
   );
