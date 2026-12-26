@@ -1,4 +1,4 @@
-// 從 Premiere 來的字幕：請 Claude 做事不用複製貼上。題目經過面板的小門給 Claude 桌面版的 Sweetice 連接器，寫好交回來，這裡自己收下。
+// 從 Premiere 來的字幕：請 Claude 做事不用複製貼上。題目經過面板的小門給 Claude 桌面版的 Premiere 連接器，寫好交回來，這裡自己收下。
 // 一樣是人自己開的 Claude、自己按送出，用的是人自己的訂閱；網站只把題目放在這台電腦的面板裡，不經過網路。
 // 面板那半在 Premiere 面板 的 uxp-plugin/src/core/web-tasks.ts 和 cep-plugin/src/web-edit.ts（task、said），兩邊的格式要一起改。
 import { type PremiereLink, knock } from "./premiereLink";
@@ -92,7 +92,7 @@ export async function watchTask(l: PremiereLink, id: string, { signal, onView, r
 }
 
 /** 在 Claude 的輸入框先填好的那一句：人自己按送出，Claude 才會去拿 */
-export const doorLine = (what: string, task = "") => `用 Sweetice Premiere 連接器的 get_subtitle_task 拿字幕網站交代的工作（${what}${task && `，task：${task}`}），照裡面寫的做完，用 send_subtitle_answer 交回去。`;
+export const doorLine = (what: string, task = "") => `用 Premiere 連接器的 get_subtitle_task 拿字幕網站交代的工作（${what}${task && `，task：${task}`}），照裡面寫的做完，用 send_subtitle_answer 交回去。`;
 
 /**
  * 複製貼上用的題目 → 交給連接器用的：拿掉「整段貼給 Claude」「在對話裡回答」，改成用工具交。

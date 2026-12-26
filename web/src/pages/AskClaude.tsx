@@ -1,6 +1,6 @@
 // 「請 Claude 做」：改字幕、寫馬來文、挑短片、挑片頭預告、找怪怪的句子都用這一塊。有三條路，接得到哪一條就用哪一條：
 // 1. 從 Premiere 來、面板接得到公司的 Claude 額度：按了直接等答案。
-// 2. 自己的 Claude 桌面版裝了 Sweetice 連接器：打開 Claude 按送出，寫完自己收下（DoorAsk.tsx）。
+// 2. 自己的 Claude 桌面版裝了 Premiere 連接器：打開 Claude 按送出，寫完自己收下（DoorAsk.tsx）。
 // 3. 都沒有：複製指令、打開 Claude → 把回答貼回來。
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Alert, openApp } from "../components";
