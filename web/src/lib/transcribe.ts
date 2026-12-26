@@ -27,6 +27,8 @@ export type ChunkResult = {
   more?: { name: string; parts: { start: number; end: number; text: string }[] }[];
   /** Mac 上加裝了、但這一份沒用到它：為什麼。畫面要說，還可以再試 */
   missed?: string;
+  /** 沒有 key，這台電腦自己聽的（localEar.ts）：聽不懂的、沒聽成的是哪幾段（秒） */
+  here?: { odd: { from: number; to: number }[]; most: boolean; missed: { from: number; to: number }[] };
 };
 export type Cue = {
   start: number;

@@ -498,6 +498,11 @@ describe("key 面板", () => {
     await act(async () => root.render(<KeyDrawer />));
     await act(async () => openKeys());
     const drawer = document.querySelector(".drawer")!;
+    // 選填、預設關：打開之前不叫人填，說清楚打開後東西會送去哪裡
+    expect(drawer.querySelectorAll(".key-label")).toHaveLength(0);
+    expect(drawer.textContent).toContain("聲音和字幕都不會送出去");
+    await act(async () => drawer.querySelector<HTMLInputElement>('[role="switch"]')!.click());
+    expect(drawer.textContent).toContain("聲音和字幕會送到你填了 key 的 AI 服務");
     const more = drawer.querySelector<HTMLDetailsElement>("details")!;
     const labels = [...drawer.querySelectorAll(".key-label strong")].filter((x) => !more.contains(x)).map((x) => x.textContent);
     expect(labels).toEqual(["ElevenLabs", "OpenAI"]);

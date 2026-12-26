@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { IconFilm, IconKey, IconUpload } from "./icons";
-import { type Provider, clearKeys, setKey, setRemember, useKeys } from "./lib/keys";
+import { type Provider, clearKeys, setKey, setOwn, setRemember, useKeys } from "./lib/keys";
 import { CHECKABLE, type CheckResult, cachedCheck, checkKey, rememberCheck } from "./lib/keycheck";
 import { PRICES_CHECKED, aboutUsd, formatUsd, per1000Chars, srtStats } from "./lib/cost";
 
@@ -225,7 +225,7 @@ function KeyInput({ f, value, endpoint, autoFocus }: { f: KeyField; value: strin
 
 export function KeyDrawer() {
   const { open, focus, need } = useDrawer();
-  const { keys, remember } = useKeys();
+  const { stored: keys, remember, own } = useKeys();
   const badKeys = useBadKeys();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeKeys();
@@ -241,19 +241,31 @@ export function KeyDrawer() {
   const left = first.filter((f) => !keys[f.id]).length;
   const bad = first.filter((f) => badKeys.includes(f.id)).length;
   return (
-    <div className="drawer-wrap" role="dialog" aria-modal="true" aria-label="API Key">
+    <div className="drawer-wrap" role="dialog" aria-modal="true" aria-label="自己的 AI key">
       <div className="backdrop" onClick={closeKeys} />
       <aside className="drawer">
         <header className="drawer-head">
           <div>
-            <h2>API Key</h2>
-            <p>{bad ? `有 ${bad} 把不能用，看下面紅色的說明。` : left ? `填這 ${left} 把就能開始。` : "都填好了，可以開始。"}只存在你的瀏覽器，不經過我們的伺服器。</p>
+            <h2>自己的 AI key</h2>
+            <p>{!own ? "選填。沒有 key 也能把影片轉成字幕。" : bad ? `有 ${bad} 把不能用，看下面紅色的說明。` : left ? `填這 ${left} 把就能開始。` : "都填好了，可以開始。"}</p>
           </div>
           <button className="icon-btn" onClick={closeKeys} aria-label="關閉">
             ✕
           </button>
         </header>
         <div className="drawer-body">
+          <label className="switch-row own-key">
+            <input type="checkbox" role="switch" checked={own} onChange={(e) => setOwn(e.target.checked)} aria-label="用自己的 AI key" />
+            <span>
+              用自己的 AI key
+              <small>
+                {own
+                  ? "聲音和字幕會送到你填了 key 的 AI 服務（下面那幾家），費用算你自己的，資料怎麼用照那一家的條款。key 只存在你的瀏覽器，不經過我們的伺服器。"
+                  : "關著的時候，聲音和字幕都不會送出去。打開後會送到你填了 key 的 AI 服務，費用算你自己的：轉錄更準，也能翻譯、修錯字、請 AI 校對。"}
+              </small>
+            </span>
+          </label>
+          {own && <>
           <section className="key-group">
             {first.map(input)}
             <label className={`check key-remember ${remember ? "" : "warn"}`}>
@@ -267,10 +279,11 @@ export function KeyDrawer() {
           <Advanced title="其他服務" summary="用別的做法才需要" open={rest.some((f) => f.id === focus)}>
             <section className="key-group">{rest.map(input)}</section>
           </Advanced>
+          </>}
         </div>
         <footer className="drawer-foot">
           <div className="drawer-actions">
-            {anyKey && (
+            {own && anyKey && (
               <button className="ghost danger" onClick={clearKeys}>
                 清除全部
               </button>
@@ -317,7 +330,7 @@ export function NeedAiKey({ id, what }: { id: "anthropic" | "openai" | "google";
     <NeedKeys ids={[id]}>
       {none && (
         <>
-          Claude、OpenAI、Google AI Studio 有一把就能用，在上面的「AI 服務」換。
+          這一步還不能在這台電腦上做，要用自己的 AI key。Claude、OpenAI、Google AI Studio 有一把就能用，在上面的「AI 服務」換。
           <br />
           {panelInstead(what)}
         </>
@@ -539,7 +552,20 @@ export function Alert({ kind, children }: { kind: "error" | "success" | "info" |
   );
 }
 
-export function Progress({ value, label }: { value: number; label?: string }) {
+export function Progress({ value, label }: { /** 算不出幾成就給 null：不寫數字，只讓人看得出還在動 */ value: number | null; label?: string }) {
+  if (value === null)
+    return (
+      <div className="progress-wrap">
+        {label && (
+          <div className="progress-label">
+            <span>{label}</span>
+          </div>
+        )}
+        <div className="progress unsure" role="progressbar" aria-label={label}>
+          <div />
+        </div>
+      </div>
+    );
   const pct = Math.round(value * 100);
   return (
     <div className="progress-wrap">

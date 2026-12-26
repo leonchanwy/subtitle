@@ -64,6 +64,41 @@ export function toCues(tokens: Token[], offset: number, until: number): Cue[] {
   return out;
 }
 
+/** 這一段實際有聲音的秒數 */
+function loudSec(pcm: Float32Array, { from, to }: Piece): number {
+  const w = RATE / 10;
+  let n = 0;
+  for (let a = from; a < to; a += w) {
+    let e = 0;
+    const end = Math.min(to, a + w);
+    for (let k = a; k < end; k++) e += pcm[k] * pcm[k];
+    if (Math.sqrt(e / (end - a)) > 0.01) n++;
+  }
+  return n / 10;
+}
+/** 幾個字：中日韓一個字算一個，其他一個詞算一個 */
+const units = (t: string) => t.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{Script=Latin}\d'’]+/gu)?.length ?? 0;
+
+/**
+ * 聽不懂的幾段：有聲音卻幾乎沒寫出字，或整支片講中文、英文，突然有一段寫成韓文、日文。
+ * 模型沒學過的語言（馬來語）就是這兩種樣子；配樂也是。它不會自己說聽不懂，所以要替它說。
+ * 抓不到全部：有時會寫成像英文的怪字，看不出來。most 是大半支都這樣。
+ */
+export function oddPieces(pcm: Float32Array, heard: (Piece & { text: string; lang?: string })[]): { odd: Piece[]; most: boolean } {
+  const all = heard.map((h) => ({ ...h, sec: loudSec(pcm, h) }));
+  const total = all.reduce((n, h) => n + h.sec, 0);
+  const cjk = (l?: string) => l === "ko" || l === "ja";
+  const usual = all.reduce((n, h) => n + (cjk(h.lang) ? 0 : h.sec), 0) > total / 2;
+  const odd = all.filter((h) => (h.sec >= 3 && units(h.text) / h.sec < 0.8) || (usual && cjk(h.lang) && h.sec >= 1));
+  const joined: Piece[] = [];
+  for (const { from, to } of odd) {
+    const last = joined[joined.length - 1];
+    if (last && from - last.to < RATE) last.to = to;
+    else joined.push({ from, to });
+  }
+  return { odd: joined, most: odd.reduce((n, h) => n + h.sec, 0) > total * 0.4 };
+}
+
 /** 改過的文字稿還算不算電腦聽的：改幾個字算，整份換成自己的就不算 */
 export function stillHeard(before: string, after: string): boolean {
   const words = (t: string) => t.split("\n").map((l) => l.trim()).filter((l) => l && !/^\d+$|-->/.test(l));

@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "../App";
-import { clearKeys, setKey } from "../lib/keys";
+import { clearKeys, setKey, setOwn } from "../lib/keys";
 import { aiWithKey } from "../lib/llm";
 import { settlePreset } from "../lib/presets";
 
@@ -55,6 +55,7 @@ const standard = () => Array.from(box.querySelectorAll("label.check")).find((l) 
 describe("第一次做長片先問一句", () => {
   it("沒選過的人放了影片會問；選 CCY 就換成 CCY 的整組設定並記住，下次不再問", async () => {
     settlePreset(null, false); // 全新的瀏覽器
+    setOwn(true); // 用自己的 key 才問：聽錯要整集重做、再付一次錢
     await go("#/transcribe");
     expect(ask()).toBeNull(); // 還沒放影片不問
     await pick(video());
@@ -89,6 +90,7 @@ describe("第一次做長片先問一句", () => {
   });
 
   it("收起來的那一列寫多久拿得到，不是單獨一個「等一下」", async () => {
+    setOwn(true);
     await go("#/transcribe");
     expect(box.querySelector(".setup-line")!.textContent).toContain("約 20 分鐘好");
     expect(box.querySelector(".setup-line")!.textContent).not.toContain("等一下");
@@ -162,7 +164,8 @@ describe("按不下去的時候說缺什麼", () => {
     expect(need()).toBeUndefined();
   });
 
-  it("影音轉字幕：一把 key 都沒有才說可以用 Premiere 面板", async () => {
+  it("影音轉字幕：選了用自己的 key、一把都沒有，才說可以用 Premiere 面板", async () => {
+    setOwn(true);
     await go("#/transcribe");
     await pick(video());
     expect(box.querySelector(".need-key")!.textContent).toContain("沒有 key？在 Premiere 的 Sweetice 面板");

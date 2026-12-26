@@ -1,5 +1,8 @@
 // API key 只存在使用者自己的瀏覽器：預設只存到這個分頁關掉為止（sessionStorage），
 // 勾選「記住」才存到這台電腦（localStorage）。不會送到任何我們的伺服器。
+//
+// 用自己的 key 是選填、預設關：沒打開之前，全站拿到的 key 都是空的（useKeys、getKeys），所以不管哪一頁都不會把東西送出去。
+// 這個開關出現之前就填過 key 的人算是打開的，用起來和以前一樣。
 import { useSyncExternalStore } from "react";
 
 export type Provider = "openai" | "anthropic" | "elevenlabs" | "groq" | "google" | "xai" | "azure" | "azureEndpoint";
@@ -7,11 +10,28 @@ export type Keys = Record<Provider, string>;
 
 const PREFIX = "atsub.key.";
 const REMEMBER = "atsub.rememberKeys";
+const OWN = "atsub.ownKey";
 const PROVIDERS: Provider[] = ["openai", "anthropic", "elevenlabs", "groq", "google", "xai", "azure", "azureEndpoint"];
 const emptyKeys = (): Keys => Object.fromEntries(PROVIDERS.map((p) => [p, ""])) as Keys;
 
 const listeners = new Set<() => void>();
-let snapshot: { keys: Keys; remember: boolean } = load();
+const NONE = emptyKeys();
+type Snapshot = {
+  /** 現在用得到的：開關沒打開就全部是空的 */
+  keys: Keys;
+  /** 存著的：只有填 key 的面板要看 */
+  stored: Keys;
+  remember: boolean;
+  /** 要不要用自己的 key */
+  own: boolean;
+  /** 自己選的；沒選過是 null，照有沒有填過 key 決定 */
+  choice: boolean | null;
+};
+function snap(stored: Keys, remember: boolean, choice: boolean | null): Snapshot {
+  const own = choice ?? Object.values(stored).some(Boolean);
+  return { keys: own ? stored : NONE, stored, remember, own, choice };
+}
+let snapshot: Snapshot = load();
 
 function storageAvailable(s: () => Storage): Storage | null {
   try {
@@ -29,14 +49,15 @@ function load() {
   for (const p of PROVIDERS) {
     keys[p] = (remember ? local?.getItem(PREFIX + p) : session?.getItem(PREFIX + p)) ?? "";
   }
-  return { keys, remember };
+  const picked = local?.getItem(OWN);
+  return snap(keys, remember, picked === "on" ? true : picked === "off" ? false : null);
 }
 
 function persist() {
   const local = storageAvailable(() => localStorage);
   const session = storageAvailable(() => sessionStorage);
   for (const p of PROVIDERS) {
-    const v = snapshot.keys[p];
+    const v = snapshot.stored[p];
     const target = snapshot.remember ? local : session;
     const other = snapshot.remember ? session : local;
     other?.removeItem(PREFIX + p);
@@ -45,6 +66,8 @@ function persist() {
   }
   if (snapshot.remember) local?.setItem(REMEMBER, "1");
   else local?.removeItem(REMEMBER);
+  if (snapshot.choice === null) local?.removeItem(OWN);
+  else local?.setItem(OWN, snapshot.choice ? "on" : "off");
 }
 
 function emit() {
@@ -52,7 +75,14 @@ function emit() {
 }
 
 export function setKey(p: Provider, value: string) {
-  snapshot = { ...snapshot, keys: { ...snapshot.keys, [p]: value.trim() } };
+  snapshot = snap({ ...snapshot.stored, [p]: value.trim() }, snapshot.remember, snapshot.choice);
+  persist();
+  emit();
+}
+
+/** 打開、關掉「用自己的 key」。關掉不會刪掉填好的 key，再打開還在 */
+export function setOwn(on: boolean) {
+  snapshot = snap(snapshot.stored, snapshot.remember, on);
   persist();
   emit();
 }
@@ -64,7 +94,7 @@ export function setRemember(remember: boolean) {
 }
 
 export function clearKeys() {
-  snapshot = { remember: false, keys: emptyKeys() };
+  snapshot = snap(emptyKeys(), false, null);
   persist();
   emit();
 }

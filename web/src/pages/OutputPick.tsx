@@ -9,7 +9,7 @@ const KINDS: { kind: Output["kind"]; icon: JSX.Element; label: string; tip: stri
   { kind: "to", icon: <IconGlobe size={24} />, label: "翻譯", tip: "翻成其他語言，可以加中文" },
 ];
 
-export default function OutputPick({ value, last, onChange, disabled }: { value: Output; /** 上次翻成什麼 */ last: () => Output; onChange: (o: Output) => void; disabled?: boolean }) {
+export default function OutputPick({ value, last, onChange, disabled, onlySource }: { value: Output; /** 上次翻成什麼 */ last: () => Output; onChange: (o: Output) => void; disabled?: boolean; /** 這台電腦自己聽的只寫得出原話；中文、翻譯要自己的 AI key */ onlySource?: boolean }) {
   return (
     <div className="output-pick">
       <div className="output-cards" role="radiogroup" aria-label="字幕要什麼語言">
@@ -20,12 +20,12 @@ export default function OutputPick({ value, last, onChange, disabled }: { value:
             role="radio"
             aria-checked={value.kind === k.kind}
             className={`output-card ${value.kind === k.kind ? "selected" : ""}`}
-            disabled={disabled}
+            disabled={disabled || (onlySource && k.kind !== "source")}
             onClick={() => value.kind !== k.kind && onChange(k.kind === "to" ? last() : { kind: k.kind })}
           >
             {k.icon}
             <strong>{k.label}</strong>
-            <small>{k.tip}</small>
+            <small>{onlySource && k.kind !== "source" ? "要用自己的 AI key" : k.tip}</small>
           </button>
         ))}
       </div>

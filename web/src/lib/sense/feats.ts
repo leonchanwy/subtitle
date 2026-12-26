@@ -94,7 +94,13 @@ export function greedy(logits: Float32Array, frames: number, tokens: string[]): 
   return out;
 }
 
-/** 詞塊接成句子：▁ 是空格 */
+/** 第一格是它認出來的語言：zh、en、yue、ja、ko；沒人講話是 nospeech */
+export function langOf(logits: Float32Array, tokens: string[]): string {
+  let best = 0;
+  for (let i = 1; i < tokens.length; i++) if (logits[i] > logits[best]) best = i;
+  return /^<\|(\w+)\|>$/.exec(tokens[best])?.[1] ?? "";
+}
+
 /** 一個字（英文一個詞）一格、有頭有尾：校對頁切句、和另一家比對都要。一格最長算 0.6 秒，後面是停頓 */
 export function wordsOf(tokens: Token[], offset: number, until: number): { text: string; start: number; end: number }[] {
   const out: { text: string; start: number; end: number }[] = [];
@@ -112,6 +118,7 @@ export function wordsOf(tokens: Token[], offset: number, until: number): { text:
   });
   return out;
 }
+/** 詞塊接成句子：▁ 是空格 */
 export const joinTokens = (t: Token[]) =>
   t
     .map((x) => x.text)
