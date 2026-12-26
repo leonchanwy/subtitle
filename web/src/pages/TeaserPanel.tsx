@@ -115,7 +115,7 @@ export default function TeaserPanel({ id, file, cues, ccy, video, wait }: { id: 
           {playing > 0 && joined && <ClipCut plain key={playing} file={file} cues={cues} h={joined} onChange={() => {}} />}
           {ccy && (
             <p className="hint how" role="status">
-              {wait ?? sent ?? "先打開 Premiere 的長片專案、Sweetice 面板、Claude 桌面版。會另外做一條「片頭預告」時間軸，花字、音效、字幕一起帶；長片時間軸不會動。"}
+              {wait ?? sent ?? "先打開 Premiere 的長片專案、Premiere 面板、Claude 桌面版。會另外做一條「片頭預告」時間軸，花字、音效、字幕一起帶；長片時間軸不會動。"}
             </p>
           )}
         </>

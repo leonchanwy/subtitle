@@ -168,7 +168,7 @@ describe("按不下去的時候說缺什麼", () => {
     setOwn(true);
     await go("#/transcribe");
     await pick(video());
-    expect(box.querySelector(".need-key")!.textContent).toContain("沒有 key？在 Premiere 的 Sweetice 面板");
+    expect(box.querySelector(".need-key")!.textContent).toContain("沒有 key？也可以在 Premiere 面板");
     await act(async () => setKey("elevenlabs", "x"));
     expect(box.querySelector(".need-key")!.textContent).not.toContain("沒有 key？");
   });
@@ -178,7 +178,7 @@ describe("按不下去的時候說缺什麼", () => {
       await go(hash);
       const said = box.querySelector(".need-key")!.textContent;
       expect(said).toContain("Claude、OpenAI、Google AI Studio 有一把就能用");
-      expect(said).toContain("在 Premiere 的 Sweetice 面板「剪輯 › 上字幕」做，用 Google 登入一次就好");
+      expect(said).toContain("在 Premiere 面板「剪輯 › 上字幕」處理。");
     }
     expect(box.querySelector(".need-key")!.textContent).not.toContain("馬來文");
     await act(async () => setKey("openai", "x"));

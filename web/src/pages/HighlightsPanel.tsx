@@ -312,7 +312,7 @@ export default function HighlightsPanel({
               </div>
               {note && !wait && <Alert kind="info">{note}</Alert>}
               <p className="hint how" role="status">
-                {wait ?? sent ?? "先打開 Premiere 的長片專案、Sweetice 面板、Claude 桌面版。Claude 會照你看到的拼法做成新的直式時間軸、放好字幕；長片時間軸不會動。"}
+                {wait ?? sent ?? "先打開 Premiere 的長片專案、Premiere 面板、Claude 桌面版。Claude 會照你看到的拼法做成新的直式時間軸、放好字幕；長片時間軸不會動。"}
               </p>
             </>
           )}
