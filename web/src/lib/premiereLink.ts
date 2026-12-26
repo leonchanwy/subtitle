@@ -56,17 +56,21 @@ const KEY = PREMIERE_TAB;
 /** 一打開就先記住要連哪裡：改完權限重新整理，還知道要連誰 */
 const LINK_KEY = "atsub.premiere.link";
 
+function isValidLink(port: unknown, token: unknown): boolean {
+  return typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535 && typeof token === "string" && /^[0-9a-f]{32,64}$/.test(token);
+}
+
 export function linkFromHash(hash: string): PremiereLink | null {
   const q = new URLSearchParams(hash.split("?")[1] ?? "");
   const port = Number(q.get("p"));
   const token = q.get("k") ?? "";
-  return Number.isInteger(port) && port >= 1024 && port <= 65535 && /^[0-9a-f]{32,64}$/.test(token) ? { port, token } : null;
+  return isValidLink(port, token) ? { port, token } : null;
 }
 
 export function loadSession(): PremiereSession | null {
   try {
     const v = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as PremiereSession | null;
-    return v && Number.isInteger(v.port) && typeof v.token === "string" && typeof v.video === "string" && Array.isArray(v.cuts) ? v : null;
+    return v && isValidLink(v.port, v.token) && typeof v.video === "string" && Array.isArray(v.cuts) ? v : null;
   } catch {
     return null;
   }
@@ -116,7 +120,7 @@ export const didBefore = (token: string, video: string): Did | null => {
 export function loadLink(): PremiereLink | null {
   try {
     const v = JSON.parse(sessionStorage.getItem(LINK_KEY) ?? "null") as PremiereLink | null;
-    return v ? linkFromHash(`#/premiere?p=${v.port}&k=${v.token}`) : null;
+    return v && isValidLink(v.port, v.token) ? { port: v.port, token: v.token } : null;
   } catch {
     return null;
   }

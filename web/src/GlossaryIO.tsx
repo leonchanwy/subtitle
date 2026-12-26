@@ -13,8 +13,12 @@ export function GlossaryIO({ glossary, presetId, onChange }: { glossary: Glossar
   const pick = async (file: File | undefined) => {
     if (!file) return;
     setDone("");
-    const parsed = parseGlossaryFile(await readFileText(file));
-    setPending({ name: file.name, parsed });
+    try {
+      const parsed = parseGlossaryFile(await readFileText(file));
+      setPending({ name: file.name, parsed });
+    } catch {
+      setPending({ name: file.name, parsed: { format: "csv", entries: [], skipped: [], error: "檔案讀不出來，請確認權限或重新選擇。" } });
+    }
   };
 
   const apply = (mode: ImportMode) => {

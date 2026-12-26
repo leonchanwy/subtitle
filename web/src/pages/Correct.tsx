@@ -44,7 +44,13 @@ export default function Correct() {
     setError(null);
     setCues(null);
     setEdits({});
-    const srt = await readFileText(file);
+    let srt: string;
+    try {
+      srt = await readFileText(file);
+    } catch (e) {
+      setError(`讀不到這個檔案：${friendlyError(e)}`);
+      return;
+    }
     const v = validateSrt(srt);
     if (!v.ok) {
       setError(`SRT 格式有問題：${v.message}`);
@@ -62,6 +68,7 @@ export default function Correct() {
     } catch (e) {
       setError(friendlyError(e, provider));
     } finally {
+      abort.current = null;
       setRunning(false);
     }
   }
