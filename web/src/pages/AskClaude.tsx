@@ -297,7 +297,7 @@ export default function AskClaude<C extends Cue>({ id, cues, what, label, go = l
               <>
                 {" "}
                 沒有打開？
-                <a href="https://claude.ai/new" target="_blank" rel="noreferrer">
+                <a href="https://claude.ai/new" target="_blank" rel="noopener noreferrer">
                   用網頁版
                 </a>
               </>

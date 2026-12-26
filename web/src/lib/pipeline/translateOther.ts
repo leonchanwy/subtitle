@@ -107,7 +107,11 @@ export async function translateOther(input: LineRecord[], o: OtherOptions): Prom
           const r = await askWithRetry(ask, { system, user, schema: schemaFor(left.some(wantZh)), kind: "translate" }, o);
           inTok += r.inputTokens;
           outTok += r.outputTokens;
-          for (const x of (JSON.parse(r.text) as { items?: { id?: unknown; t?: unknown; zh?: unknown }[] }).items ?? []) {
+          const parsed = JSON.parse(r.text) as { items?: unknown } | null;
+          const rows = parsed && typeof parsed === "object" && Array.isArray(parsed.items) ? parsed.items : [];
+          for (const rawItem of rows) {
+            if (!rawItem || typeof rawItem !== "object") continue;
+            const x = rawItem as { id?: unknown; t?: unknown; zh?: unknown };
             if (typeof x.t !== "string") continue;
             got.set(String(x.id), x.t.replace(/\s+/g, " ").trim());
             if (typeof x.zh === "string" && x.zh.trim()) zhGot.set(String(x.id), x.zh.trim());

@@ -283,9 +283,12 @@ export function zhmsSchema() {
 
 /** 讀模型的回覆；回傳的中文只收下，之後只有外語句才會用 */
 export function parseZhMs(json: string): Map<string, ZhMsRaw> {
-  const parsed = JSON.parse(json) as { items?: Record<string, unknown>[] };
+  const parsed = JSON.parse(json) as { items?: unknown } | null;
   const out = new Map<string, ZhMsRaw>();
-  for (const it of parsed.items ?? []) {
+  const items = parsed && typeof parsed === "object" && Array.isArray(parsed.items) ? parsed.items : [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const it = raw as Record<string, unknown>;
     out.set(String(it.id), {
       ms: typeof it.ms === "string" ? it.ms : "",
       zh: typeof it.zh === "string" ? it.zh : "",
@@ -340,9 +343,14 @@ export function fixSchema() {
 }
 
 export function parseFix(json: string): Map<string, string> {
-  const parsed = JSON.parse(json) as { items?: Record<string, unknown>[] };
+  const parsed = JSON.parse(json) as { items?: unknown } | null;
   const out = new Map<string, string>();
-  for (const it of parsed.items ?? []) if (typeof it.ms === "string" && it.ms.trim()) out.set(String(it.id), it.ms);
+  const items = parsed && typeof parsed === "object" && Array.isArray(parsed.items) ? parsed.items : [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const it = raw as Record<string, unknown>;
+    if (typeof it.ms === "string" && it.ms.trim()) out.set(String(it.id), it.ms);
+  }
   return out;
 }
 

@@ -4,6 +4,7 @@ import { FAIL_MARKER_EN, FAIL_MARKER_ZH, MISSING_MARKER_EN, MISSING_MARKER_ZH, O
 import {
   type ApiProvider,
   AuthenticationError,
+  ClaudeRefusalError,
   QuotaExceededError,
   badKeyMessage,
   claudeText,
@@ -212,15 +213,23 @@ export function extractJson(text: string): string {
   return t;
 }
 
+function isAbort(e: unknown, signal?: AbortSignal): boolean {
+  return !!signal?.aborted || (e as { name?: string })?.name === "AbortError";
+}
+
 export function parseTranslationResponse(content: string, batch: Subtitle[], lang1: string, lang2: string): Translation[] {
-  let parsed: { translations?: Record<string, unknown>[] };
+  let parsed: unknown;
   try {
     parsed = JSON.parse(extractJson(content));
   } catch {
     throw new Error("模型沒有回傳有效的 JSON");
   }
+  const list = parsed && typeof parsed === "object" ? (parsed as { translations?: unknown }).translations : undefined;
+  if (!Array.isArray(list)) throw new Error("模型沒有回傳有效的 JSON");
   const map = new Map<string, Record<string, unknown>>();
-  for (const item of parsed.translations ?? []) map.set(String(item.id), item);
+  for (const item of list) {
+    if (item && typeof item === "object") map.set(String((item as Record<string, unknown>).id), item as Record<string, unknown>);
+  }
   return batch.map((s) => {
     const item = map.get(String(s.id));
     if (!item) return { original: s.text, [lang1]: FAIL_MARKER_ZH, [lang2]: FAIL_MARKER_EN } as Translation;
@@ -300,6 +309,8 @@ export class SubtitleTranslator {
         }
         return parseTranslationResponse(content, batch, o.lang1, o.lang2);
       } catch (e) {
+        if (isAbort(e, o.signal)) throw new Error("已取消");
+        if (e instanceof ClaudeRefusalError) throw e;
         if (isAuthError(e)) throw new AuthenticationError(badKeyMessage(o.provider));
         if (isQuotaError(e)) throw new QuotaExceededError(quotaMessage(o.provider));
         lastError = e;
@@ -309,7 +320,7 @@ export class SubtitleTranslator {
     throw lastError;
   }
 
-  /** 送一次請求，暫時錯誤會重試；key 無效、額度用完直接丟出 */
+  /** 送一次請求，暫時錯誤會重試；key 無效、額度用完、取消、拒絕直接丟出 */
   private async ask(system: string, messages: Message[], schema: object): Promise<string> {
     const o = this.opts;
     const sleep = o.sleep ?? defaultSleep;
@@ -322,9 +333,13 @@ export class SubtitleTranslator {
         else if (o.provider === "Gemini") content = await geminiText(o.apiKey, { model: o.model, system, messages, json: true }, o.signal);
         else content = await callOpenAI(o, [{ role: "system", content: system }, ...messages], schema);
         // 先試著讀一次，讀不了就當這次失敗、重試
-        JSON.parse(extractJson(content));
-        return extractJson(content);
+        const extracted = extractJson(content);
+        const parsed = JSON.parse(extracted);
+        if (!parsed || typeof parsed !== "object") throw new SyntaxError("invalid json object");
+        return extracted;
       } catch (e) {
+        if (isAbort(e, o.signal)) throw new Error("已取消");
+        if (e instanceof ClaudeRefusalError) throw e;
         if (isAuthError(e)) throw new AuthenticationError(badKeyMessage(o.provider));
         if (isQuotaError(e)) throw new QuotaExceededError(quotaMessage(o.provider));
         lastError = e instanceof SyntaxError ? new Error("模型沒有回傳有效的 JSON") : e;
@@ -387,6 +402,7 @@ export class SubtitleTranslator {
         update(i, "success");
       } catch (e) {
         if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
+        if (isAbort(e, o.signal)) fatal = fatal ?? new Error("已取消");
         update(i, "failed", String((e as Error)?.message ?? e).slice(0, 100));
         markFailed();
       }
@@ -403,7 +419,7 @@ export class SubtitleTranslator {
     } else {
       for (let i = 0; i < ranges.length; i++) {
         await runOne(i, true);
-        if (i < ranges.length - 1) await sleep(500);
+        if (i < ranges.length - 1 && !fatal && !o.signal?.aborted) await sleep(500);
       }
     }
 
@@ -426,6 +442,7 @@ export class SubtitleTranslator {
           } catch (e) {
             // 修正失敗不影響已經翻好的結果，句子會標成要確認
             if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
+            if (isAbort(e, o.signal)) fatal = fatal ?? new Error("已取消");
           }
         }
       };
@@ -486,6 +503,7 @@ export class SubtitleTranslator {
         update(i, "success");
       } catch (e) {
         if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
+        if (isAbort(e, o.signal)) fatal = fatal ?? new Error("已取消");
         update(i, "failed", String((e as Error)?.message ?? e).slice(0, 100));
         fail(b);
       }
@@ -505,7 +523,7 @@ export class SubtitleTranslator {
     } else {
       for (let i = 0; i < batches.length; i++) {
         await runOne(i, true);
-        if (i < batches.length - 1) await sleep(500);
+        if (i < batches.length - 1 && !fatal && !o.signal?.aborted) await sleep(500);
       }
     }
 

@@ -1,11 +1,14 @@
 // 影音轉字幕那一頁用的小元件、選項和記在瀏覽器裡的設定名稱（從 Transcribe.tsx 搬出來的，這裡不放那一頁的狀態）
 import { IconCheck, IconDownload, IconEar, IconEye, IconGlobe, IconSparkle, IconUpload, IconFilm, IconLandscape } from "../icons";
-import { type PendingRun, type WaitChoice } from "../lib/pending";
+import { convertLinesToTraditional } from "../lib/exactsub";
+import { MIXED } from "../lib/lang";
+import { type PendingRun, type RunSetup, type WaitChoice } from "../lib/pending";
 import { PRICES_CHECKED, PRICE_NOTES, estimate, formatUsd } from "../lib/cost";
 import { type SavedJob } from "../lib/pipeline/compose";
 import type { LineRecord, RunResult } from "../lib/pipeline/types";
 import { type PresetId, DEFAULT_PRESET, kindKey, type SegmentOptions, type VideoKind, getPreset, normalizePresetId } from "../lib/presets";
-import { type ChunkResult, type ProviderDef, type ProviderId } from "../lib/transcribe";
+import type { TimeRange } from "../lib/ranges";
+import { type ChunkResult, type ProviderDef, type ProviderId, type TranscribeOptions, TranscribeError, canTraditional, chunksFor, promptWithTerms, transcribeChunks } from "../lib/transcribe";
 import { type EarReady, HEARS } from "../lib/localEar";
 import { type FreeInput } from "../lib/pipeline/freeCompose";
 
@@ -234,3 +237,55 @@ export function keepFreeAsked(code: string, v: FreeKept) {
     // 存不下：這一頁沒關就還在
   }
 }
+
+/** 送給某一家轉錄服務的設定 */
+export function buildSttOptions(
+  p: ProviderDef,
+  mdl: string,
+  s: Pick<RunSetup, "terms" | "language" | "prompt" | "diarize">,
+  apiKey: string,
+  endpoint: string,
+): TranscribeOptions {
+  const { terms, language: lang, prompt: say, diarize: who } = s;
+  return {
+    apiKey,
+    model: mdl,
+    language: lang,
+    // 沒有專有名詞欄位的 Whisper 類服務：名單接在提示詞後面
+    prompt: p.supportsPrompt ? (p.supportsTerms ? say : promptWithTerms(say, terms)) : undefined,
+    terms: p.supportsTerms && terms.length ? terms : undefined,
+    temperature: p.supportsPrompt ? 0 : undefined,
+    endpoint,
+    diarize: who,
+  };
+}
+
+/** 依停頓斷句用：只轉錄主稿，轉成繁體 */
+export async function runTranscribeWith(
+  p: ProviderDef,
+  opts: TranscribeOptions,
+  samples: Float32Array,
+  ranges: TimeRange[] | null,
+  toTraditional: boolean,
+  language: string,
+  signal: AbortSignal,
+  onProgress: (f: number) => void,
+): Promise<ChunkResult> {
+  let r = await transcribeChunks(
+    p,
+    opts,
+    // 有選時間範圍就只送那幾段，回來的時間已經加回整集的位置
+    chunksFor(samples, p.chunkSec, ranges),
+    { signal, onProgress: (done, total) => onProgress(total ? done / total : 0) },
+  );
+  if (!r.words.length && !r.segments.length) throw new TranscribeError(`${p.short} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
+  const sample = r.text || r.words.map((w) => w.text).join("");
+  if (toTraditional && (language === MIXED || canTraditional(sample))) {
+    const wt = await convertLinesToTraditional(r.words.map((w) => w.text));
+    const st = await convertLinesToTraditional(r.segments.map((s) => s.text));
+    const [tt] = await convertLinesToTraditional([r.text]);
+    r = { words: r.words.map((w, i) => ({ ...w, text: wt[i] ?? w.text })), segments: r.segments.map((s, i) => ({ ...s, text: st[i] ?? s.text })), text: tt ?? r.text };
+  }
+  return r;
+}
+

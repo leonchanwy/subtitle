@@ -112,3 +112,6 @@ export function useKeys() {
     () => snapshot,
   );
 }
+
+/** 沒有 key 的人還能去哪裡做。what：那邊做得到的是哪一種 */
+export const panelInstead = (what = "") => `沒有 key？${what}在 Premiere 的 Sweetice 面板「剪輯 › 上字幕」做，用 Google 登入一次就好。`;

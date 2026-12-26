@@ -192,11 +192,15 @@ export function isCorsOrNetworkError(e: unknown): boolean {
 export const badKeyMessage = (who = "") => (who ? `${who} 說這把 key 不能用（API key 無效）。按「API Key」換一把再試。` : "API key 無效。按「API Key」檢查一下再試。");
 export const quotaMessage = (who = "") => (who ? `${who} 的額度用完了，key 沒有問題。加值後再按一次。` : "這家服務的額度用完了，key 沒有問題。加值後再按一次。");
 
-const rawMessage = (e: unknown) => String((e as { message?: string })?.message ?? e).trim();
+const SECRET_IN_MSG = /\b(?:sk-ant-[A-Za-z0-9_-]{6,}|sk-proj-[A-Za-z0-9_-]{6,}|sk-[A-Za-z0-9_-]{12,}|sk_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{10,}|xai-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|ya29\.[0-9A-Za-z_-]{10,}|Bearer\s+[A-Za-z0-9._-]{8,})/g;
+
+const fullMessage = (e: unknown) => String((e as { message?: string })?.message ?? e).trim();
+/** 給人看的原文：像金鑰的字串一律先遮掉 */
+const rawMessage = (e: unknown) => fullMessage(e).replace(SECRET_IN_MSG, "〔已隱藏〕");
 
 /** 對方太忙、送太快、一時出錯：等一下再送就好，key 和內容都沒有問題 */
 export function isBusyError(e: unknown): boolean {
-  const s = rawMessage(e);
+  const s = fullMessage(e);
   if (/[\u4e00-\u9fff]/.test(s)) return false; // 已經是我們寫好的說明，照原樣
   const status = (e as { status?: number })?.status ?? 0;
   if (status === 408 || status === 429 || status >= 500) return true;

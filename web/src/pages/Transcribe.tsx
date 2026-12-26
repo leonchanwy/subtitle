@@ -1,5 +1,5 @@
 import { type JSX, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, panelInstead, useLeaveWarning } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, useLeaveWarning } from "../components";
 import { IconArrowLeft, IconArrowRight, IconClock, IconDownload, IconEye, IconGear, IconGlobe, IconList, IconMic, IconPause, IconPerson, IconPlay, IconReplay, IconSparkle, IconStyle, IconFilm, IconPortrait } from "../icons";
 import { errorNote } from "../errorNote";
 import { askNotify } from "../lib/notify";
@@ -14,7 +14,7 @@ import { getRunState, setRunState } from "../lib/busy";
 import { backgroundJobs } from "../lib/pipeline/background";
 import { type SavedWork, clearWork, getKeptFile, keepFile, loadWork, markDownloaded, formatTime, workState, paidEar, sameFile, staleHere, saveHighlights, saveWork, savedSrt, savedTime, workName, workSaved, workStoredFor } from "../lib/work";
 import { LINES_PER_MINUTE, aboutUsd, composeCostFor, estimate, formatUsd, judgeCost, listenCost, sttCost, sttPriceText } from "../lib/cost";
-import { applyReplacementsToLines, convertLinesToTraditional, loadTraditionalConverter } from "../lib/exactsub";
+import { applyReplacementsToLines, loadTraditionalConverter } from "../lib/exactsub";
 import { LISTEN_MODELS, audioListener, listenerFor } from "../lib/pipeline/listen";
 import { COMPOSE_PLANS, type ComposePlan, type SavedJob, createComposer, unwrittenLines } from "../lib/pipeline/compose";
 import { type FlowPlan, PLAN_LABEL, pickPlan } from "../lib/pipeline/deps";
@@ -30,8 +30,7 @@ import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episo
 import { SCRIPT_CLAUDE_MODEL, type ScriptState, confirmedPeople, mergeCandidates, mergeTerms, organizeScript, scriptForSave, scriptFromSave } from "../lib/script";
 import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
-import { setOwn, setRemember, useKeys } from "../lib/keys";
-import { type EarReady, earReady, hearHere } from "../lib/localEar";
+import { panelInstead, setOwn, setRemember, useKeys } from "../lib/keys";
 import { moveOk, stopsFor } from "../lib/watch";
 import { readyFor, snapWithTable } from "../lib/cutscan";
 import { type CutScanView, useCutScan } from "../lib/useCutScan";
@@ -52,7 +51,7 @@ import { runChecks } from "../lib/checks";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type ReviewedCue, fixShortCues } from "../lib/review";
 import { baseName, downloadText, handOff } from "../lib/srt";
-import { type ChunkResult, type ProviderDef, type ProviderId, type TranscribeOptions, LANGUAGES, PROVIDERS, WHISPER1_ENDED, WHISPER1_ENDING, isRetired, TranscribeError, chunksFor, getProvider, isJapanese, canTraditional, cuesToSrt, promptWithTerms, transcribeChunks } from "../lib/transcribe";
+import { type ChunkResult, type ProviderDef, type ProviderId, LANGUAGES, PROVIDERS, WHISPER1_ENDED, WHISPER1_ENDING, isRetired, TranscribeError, getProvider, isJapanese, canTraditional, cuesToSrt } from "../lib/transcribe";
 import { withoutMalay } from "../lib/pipeline/freeMalay";
 import { hasRows, isBlank } from "../lib/twoRows";
 import { breakerFor, thirdAgain } from "../lib/pipeline/breaks";
@@ -74,13 +73,13 @@ import { type FreeEars, type FreeInput, PASTED, askCode, freeAsk, promptCode, fr
 import { HEARD_BY, cutTableOf, loadSession, paintSrt } from "../lib/premiereLink";
 import { type Suspect, loadSuspects, renameSuspects, saveSuspects } from "../lib/pipeline/suspect";
 import RunSteps, { type RunStage, useRunSignals } from "./RunSteps";
-import HereNote from "./HereNote";
+import HereNote, { LocalEarErrorHint, runLocalEar, useEarReady } from "./HereNote";
 import SubtitlePreview, { type PreviewLook, loadLook, saveLook } from "./SubtitlePreview";
 import MalayPanel, { linesFor, malayCost, malayStatus, withLines } from "./MalayPanel";
 import NamesPanel, { type PendingNames, type Rename } from "./NamesPanel";
 import { type NameGroup, isChineseName, namesIn, renameLines, renameText } from "../lib/nameCheck";
 import { CCY_COLOR } from "../lib/translator";
-import { type KeepDraft, type Prior, type ProofView, type RunMeta, type SegMode, AUTO_CUT_MOVE, CostLine, EarLine, earOf, FLEX_KEY, FPS_KEY, freeAsked, keepFreeAsked, KEY_NAME, KINDS, lastPresetOf, LISTEN_KEY, LONG_CARDS, LOST_WARNING, metaSegment, metaStopped, metaWarnings, onThisPage, PICK_ORDER, PLAN_KEY, PROOF, PROVIDER_KEY, ProviderCard, SETUP_KEY, SHORT_CARDS, SHORT_PICKED_KEY, showKey, stepFromHash, Stepper, stepsFor, store, stored, THIRD_KEY, VIEW_KEY, WAIT_KEY, WAIT_SHORT_KEY, WAITS, writtenJobs } from "./transcribeParts";
+import { type KeepDraft, type Prior, type ProofView, type RunMeta, type SegMode, AUTO_CUT_MOVE, buildSttOptions, CostLine, EarLine, earOf, FLEX_KEY, FPS_KEY, freeAsked, keepFreeAsked, KEY_NAME, KINDS, lastPresetOf, LISTEN_KEY, LONG_CARDS, LOST_WARNING, metaSegment, metaStopped, metaWarnings, onThisPage, PICK_ORDER, PLAN_KEY, PROOF, PROVIDER_KEY, ProviderCard, runTranscribeWith, SETUP_KEY, SHORT_CARDS, SHORT_PICKED_KEY, showKey, stepFromHash, Stepper, stepsFor, store, stored, THIRD_KEY, VIEW_KEY, WAIT_KEY, WAIT_SHORT_KEY, WAITS, writtenJobs } from "./transcribeParts";
 import { RECOMMENDED_ORDER, chooseServices } from "../lib/services";
 
 const SOURCE: Output = { kind: "source" };
@@ -306,16 +305,7 @@ export default function Transcribe() {
   const local = !own && !premiere;
   /** 本機只寫得出原話；選過的語言留著，打開自己的 key 就回來。手上已經有 AI 寫好的那一份照原本的 */
   const out: Output = local && !episode ? SOURCE : wantOut;
-  /** 聽寫程式要下載多大、是不是已經有了；null 是還沒問到 */
-  const [ear, setEar] = useState<EarReady | null>(null);
-  useEffect(() => {
-    if (!local || step !== 1 || stage !== null) return;
-    let alive = true;
-    void earReady().then((e) => alive && setEar(e));
-    return () => {
-      alive = false;
-    };
-  }, [local, step, stage]);
+  const ear = useEarReady(local && step === 1 && stage === null);
   // 方案照有哪些 key 退回；分步的流程沒填 Claude key 時，這次先用依停頓斷句，不卡住
   const ccyStyle = isCcy(presetId);
   /** CCY 長片的雙語 SRT 帶深藍色字；短片的字是白的，不帶顏色 */
@@ -602,63 +592,12 @@ export default function Transcribe() {
     setSegOpt((o) => ({ ...o, ...p }));
   }
 
-  /** 送給某一家轉錄服務的設定 */
-  function sttOptions(p: ProviderDef, mdl: string, s: Pick<RunSetup, "terms" | "language" | "prompt" | "diarize"> = { terms: sttTerms, language, prompt, diarize }): TranscribeOptions {
-    const { terms, language: lang, prompt: say, diarize: who } = s;
-    return {
-      apiKey: keys[p.keyId],
-      model: mdl,
-      language: lang,
-      // 沒有專有名詞欄位的 Whisper 類服務：名單接在提示詞後面
-      prompt: p.supportsPrompt ? (p.supportsTerms ? say : promptWithTerms(say, terms)) : undefined,
-      terms: p.supportsTerms && terms.length ? terms : undefined,
-      temperature: p.supportsPrompt ? 0 : undefined,
-      endpoint,
-      diarize: who,
-    };
-  }
-
-  /** 依停頓斷句用：只轉錄主稿，轉成繁體 */
-  async function transcribeWith(p: ProviderDef, mdl: string, samples: Float32Array, signal: AbortSignal, onProgress: (f: number) => void): Promise<ChunkResult> {
-    let r = await transcribeChunks(
-      p,
-      sttOptions(p, mdl),
-      // 有選時間範圍就只送那幾段，回來的時間已經加回整集的位置
-      chunksFor(samples, p.chunkSec, ranges),
-      { signal, onProgress: (done, total) => onProgress(total ? done / total : 0) },
-    );
-    if (!r.words.length && !r.segments.length) throw new TranscribeError(`${p.short} 轉錄完成，但沒有拿到任何有時間的句子。檔案可能沒有人聲。`);
-    const sample = r.text || r.words.map((w) => w.text).join("");
-    if (toTraditional && (language === MIXED || canTraditional(sample))) {
-      const wt = await convertLinesToTraditional(r.words.map((w) => w.text));
-      const st = await convertLinesToTraditional(r.segments.map((s) => s.text));
-      const [tt] = await convertLinesToTraditional([r.text]);
-      r = { words: r.words.map((w, i) => ({ ...w, text: wt[i] ?? w.text })), segments: r.segments.map((s, i) => ({ ...s, text: st[i] ?? s.text })), text: tt ?? r.text };
-    }
-    return r;
-  }
-
-  /** 這台電腦自己聽：第一次要先下載聽寫程式。算得出幾成的才寫幾成 */
-  async function transcribeHere(pcm: Float32Array, signal: AbortSignal): Promise<ChunkResult> {
-    setRunStage("model");
-    setStage("找聽寫程式…");
-    setVague(true);
-    try {
-      return await hearHere(pcm, {
-        signal,
-        traditional: toTraditional,
-        ranges,
-        onProgress: (p) => {
-          setVague(p.step === "open");
-          setProgress(p.value);
-          setRunStage(p.step === "listen" ? "transcribe" : "model");
-          setStage(p.step === "model" ? `下載聽寫程式${ear ? `，共 ${ear.mb} MB` : ""}（第一次才要）` : p.step === "open" ? "打開聽寫程式…" : `這台電腦在聽${p.left ? `，大約還要 ${p.left < 60 ? "不到 1 分鐘" : `${Math.round(p.left / 60)} 分鐘`}` : ""}`);
-        },
-      });
-    } finally {
-      setVague(false);
-    }
-  }
+  const sttOptions = (p: ProviderDef, mdl: string, s: Pick<RunSetup, "terms" | "language" | "prompt" | "diarize"> = { terms: sttTerms, language, prompt, diarize }) =>
+    buildSttOptions(p, mdl, s, keys[p.keyId], endpoint);
+  const transcribeWith = (p: ProviderDef, mdl: string, pcm: Float32Array, signal: AbortSignal, onProgress: (f: number) => void) =>
+    runTranscribeWith(p, sttOptions(p, mdl), pcm, ranges, toTraditional, language, signal, onProgress);
+  const transcribeHere = (pcm: Float32Array, signal: AbortSignal) =>
+    runLocalEar(pcm, { signal, traditional: toTraditional, ranges, ear, setRunStage, setStage, setVague, setProgress });
 
   /** 有腳本但還只有程式擷取的段落：判斷前先請 Haiku 做一次摘要（便宜，失敗就用程式擷取的） */
   async function ensureScriptSummary(signal: AbortSignal): Promise<RunSummary> {
@@ -900,7 +839,7 @@ export default function Transcribe() {
       output,
     };
   }
-  /** 從 Premiere 來的免費草稿，想更準：花一點錢請 ElevenLabs 聽（寫的還是訂閱的 Claude）。量過的，見 sweetice-research 035 第五、六段 */
+  /** 從 Premiere 來的免費草稿，想更準：花一點錢請 ElevenLabs 聽（寫的還是訂閱的 Claude）。量過的，見 研究紀錄 035 第五、六段 */
   const eleven = getProvider("elevenlabs");
   const elevenModel = eleven.models[0].id;
   const [payError, setPayError] = useState("");
@@ -1400,8 +1339,7 @@ export default function Transcribe() {
             : null;
       if (file) ok = await withRunLock(file, () => runNew(file, pcm, ctrl, s, prior));
     } catch (e) {
-      if ((e as Error)?.name === "AbortError") setError("已停止。");
-      else setError(/原本的字幕沒有變/.test((e as Error)?.message ?? "") ? (e as Error).message : errorNote(e));
+      setError((e as Error)?.name === "AbortError" ? "已停止。" : /原本的字幕沒有變/.test((e as Error)?.message ?? "") ? (e as Error).message : errorNote(e));
     } finally {
       rewriting.current = false;
       setParked(false);
@@ -2684,15 +2622,7 @@ export default function Transcribe() {
           {running && <RunSteps canLeave={canLeave} stage={runStage} progress={vague ? null : progress} label={stage ?? ""} local={local} third={!local && (useThird || !!listenBy)} write={!local && effectiveMode === "opus" ? (composing ? "AI 寫字幕" : "Claude 判斷") : null} />}
           {leaveNote}
           {error && <Alert kind="error">{error}</Alert>}
-          {error && local && !running && (
-            <p className="hint">
-              再按一次「開始做字幕」會再試。還是不行：關掉其他分頁和程式，用電腦上最新版的 Chrome 或 Edge；片子很長的話，到「改設定 › 進階設定」先只跑其中一段。真的急，也可以
-              <button type="button" className="link-btn" onClick={() => openKeys()}>
-                用自己的 AI key
-              </button>
-              。
-            </p>
-          )}
+          {error && local && !running && <LocalEarErrorHint onOwn={() => openKeys()} />}
           {paidNote && !running && <Alert kind="info">已經轉錄好的部分有留著。不改設定再按一次「開始做字幕」會接著做，那部分不用再付錢。</Alert>}
           {canRewrite && !running && (
             <div className="rewrite-card">

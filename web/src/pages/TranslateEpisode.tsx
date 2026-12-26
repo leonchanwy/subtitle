@@ -1,7 +1,8 @@
 // 翻譯頁的新框架流程：從影音轉字幕帶過來每句一筆的資料（Episode），照鎖定的原文翻中文行和馬來文行。
 // 講的語言那一行直接用原話，不送模型；原話版、全中文版、雙語版都從同一份資料輸出。
 import { type ReactNode, useMemo, useRef, useState } from "react";
-import { Alert, CopyButton, Field, NeedAiKey, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
+import { Alert, CopyButton, Field, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
+import { NeedAiKey } from "../NeedAiKey";
 import { errorNote } from "../errorNote";
 import { IconGlobe } from "../icons";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
