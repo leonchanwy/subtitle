@@ -547,9 +547,11 @@ describe("API key 面板", () => {
     }) as typeof fetch;
     try {
       await go("#/translate");
-      const btn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("API Key"))!;
+      const btn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("自己的 AI key"))!;
       await act(async () => btn.click());
       await wait(() => !!document.querySelector(".drawer"));
+      expect(document.querySelectorAll(".drawer input[type=password]")).toHaveLength(0); // 預設關著
+      await act(async () => document.querySelector<HTMLInputElement>('.drawer [role="switch"]')!.click());
       const inputs = Array.from(document.querySelectorAll<HTMLInputElement>(".drawer input[type=password]"));
       const setVal = async (el: HTMLInputElement, v: string) => {
         await act(async () => {

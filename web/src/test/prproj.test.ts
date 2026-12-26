@@ -91,4 +91,18 @@ describe("讀 Premiere 專案檔的字幕", () => {
     const bi = zh.map(([a, b, t]) => [a, b, `${t}\nBaris Melayu`] as [number, number, string]);
     expect((await readProject(projectFile({ A: [{ cues: zh }, { cues: bi }] })))[0].cues[1].text).toContain("Baris Melayu");
   });
+  it("FlatBuffers 字串長度越界回傳空字串，不截斷亂讀", () => {
+    const raw = Buffer.from(captionBlob(["正常文字"]), "base64");
+    // 竄改文字長度欄位為超過緩衝區大小的值
+    const pos = raw.indexOf(Buffer.from("正常文字", "utf8"));
+    expect(pos).toBeGreaterThanOrEqual(4);
+    raw.writeUInt32LE(raw.length + 1000, pos - 4);
+    expect(captionText(raw.toString("base64"))).toBe("");
+  });
+  it("解壓縮超過大小上限或 XML 物件缺少結尾標籤時直接報錯，不吃光記憶體", async () => {
+    const big = new Blob([gzipSync(projectXml({ A: [{ cues: EP }] }))]);
+    await expect(readProject(big, { maxBytes: 512 })).rejects.toThrow(ProjectError);
+    const unclosed = new Blob([`<PremiereData>\n\t<Block ObjectID="1">${"A".repeat(2048)}`]);
+    await expect(readProject(unclosed, { maxObjectChars: 1024 })).rejects.toThrow(ProjectError);
+  });
 });

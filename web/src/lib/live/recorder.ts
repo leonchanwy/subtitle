@@ -89,10 +89,13 @@ export async function startRecording(session: string): Promise<void> {
   const mime = pickMime();
   const s = getSession(session);
   const n = Math.max(0, ...(s?.takes.map((t) => t.n) ?? [])) + 1;
+  let awake: (() => void) | null = null;
+  let meter: { read: () => number; close: () => void } | null = null;
+  let tick: ReturnType<typeof setInterval> | null = null;
   try {
     const rec = new MediaRecorder(stream, { ...(mime && { mimeType: mime }), audioBitsPerSecond: 32_000 });
-    const awake = keepAwake();
-    const meter = listen(stream);
+    awake = keepAwake();
+    meter = listen(stream);
     let i = 0;
     let bytes = 0;
     let ending: Promise<void> | null = null;
@@ -104,7 +107,7 @@ export async function startRecording(session: string): Promise<void> {
       chunks: Promise.resolve(),
       stop: () =>
         (ending ??= (async () => {
-          clearInterval(tick);
+          if (tick !== null) clearInterval(tick);
           try {
             if (rec.state !== "inactive") {
               // 等最後一小塊；瀏覽器不回應也不要一直卡著
@@ -118,8 +121,8 @@ export async function startRecording(session: string): Promise<void> {
             // 收尾照做，沒存進去的 tape.ts 會留在記憶體並提醒
           }
           stream.getTracks().forEach((t) => t.stop());
-          meter.close();
-          awake();
+          meter?.close();
+          awake?.();
           release();
           if (live === self) live = null;
         })()),
@@ -162,8 +165,8 @@ export async function startRecording(session: string): Promise<void> {
     stream.getAudioTracks().forEach((t) => t.addEventListener("ended", () => lost("麥克風斷了。星星照樣可以按，接好之後按「接著錄」。")));
     let hush = 0;
     let shown = 0;
-    const tick = setInterval(() => {
-      const level = meter.read();
+    tick = setInterval(() => {
+      const level = meter!.read();
       const sec = elapsed();
       hush = level < QUIET_LEVEL ? hush || sec || 0.001 : 0;
       const quiet = !!hush && sec - hush > QUIET_SEC;
@@ -178,6 +181,9 @@ export async function startRecording(session: string): Promise<void> {
     rec.start(SLICE);
     set({ phase: "on", resuming: false, take: n, sec: 0, mic: stream.getAudioTracks()[0]?.label ?? "", error: null });
   } catch (e) {
+    if (tick !== null) clearInterval(tick);
+    meter?.close();
+    awake?.();
     stream.getTracks().forEach((t) => t.stop());
     release();
     live = null;

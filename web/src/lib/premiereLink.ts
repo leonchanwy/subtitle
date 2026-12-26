@@ -1,6 +1,6 @@
 // 從 Premiere 來改字幕：面板在自己的電腦上開一個小門（127.0.0.1），這裡去拿聲音和字幕，改好再送回去。
 // 聲音和字幕只在這台電腦裡走，不經過網路（按「請 Claude」的時候，字幕的文字由面板經過公司的伺服器送給 Claude）。網址裡的 k 是這一份專用的密碼：瀏覽紀錄裡會有，但只有這台電腦、這個網站用得到，面板收掉就失效。
-// 面板那半在 sweetice-premiere 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改；講好的樣本在 test/fixtures/premiere-link.json，兩邊各放一份、都用它跑測試。
+// 面板那半在 Premiere 面板 的 uxp-plugin/src/core/web-edit.ts，兩邊的格式要一起改；講好的樣本在 test/fixtures/premiere-link.json，兩邊各放一份、都用它跑測試。
 import { PREMIERE_TAB, tellPremiereTab } from "./premiereTab";
 import { DEFAULT_PRESET, PRESET_KEY, type VideoKind, applyVariants, getPreset, kindKey, normalizePresetId, pickedKey, variantPairs } from "./presets";
 import { applyReplacementsToLines } from "./exactsub";
@@ -56,17 +56,21 @@ const KEY = PREMIERE_TAB;
 /** 一打開就先記住要連哪裡：改完權限重新整理，還知道要連誰 */
 const LINK_KEY = "atsub.premiere.link";
 
+function isValidLink(port: unknown, token: unknown): boolean {
+  return typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535 && typeof token === "string" && /^[0-9a-f]{32,64}$/.test(token);
+}
+
 export function linkFromHash(hash: string): PremiereLink | null {
   const q = new URLSearchParams(hash.split("?")[1] ?? "");
   const port = Number(q.get("p"));
   const token = q.get("k") ?? "";
-  return Number.isInteger(port) && port >= 1024 && port <= 65535 && /^[0-9a-f]{32,64}$/.test(token) ? { port, token } : null;
+  return isValidLink(port, token) ? { port, token } : null;
 }
 
 export function loadSession(): PremiereSession | null {
   try {
     const v = JSON.parse(sessionStorage.getItem(KEY) ?? "null") as PremiereSession | null;
-    return v && Number.isInteger(v.port) && typeof v.token === "string" && typeof v.video === "string" && Array.isArray(v.cuts) ? v : null;
+    return v && isValidLink(v.port, v.token) && typeof v.video === "string" && Array.isArray(v.cuts) ? v : null;
   } catch {
     return null;
   }
@@ -116,7 +120,7 @@ export const didBefore = (token: string, video: string): Did | null => {
 export function loadLink(): PremiereLink | null {
   try {
     const v = JSON.parse(sessionStorage.getItem(LINK_KEY) ?? "null") as PremiereLink | null;
-    return v ? linkFromHash(`#/premiere?p=${v.port}&k=${v.token}`) : null;
+    return v && isValidLink(v.port, v.token) ? { port: v.port, token: v.token } : null;
   } catch {
     return null;
   }
@@ -289,7 +293,7 @@ function addSpent(token: string, usd: number) {
     // 記不下來：不說就好
   }
 }
-/** 和面板上寫的一樣（sweetice-premiere 的 core/check-list.ts） */
+/** 和面板上寫的一樣（Premiere 面板 的 core/check-list.ts） */
 export const spentText = (usd: number): string => (usd <= 0 ? "" : usd < 0.01 ? "用了不到 US$0.01 的公司額度。" : `大約用了 US$${usd.toFixed(2)} 的公司額度。`);
 
 /** 面板在這台 Mac 用 Whisper 再聽一遍的狀況（面板那半：cep-plugin/src/web-edit.ts 的 more）。舊的面板、沒裝的都是 missing */

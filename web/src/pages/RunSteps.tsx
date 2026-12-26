@@ -4,12 +4,12 @@ import { Progress } from "../components";
 import { IconBell, IconBellOff, IconCheck } from "../icons";
 import { type NotifyState, askNotify, notify, notifyState } from "../lib/notify";
 
-export type RunStage = "prepare" | "transcribe" | "relisten" | "judge";
+export type RunStage = "prepare" | "model" | "transcribe" | "relisten" | "judge";
 
 const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 
 /** third：有沒有再聽一次這一步；write：最後一步叫什麼，依停頓斷句沒有這一步就給 null */
-export default function RunSteps({ stage, progress, label, third, write, canLeave }: { stage: RunStage; progress: number; label: string; third: boolean; write: string | null; /** 已經送出去、可以關掉分頁再回來拿 */ canLeave?: boolean }) {
+export default function RunSteps({ stage, progress, label, third, write, canLeave, local }: { stage: RunStage; /** 算不出幾成是 null */ progress: number | null; label: string; third: boolean; write: string | null; /** 已經送出去、可以關掉分頁再回來拿 */ canLeave?: boolean; /** 這台電腦自己聽：多一步準備聽寫程式 */ local?: boolean }) {
   const [sec, setSec] = useState(0);
   useEffect(() => {
     const t0 = Date.now();
@@ -18,7 +18,8 @@ export default function RunSteps({ stage, progress, label, third, write, canLeav
   }, []);
   const steps: { id: RunStage; label: string }[] = [
     { id: "prepare", label: "讀影片的聲音" },
-    { id: "transcribe", label: "轉錄" },
+    ...(local ? [{ id: "model" as const, label: "準備聽寫程式" }] : []),
+    { id: "transcribe", label: local ? "這台電腦在聽" : "轉錄" },
     ...(third && write ? [{ id: "relisten" as const, label: "再聽一次" }] : []),
     ...(write ? [{ id: "judge" as const, label: write }] : []),
   ];

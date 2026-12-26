@@ -27,7 +27,7 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
   const share = (list: string[]) => list.filter((x) => HAN.test(x)).length / Math.max(1, list.length);
   return rows.length > 1 && share(rows) < 0.1 && share(cues.map((c) => c.text)) > 0.5;
 }
-/** 每分鐘還剩幾處會讓觀眾誤會的錯，兩集節目各量 24 分鐘（sweetice-research 035 第五、六段；free3 是 Mac 裝了 Whisper，第九段；notes3 是再給它看這集的文字稿，第十一、十二段）。改了流程要重量，不要自己估 */
+/** 每分鐘還剩幾處會讓觀眾誤會的錯，兩集節目各量 24 分鐘（研究紀錄 035 第五、六段；free3 是 Mac 裝了 Whisper，第九段；notes3 是再給它看這集的文字稿，第十一、十二段）。改了流程要重量，不要自己估 */
 const LEFT = { free: "約 3 處", free3: "約 2.3 處", notes3: "約 1.9 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
@@ -245,7 +245,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   }
 
   const [pasting, setPasting] = useState<string | null>(null);
-  /** 看過這一集文字稿的 Claude 猜得出電腦聽錯的人名、店名：錯少四分之一（sweetice-research 035 第十一、十二段） */
+  /** 看過這一集文字稿的 Claude 猜得出電腦聽錯的人名、店名：錯少四分之一（研究紀錄 035 第十一、十二段） */
   const changeNotes = (n: EpisodeNotes | undefined) => {
     forgetAsked(id); // 複製過的是舊的題目
     setPasting(null);

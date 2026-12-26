@@ -208,7 +208,8 @@ function clipsOfItem(
   const tlEnd = end / seqRate;
   const tlLen = tlEnd - tlStart;
   if (tlLen <= 0) return [];
-  const speed = srcLen > 0 ? Math.round((srcLen / tlLen) * 1000) / 1000 : 1;
+  const rawSpeed = srcLen > 0 ? srcLen / tlLen : 1;
+  const speed = Math.round(rawSpeed * 1000) / 1000 || rawSpeed;
   if (Math.abs(speed - 1) > 0.01) ctx.warnings.add(`片段「${name}」有變速（約 ${speed} 倍），位移只是近似值。`);
 
   if (child(item, "multiclip")) {

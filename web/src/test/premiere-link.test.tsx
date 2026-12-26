@@ -1162,7 +1162,7 @@ describe("從 Premiere 打開", () => {
     describe("不用複製貼上：Claude 裝了連接器", () => {
       type Put = { id: string; what: string; prompt: string; task?: string };
       type Said = { ok: boolean; more?: boolean; stop?: boolean; text: string };
-      /** 假的面板小盒子：規矩和 sweetice-premiere 的 web-tasks.ts 一樣 */
+      /** 假的面板小盒子：規矩和 Premiere 面板 的 web-tasks.ts 一樣 */
       const box = { claude: "off", rev: 1, state: "none", more: {} as Record<string, unknown>, puts: [] as Put[], said: [] as Said[], drops: 0, down: false, heard: true, wake: new Set<() => void>() };
       const set = (state: string, more: Record<string, unknown> = {}) => act(async () => {
         if (state !== "waiting" && state !== "none" && box.claude === "off") box.claude = "on"; // 來拿了就是連上了
@@ -1244,7 +1244,7 @@ describe("從 Premiere 打開", () => {
       it("按一下就好：題目給了面板、Claude 打開字也填好；看得到它寫到哪；寫完自己換好", async () => {
         await asked();
         expect(opened).toHaveLength(1);
-        expect(opened[0]).toMatch(/^claude:\/\/claude\.ai\/new\?q=用 Sweetice Premiere 連接器的 get_subtitle_task .*（改字幕，task：s1ab）/);
+        expect(opened[0]).toMatch(/^claude:\/\/claude\.ai\/new\?q=用 Premiere 連接器的 get_subtitle_task .*（改字幕，task：s1ab）/);
         expect(lastPut().what).toBe("改字幕");
         expect(lastPut().prompt).toContain("什麼都好吃");
         expect(lastPut().prompt).toContain("用 send_subtitle_answer 交");
@@ -1337,7 +1337,7 @@ describe("從 Premiere 打開", () => {
         await asked();
         box.claude = "none";
         await set("waiting");
-        expect(text()).toContain("Claude 裡的 Sweetice 是舊版");
+        expect(text()).toContain("Claude 裡的 Premiere 連接器是舊版");
         await press(button(/^改成自己複製貼上$/)[0]);
         expect(box.drops).toBe(1);
         // 等到一半才說要自己貼：馬上複製好，下一步就是貼上
@@ -1569,6 +1569,8 @@ describe("從 Premiere 打開", () => {
         expect(button(/^花約 US\$0\.04$/)).toHaveLength(0);
         expect(button(/^先存/).map((b) => b.textContent)).toEqual(["先存 ElevenLabs key", "先存 ElevenLabs、OpenAI key"]);
         await press(button(/^先存/)[0]);
+        // 先打開「用自己的 AI key」，才有地方填
+        await act(async () => document.querySelector<HTMLInputElement>('[role="dialog"] [role="switch"]')!.click());
         expect(document.querySelector('[role="dialog"]')?.textContent).toContain("ElevenLabs");
         expect(paid).toHaveLength(0);
       });

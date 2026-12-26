@@ -11,21 +11,44 @@ let loaded = false;
 const watchers = new Set<() => void>();
 const tell = () => watchers.forEach((f) => f());
 
+/** 只收 http/https 網址，避免檔案裡混進 javascript: 等不安全連結 */
+export function safeHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    const u = new URL(raw.trim());
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const bytes = (b64: string) => new Int8Array(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
 
 /** 讀成績檔；不對就丟出看得懂的原因 */
 export function parsePastShorts(text: string): PastShorts {
   const bad = new Error("這個檔案不是頻道成績檔。");
+  const broken = new Error("頻道成績檔不完整，請重新下載一次。");
   let v: Record<string, unknown>;
   try {
     v = JSON.parse(text);
   } catch {
     throw bad;
   }
-  if (v?.format !== "atsub-past-shorts" || !Array.isArray(v.rows) || typeof v.vectors !== "string" || typeof v.dims !== "number") throw bad;
-  const list = (v.rows as unknown[][]).map(([title, date, score, url]) => ({ title: String(title), date: String(date), score: Number(score), ...(url ? { url: String(url) } : {}) }));
-  const vectors = bytes(v.vectors);
-  if (!list.length || vectors.length !== list.length * v.dims) throw new Error("頻道成績檔不完整，請重新下載一次。");
+  if (!v || typeof v !== "object" || v.format !== "atsub-past-shorts" || !Array.isArray(v.rows) || typeof v.vectors !== "string" || typeof v.dims !== "number") throw bad;
+  if (!Number.isInteger(v.dims) || v.dims <= 0 || v.dims > 16384) throw broken;
+  const list = v.rows.map((row) => {
+    if (!Array.isArray(row)) throw bad;
+    const [title, date, score, url] = row;
+    const safeUrl = safeHttpUrl(url);
+    return { title: String(title ?? ""), date: String(date ?? ""), score: Number(score), ...(safeUrl ? { url: safeUrl } : {}) };
+  });
+  let vectors: Int8Array;
+  try {
+    vectors = bytes(v.vectors);
+  } catch {
+    throw broken;
+  }
+  if (!list.length || vectors.length !== list.length * v.dims) throw broken;
   return { name: String(v.name ?? ""), until: String(v.until ?? ""), list, vectors, dims: v.dims, model: String(v.model) };
 }
 
@@ -46,7 +69,11 @@ export function usePastShorts(): PastShorts | null {
       .then((p) => {
         if (!p?.list || now) return;
         // 存進 localStorage 的（不能用資料庫的瀏覽器）會變成一般物件
-        now = { ...p, vectors: p.vectors instanceof Int8Array ? p.vectors : Int8Array.from(Object.values(p.vectors as object) as number[]) };
+        const list = p.list.map(({ url, ...rest }) => {
+          const safeUrl = safeHttpUrl(url);
+          return safeUrl ? { ...rest, url: safeUrl } : rest;
+        });
+        now = { ...p, list, vectors: p.vectors instanceof Int8Array ? p.vectors : Int8Array.from(Object.values(p.vectors as object) as number[]) };
         tell();
       })
       .catch(() => {});

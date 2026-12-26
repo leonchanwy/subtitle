@@ -25,8 +25,10 @@ export const unsavedTape = (session: string) => mine(session).length;
 let opening: Promise<IDBDatabase | null> | null = null;
 function db(): Promise<IDBDatabase | null> {
   opening ??= new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     // 打不開的下次再試，不要一次失敗就整頁都不存
     const fail = () => {
+      if (timer !== null) clearTimeout(timer);
       opening = null;
       resolve(null);
     };
@@ -35,6 +37,7 @@ function db(): Promise<IDBDatabase | null> {
       const open = indexedDB.open(DB, 1);
       open.onupgradeneeded = () => open.result.createObjectStore(STORE);
       open.onsuccess = () => {
+        if (timer !== null) clearTimeout(timer);
         const d = open.result;
         // 硬碟滿的時候瀏覽器會把連線整個關掉
         d.onclose = () => (opening = null);
@@ -44,7 +47,7 @@ function db(): Promise<IDBDatabase | null> {
       };
       open.onerror = fail;
       open.onblocked = fail;
-      setTimeout(() => resolve(null), 15_000);
+      timer = setTimeout(fail, 15_000);
     } catch {
       fail();
     }

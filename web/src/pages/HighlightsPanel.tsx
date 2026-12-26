@@ -2,13 +2,13 @@
 // 預設用訂閱的 Claude（複製指令、貼回答案，不用 key 不另外花錢）；有 key 的可以直接挑。
 // 交給 Claude 在 Premiere 裡剪（CCY），或拿時間回長片時間軸自己剪。
 // 只給建議，不會動到字幕。挑選的邏輯在 lib/pipeline/highlights.ts。
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Advanced, Alert, CopyButton, openApp } from "../components";
+import { errorNote } from "../errorNote";
 import { IconDownload, IconPlay, IconScissors, IconSparkle } from "../icons";
 import { claudeLink, clipsPrompt } from "../lib/claudeClips";
 import { aboutUsd } from "../lib/cost";
-import { friendlyError } from "../lib/llm";
-import { embedWith, forecastUsd, usePastShorts } from "../lib/pastShorts";
+import { embedWith, forecastUsd, safeHttpUrl, usePastShorts } from "../lib/pastShorts";
 import { FORECAST_MODEL, forecast, similar } from "../lib/pipeline/forecast";
 import { type Highlight, claudeAsk, cutsOf, findHighlights, highlighterFor, highlightsText, lengthOf, linesIn, readClaude, settle, timecode } from "../lib/pipeline/highlights";
 import { defaultAsk } from "../lib/pipeline/translate";
@@ -21,7 +21,7 @@ import TeaserPanel from "./TeaserPanel";
 type Cue = { start: number; end: number; text: string };
 
 /** 正在做的工作放在元件外面：挑到一半換頁、換步驟，回來還在。run 是第幾次，被新的一次取代就不算 */
-type Job = { run: number; stage: "find" | "guess" | null; error: string | null; found: Highlight[] | null };
+type Job = { run: number; stage: "find" | "guess" | null; error: ReactNode; found: Highlight[] | null };
 const IDLE: Job = { run: 0, stage: null, error: null, found: null };
 let runs = 0;
 const jobs = new Map<string, Job>();
@@ -145,7 +145,7 @@ export default function HighlightsPanel({
       patchJob(id, { found: list, stage: canGuess ? "guess" : null });
       if (canGuess) await guess(list, n);
     } catch (e) {
-      if (alive()) patchJob(id, { stage: null, error: friendlyError(e) });
+      if (alive()) patchJob(id, { stage: null, error: errorNote(e) });
     }
   }
 
@@ -169,7 +169,7 @@ export default function HighlightsPanel({
       save(next);
       patchJob(id, { found: next, stage: null });
     } catch (e) {
-      if (alive()) patchJob(id, { stage: null, error: `短片挑好了，但猜哪支會紅沒有成功：${friendlyError(e)}` });
+      if (alive()) patchJob(id, { stage: null, error: <>短片挑好了，但猜哪支會紅沒有成功：{errorNote(e)}</> });
     }
   }
 
@@ -279,18 +279,21 @@ export default function HighlightsPanel({
                       {!!h.guess?.like.length && (
                         <div className="like">
                           <p>以前類似的短片（贏過同期幾成的片）</p>
-                          {h.guess.like.map((p, i) => (
-                            <p key={i}>
-                              <b>贏過 {Math.round(p.score)}%</b>{" "}
-                              {p.url ? (
-                                <a href={p.url} target="_blank" rel="noreferrer">
-                                  {p.title}
-                                </a>
-                              ) : (
-                                p.title
-                              )}
-                            </p>
-                          ))}
+                          {h.guess.like.map((p, i) => {
+                            const href = safeHttpUrl(p.url);
+                            return (
+                              <p key={i}>
+                                <b>贏過 {Math.round(p.score)}%</b>{" "}
+                                {href ? (
+                                  <a href={href} target="_blank" rel="noopener noreferrer">
+                                    {p.title}
+                                  </a>
+                                ) : (
+                                  p.title
+                                )}
+                              </p>
+                            );
+                          })}
                         </div>
                       )}
                     </ClipCut>
@@ -309,7 +312,7 @@ export default function HighlightsPanel({
               </div>
               {note && !wait && <Alert kind="info">{note}</Alert>}
               <p className="hint how" role="status">
-                {wait ?? sent ?? "先打開 Premiere 的長片專案、Sweetice 面板、Claude 桌面版。Claude 會照你看到的拼法做成新的直式時間軸、放好字幕；長片時間軸不會動。"}
+                {wait ?? sent ?? "先打開 Premiere 的長片專案、Premiere 面板、Claude 桌面版。Claude 會照你看到的拼法做成新的直式時間軸、放好字幕；長片時間軸不會動。"}
               </p>
             </>
           )}

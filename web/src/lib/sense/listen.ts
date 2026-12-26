@@ -1,6 +1,6 @@
 // 讓瀏覽器自己把整場聽一遍：切段 → 幾個背景程式各拿一份模型一起聽 → 照時間接起來。不用 key、不花錢、聲音不離開這台電腦。
 import type { SenseIn, SenseOut } from "../../workers/sense.worker";
-import { type Cue, pieces } from "./cut";
+import { type Cue, oddPieces, pieces } from "./cut";
 import { type Manifest, fetchModel } from "./store";
 
 export type Progress = { step: "model" | "open" | "listen"; value: number; /** 大約還要幾秒 */ left?: number };
@@ -12,7 +12,7 @@ export function howMany(cores = navigator.hardwareConcurrency || 4, gb = (naviga
 
 const RATE = 16000;
 
-type Said = { cues: Cue[]; words: Cue[] };
+type Said = { cues: Cue[]; words: Cue[]; lang?: string };
 type Hand = { hear: (id: number, pcm: Float32Array, offset: number) => Promise<Said>; close: (why?: Error) => void };
 const stopped = () => new DOMException("停止", "AbortError");
 /** 多久沒回來就當它死了：一段最長 15 秒，正常幾秒就聽完；開模型要解壓兩百多 MB */
@@ -29,7 +29,7 @@ async function hire(manifest: Manifest, signal?: AbortSignal): Promise<Hand> {
       w.postMessage(m, move);
     }).finally(() => clearTimeout(timer));
   };
-  w.onmessage = (e: MessageEvent<SenseOut>) => (e.data.type === "error" ? wait?.reject(new Error(e.data.message)) : wait?.resolve(e.data.type === "heard" ? { cues: e.data.cues, words: e.data.words ?? [] } : { cues: [], words: [] }));
+  w.onmessage = (e: MessageEvent<SenseOut>) => (e.data.type === "error" ? wait?.reject(new Error(e.data.message)) : wait?.resolve(e.data.type === "heard" ? { cues: e.data.cues, words: e.data.words ?? [], lang: e.data.lang } : { cues: [], words: [] }));
   w.onerror = (e) => wait?.reject(new Error(e.message || "聽寫程式打不開"));
   // 關掉時要把還在等的也叫醒，不然會永遠等下去
   const close = (why: Error = stopped()) => {
@@ -57,7 +57,7 @@ function plain(e: unknown): Error {
 }
 
 /** missed 是怎麼都沒聽成的幾段（秒）：聽好的照樣給，不要整場白等 */
-export type Heard = { cues: Cue[]; /** 每個字的時間 */ words: Cue[]; missed: { from: number; to: number }[] };
+export type Heard = { cues: Cue[]; /** 每個字的時間 */ words: Cue[]; missed: { from: number; to: number }[]; /** 聽了但聽不懂的幾段（秒），見 oddPieces；most 是大半支都這樣 */ odd: { from: number; to: number }[]; most: boolean; /** 這一段是哪種語言，照時間排 */ langs: { from: number; to: number; lang: string }[] };
 
 export async function listen(pcm: Float32Array, manifest: Manifest, { onProgress, signal, hands = howMany() }: { onProgress: (p: Progress) => void; signal?: AbortSignal; hands?: number }): Promise<Heard> {
   const stop = () => {
@@ -123,7 +123,9 @@ export async function listen(pcm: Float32Array, manifest: Manifest, { onProgress
       stop();
     }
     if (total && heard < total / 2) throw plain(trouble);
-    return { cues: done.flatMap((c) => c?.cues ?? []), words: done.flatMap((c) => c?.words ?? []), missed: todo.filter((_, i) => !done[i]).map((p) => ({ from: p.from / RATE, to: p.to / RATE })) };
+    const sec = (p: { from: number; to: number }) => ({ from: p.from / RATE, to: p.to / RATE });
+    const { odd, most } = oddPieces(pcm, todo.flatMap((p, i) => (done[i] ? [{ ...p, text: done[i].cues.map((c) => c.text).join(" "), lang: done[i].lang }] : [])));
+    return { odd: odd.map(sec), most, langs: todo.flatMap((p, i) => (done[i]?.lang ? [{ ...sec(p), lang: done[i].lang }] : [])), cues: done.flatMap((c) => c?.cues ?? []), words: done.flatMap((c) => c?.words ?? []), missed: todo.filter((_, i) => !done[i]).map(sec) };
   } finally {
     team.forEach((h) => h.close());
   }

@@ -11,11 +11,11 @@ export const isAutoSave = (name: string) => /--[0-9a-f]{8}-|-\d{4}-\d{2}-\d{2}_\
 /** 檔名最多 255 個位元組，中文一個字 3 個：兩段各留 110 */
 const safe = (s: string) => {
   let out = "";
-  for (const c of s.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "")) {
+  for (const c of s.replace(/[\x00-\x1f\x7f\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "")) {
     if (Buffer.byteLength(out + c) > 110) break;
     out += c;
   }
-  return out || "未命名";
+  return out && out !== "." && out !== ".." ? out : "未命名";
 };
 
 async function projectsIn(path: string): Promise<string[]> {

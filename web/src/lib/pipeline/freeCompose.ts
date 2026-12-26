@@ -56,7 +56,7 @@ function composer(give: (prompt: string) => Promise<string> | string, more: numb
 }
 
 export type FreeInput = Omit<PipelineInput, "pcm" | "sampleRate"> & { seconds: number; /** 這集的剪輯腳本或現場文字稿，整份 */ notes?: string };
-export type FreeEars = { main: ChunkResult; second: ChunkResult | null; /** 面板在 Mac 上用 Whisper 聽到的：會誤導的錯少三成（sweetice-research 035 第八、九段） */ more?: ChunkResult["more"] } & Pick<PipelineDeps, "toTraditional" | "transcriptTraditional">;
+export type FreeEars = { main: ChunkResult; second: ChunkResult | null; /** 面板在 Mac 上用 Whisper 聽到的：會誤導的錯少三成（研究紀錄 035 第八、九段） */ more?: ChunkResult["more"] } & Pick<PipelineDeps, "toTraditional" | "transcriptTraditional">;
 
 function run({ seconds, notes, ...input }: FreeInput, { main, second, more = [], ...convert }: FreeEars, give: (prompt: string) => string, signal?: AbortSignal): Promise<PipelineRun> {
   const heard = (provider: string, r: ChunkResult) => ({ provider: r.by?.provider ?? provider, model: r.by?.model ?? provider, sendsTerms: !!r.by && input.terms.length > 0, run: async () => r });

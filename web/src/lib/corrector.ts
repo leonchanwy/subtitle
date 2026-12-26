@@ -135,6 +135,74 @@ function canRetry(e: unknown): boolean {
   return !status || status >= 500 || status === 408 || status === 429;
 }
 
+export type Corrected = {
+  cues: CorrectedCue[];
+  changes: { index: string; original: string; corrected: string }[];
+  /** 還沒檢查的句子（index）：那一批沒做成，字先照原本的 */
+  left: string[];
+  /** 為什麼沒做完；都做完就沒有 */
+  error?: unknown;
+};
+
+type Ai = { provider: ApiProvider; apiKey: string; model: string };
+type Hooks = { onProgress?: (f: number) => void; signal?: AbortSignal; sleep?: (ms: number) => Promise<void> };
+
+/** 檢查 cues 裡 only 列的句子（index），其他原樣留著。一批沒做成不影響別批 */
+async function correct(ai: Ai, cues: CorrectedCue[], only: Set<string>, terms: string[], { onProgress, signal, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }: Hooks): Promise<Corrected> {
+  const system = systemPrompt(terms);
+  const fixed = cues.map((c) => c.content);
+  const todo = cues.flatMap((c, i) => (only.has(c.index) ? [i] : []));
+  const batches: number[][] = [];
+  for (let i = 0; i < todo.length; i += CORRECT_BATCH) batches.push(todo.slice(i, i + CORRECT_BATCH));
+  const left = new Set(todo);
+  let next = 0;
+  let done = 0;
+  let error: unknown;
+  // key 不對、額度用完、按停止：再送也一樣，剩下的不要再送、再花錢
+  let stop = false;
+  let gaveUp = 0;
+  const stopped = new Promise<void>((r) => signal?.addEventListener("abort", () => r(), { once: true }));
+  /** 一時太忙、斷線再試兩次；key 不對、額度用完、拒絕、按停止不試 */
+  const ask = async (user: string): Promise<string> => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await askModel(ai.provider, ai.apiKey, ai.model, system, user, signal);
+      } catch (e) {
+        if (attempt >= ATTEMPTS || stop || signal?.aborted || !canRetry(e)) throw e;
+        await Promise.race([sleep(4000 * attempt), stopped]);
+        if (stop || signal?.aborted) throw e;
+      }
+    }
+  };
+  const worker = async () => {
+    while (next < batches.length && !stop && !signal?.aborted) {
+      const batch = batches[next++];
+      const ids = new Set(batch.map((i) => String(i + 1)));
+      const user = `以下是要校對的字幕：\n\n${batch.map((i) => `${i + 1}|${cues[i].content.replace(/\n/g, " ↵ ")}`).join("\n")}`;
+      try {
+        for (const [id, t] of parseCorrections(await ask(user), ids)) fixed[+id - 1] = t;
+        batch.forEach((i) => left.delete(i));
+      } catch (e) {
+        // 忙線、拒絕這一段：別批還是可以做；其他的每一批都會一樣
+        const fatal = !canRetry(e) && !(e instanceof ClaudeRefusalError);
+        // 要人處理的（key、額度）先說
+        if (error === undefined || (fatal && !stop)) error = e;
+        // 同時送的每一批都試了三次還是不行：對方現在就是不行，不要整份試完才說
+        if (fatal || ++gaveUp >= MAX_WORKERS) stop = true;
+      }
+      done += batch.length;
+      onProgress?.(done / todo.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(MAX_WORKERS, batches.length) }, worker));
+  if (left.size && error === undefined) error = new Error("已停止");
+  const undone = new Set([...left].map((i) => cues[i].index));
+  const out = cues.map((c, i) => ({ ...c, content: fixed[i] || c.original })).sort((a, b) => parseTime(a.start) - parseTime(b.start));
+  const changes = out.filter((c) => c.original !== c.content).map((c) => ({ index: c.index, original: c.original, corrected: c.content }));
+  return { cues: out, changes, left: out.filter((c) => undone.has(c.index)).map((c) => c.index), ...(undone.size ? { error } : {}) };
+}
+
+/** 整份檢查一次。有幾批沒做成就先給做好的（left 是還沒檢查的）；一批都沒做成才丟出錯誤 */
 export async function correctAll(
   provider: ApiProvider,
   apiKey: string,
@@ -143,51 +211,37 @@ export async function correctAll(
   terms: string[],
   onProgress?: (f: number) => void,
   signal?: AbortSignal,
-  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
-): Promise<{ cues: CorrectedCue[]; changes: { index: string; original: string; corrected: string }[] }> {
+  sleep?: (ms: number) => Promise<void>,
+): Promise<Corrected> {
   const cues = parseCues(srt);
-  const system = systemPrompt(terms);
   const originals = cues.map((c) => c.content.trim());
   // 簡體轉繁體在你的電腦上用 OpenCC 做，不花 AI 費用，模型只需要找錯字
   const traditional = await convertLinesToTraditional(originals);
-  const fixed = [...traditional];
-  const batches: number[][] = [];
-  for (let i = 0; i < cues.length; i += CORRECT_BATCH) batches.push(Array.from({ length: Math.min(CORRECT_BATCH, cues.length - i) }, (_, k) => i + k));
-  let next = 0;
-  let done = 0;
-  // 有一批做不成，整份都用不了：其他批次馬上停，不要再送、再花錢
-  let failed = false;
-  /** 一時太忙、斷線再試兩次；key 不對、額度用完、拒絕、按停止不試 */
-  const ask = async (user: string): Promise<string> => {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await askModel(provider, apiKey, model, system, user, signal);
-      } catch (e) {
-        if (attempt >= ATTEMPTS || failed || signal?.aborted || !canRetry(e)) throw e;
-        await sleep(4000 * attempt);
-        if (failed || signal?.aborted) throw e;
-      }
+  const all: CorrectedCue[] = cues.map((c, i) => ({ ...c, original: originals[i], content: traditional[i] }));
+  const r = await correct({ provider, apiKey, model }, all, new Set(all.map((c) => c.index)), terms, { onProgress, signal, sleep });
+  if (all.length && r.left.length === all.length) throw r.error;
+  return r;
+}
+
+/** 只重送上次沒做成的那幾句，做好的不再送、不再花錢 */
+export function correctLeft(ai: Ai, prev: Pick<Corrected, "cues" | "left">, terms: string[], hooks: Hooks = {}): Promise<Corrected> {
+  return correct(ai, prev.cues, new Set(prev.left), terms, hooks);
+}
+
+/** 第幾條到第幾條，例如「第 41–80、121 條」 */
+export function whichCues(cues: Pick<Cue, "index">[], ids: string[]): string {
+  const on = new Set(ids);
+  const runs: [string, string][] = [];
+  let open = false;
+  for (const c of cues) {
+    if (!on.has(c.index)) open = false;
+    else if (open) runs[runs.length - 1][1] = c.index;
+    else {
+      runs.push([c.index, c.index]);
+      open = true;
     }
-  };
-  const worker = async () => {
-    while (next < batches.length && !failed) {
-      const batch = batches[next++];
-      const ids = new Set(batch.map((i) => String(i + 1)));
-      const user = `以下是要校對的字幕：\n\n${batch.map((i) => `${i + 1}|${traditional[i].replace(/\n/g, " ↵ ")}`).join("\n")}`;
-      const text = await ask(user).catch((e) => {
-        failed = true;
-        throw e;
-      });
-      for (const [id, t] of parseCorrections(text, ids)) fixed[+id - 1] = t;
-      done += batch.length;
-      onProgress?.(done / cues.length);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(MAX_WORKERS, batches.length) }, worker));
-  const out: CorrectedCue[] = cues.map((c, i) => ({ ...c, original: originals[i], content: fixed[i] || originals[i] }));
-  const sorted = [...out].sort((a, b) => parseTime(a.start) - parseTime(b.start));
-  const changes = sorted.filter((c) => c.original !== c.content).map((c) => ({ index: c.index, original: c.original, corrected: c.content }));
-  return { cues: sorted, changes };
+  }
+  return runs.length ? `第 ${runs.map(([a, b]) => (a === b ? a : `${a}–${b}`)).join("、")} 條` : "";
 }
 
 export function buildSrt(cues: { start: string; end: string; content: string }[]): string {

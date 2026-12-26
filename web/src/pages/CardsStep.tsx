@@ -1,12 +1,12 @@
 // 短影片的「字卡」步驟：在校對之後，加黃色大字、人物標籤、花字（創作短片）或開場標題、重點字（節目短片），
 // 可以請 Claude Opus 先建議，再一條一條接受或刪掉。字幕本身就是小字對白，這一步不改字。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, Progress } from "../components";
+import { errorNote } from "../errorNote";
 import ShortOverlay from "../ShortOverlay";
 import { type BigUse, type Card, COLORS, ROLE_COLORS, ROLE_LABELS, type Role, type VarietyType, checkCards } from "../lib/cards";
 import { type CardSuggestion, acceptSuggestion, suggestCards } from "../lib/cardsAi";
 import { aboutUsd, cardsAiCost } from "../lib/cost";
-import { friendlyError } from "../lib/llm";
 import { type Preset, displayLength } from "../lib/presets";
 import { BIG_USE_LABELS, KIND_SHORT, type ShortCue, VARIETY_LABELS, changeKind, kindValue, kindsFor, makeCard, resolveCards } from "../lib/shortCards";
 import { CANVAS } from "../lib/cards";
@@ -60,7 +60,7 @@ export default function CardsStep({
   const [mediaError, setMediaError] = useState(false);
   const [suggestions, setSuggestions] = useState<CardSuggestion[] | null>(null);
   const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
   const [extra, setExtra] = useState("");
   const abort = useRef<AbortController | null>(null);
   const video = isVideoFile(file);
@@ -141,7 +141,7 @@ export default function CardsStep({
       const list = await suggestCards(cues, { apiKey, style, terms, extra, signal: ctrl.signal });
       setSuggestions(list);
     } catch (e) {
-      setError((e as Error)?.name === "AbortError" ? "已停止。" : `Claude 沒有完成字卡建議：${friendlyError(e, "Claude")}`);
+      setError((e as Error)?.name === "AbortError" ? "已停止。" : <>Claude 沒有完成字卡建議：{errorNote(e, "Claude")}</>);
     } finally {
       setRunning(false);
     }

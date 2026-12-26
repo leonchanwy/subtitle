@@ -1,4 +1,4 @@
-// 請各人自己訂閱的 Claude 做，不用複製貼上：從 Premiere 來、Claude 桌面版裝了 Sweetice 連接器的才有。
+// 請各人自己訂閱的 Claude 做，不用複製貼上：從 Premiere 來、Claude 桌面版裝了 Premiere 連接器的才有。
 // 按一下打開 Claude，字填好了，按送出就好；它用連接器拿題目、交回答，這裡自己收下（lib/doorAsk.ts 在等）。
 // 先用公司的額度（lib/panelAsk.ts）；接不到、用完了才走這條。畫面由 AskClaude 放。
 import { type ReactNode, createContext, useContext, useEffect, useState } from "react";
@@ -55,7 +55,7 @@ function says(a: DoorAsk, hold: string): string {
     if (v.state === "writing") return `Claude 在寫${v.line ? `，寫到第 ${v.line} 句` : ""}。${stay}`;
     return `${a.again ? "它交的格式不對，已經請它重寫。" : ""}Claude 在看字幕${(v.parts ?? 1) > 1 ? `（第 ${v.part}／${v.parts} 份）` : ""}，要幾分鐘。${stay}`;
   }
-  if (v?.claude === "none") return "Claude 接不到 Premiere 的面板：Claude 裡的 Sweetice 是舊版，或面板關掉了「讓 Claude 操作 Premiere」。";
+  if (v?.claude === "none") return "Claude 接不到 Premiere 的面板：Claude 裡的 Premiere 連接器是舊版，或面板關掉了「讓 Claude 操作 Premiere」。";
   return "Claude 打開後，按送出就好。寫完會自己回到這裡，不要關掉這一頁。第一次用，Claude 會問能不能用這個工具，要按允許；快寫完的時候會再問一次。";
 }
 /** 收不下的時候跟人說的：原本的話是叫人重新貼，這裡沒有人貼 */

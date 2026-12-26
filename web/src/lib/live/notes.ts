@@ -521,7 +521,7 @@ export function readSession(raw: unknown): Session | null {
   return {
     v: 1,
     id: goodId(o.id) ? o.id : uid(),
-    title: o.title,
+    title: str(o.title),
     ...(cleanCode(str(o.code)) && { code: cleanCode(str(o.code)) }),
     date: str(o.date),
     planner: str(o.planner),

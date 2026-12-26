@@ -35,7 +35,7 @@ export default function TimeSync() {
           <FileDrop compact accept=".xml" label="剪接 XML" hint="Premiere：檔案 > 匯出 > Final Cut Pro XML" file={xml} onFile={(f) => (setXml(f), setResult(null))} />
           <FileDrop compact accept=".srt" label="字幕 SRT" hint="要貼齊的 .srt" file={srt} onFile={(f) => (setSrt(f), setResult(null))} />
         </div>
-        <p className="hint">影片重剪過、整段字幕都錯開的，這裡修不了：用 Premiere 的 Sweetice 面板「剪輯 › 對齊字幕」。</p>
+        <p className="hint">影片重剪過、整段字幕都錯開的，這裡修不了：用 Premiere 面板「剪輯 › 對齊字幕」。</p>
         <Advanced title="對齊範圍" summary={`${maxDiff.toFixed(1)} 秒內才對齊`}>
           <Field label={`最大時間差：${maxDiff.toFixed(1)} 秒`} hint="字幕時間和剪接點差距在這個範圍內才會移動。">
             <input type="range" min={0.1} max={2} step={0.1} value={maxDiff} onChange={(e) => setMaxDiff(+e.target.value)} />

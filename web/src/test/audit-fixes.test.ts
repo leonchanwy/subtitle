@@ -1,6 +1,6 @@
 // 2026-12-24 健檢找到的錯：每一條都是修之前真的會發生的
 import { afterEach, describe, expect, it } from "vitest";
-import { correctAll, parseCues, validateSrt } from "../lib/corrector";
+import { correctAll, correctLeft, parseCues, validateSrt, whichCues } from "../lib/corrector";
 import { isAuthError, setClientOverridesForTests } from "../lib/llm";
 import { parseSrt } from "../lib/srt";
 import { syncSubtitles } from "../lib/timesync";
@@ -79,6 +79,73 @@ describe("錯字修正遇到錯誤", () => {
     await expect(correctAll("Gemini", "k", "m", srt(800), [], undefined, undefined, async () => {})).rejects.toThrow("bad key");
     await new Promise((r) => setTimeout(r, 20));
     expect(n).toBe(5);
+  });
+
+  /** 含這些編號的那一批回 bad，其他把每批第一句改成「改過」 */
+  const send: number[] = [];
+  const serve = (bad: (first: number) => Response | null) => {
+    send.length = 0;
+    setClientOverridesForTests({
+      baseURL: "https://fake.test",
+      fetch: async (_i, init) => {
+        const first = +String(JSON.parse(String(init?.body)).contents[0].parts[0].text).match(/\n(\d+)\|/)![1];
+        send.push(first);
+        return bad(first) ?? reply(200, { candidates: [{ content: { parts: [{ text: `${first}|改過` }] }, finishReason: "STOP" }] });
+      },
+    });
+  };
+  const nosleep = async () => {};
+  const at = (r: { cues: { content: string }[] }, n: number) => r.cues[n - 1].content;
+
+  it("一批一直太忙：做好的照給，標出沒檢查的；只重送那幾句，做好的不再送", async () => {
+    serve((first) => (first === 41 ? busy() : null));
+    const r = await correctAll("Gemini", "k", "m", srt(100), [], undefined, undefined, nosleep);
+    expect(send.filter((n) => n === 41)).toHaveLength(3);
+    expect([at(r, 1), at(r, 41), at(r, 81)]).toEqual(["改過", "好", "改過"]);
+    expect(whichCues(r.cues, r.left)).toBe("第 41–80 條");
+    expect(String(r.error)).toContain("overloaded");
+    serve(() => null);
+    const all = await correctLeft({ provider: "Gemini", apiKey: "k", model: "m" }, r, [], { sleep: nosleep });
+    expect(send).toEqual([41]);
+    expect([at(all, 1), at(all, 41), at(all, 81)]).toEqual(["改過", "改過", "改過"]);
+    expect(all.left).toEqual([]);
+    expect(all.error).toBeUndefined();
+  });
+  it("重送又沒成：前面做好的還在，還是知道剩哪幾句", async () => {
+    serve((first) => (first === 41 ? busy() : null));
+    const r = await correctAll("Gemini", "k", "m", srt(100), [], undefined, undefined, nosleep);
+    const again = await correctLeft({ provider: "Gemini", apiKey: "k", model: "m" }, r, [], { sleep: nosleep });
+    expect(again.left).toEqual(r.left);
+    expect(at(again, 1)).toBe("改過");
+  });
+  it("做到一半額度用完：做好的留著，剩下的不再送，原因說額度", async () => {
+    serve((first) => (first >= 201 ? reply(429, { error: { message: "You exceeded your current quota" } }) : null));
+    const r = await correctAll("Gemini", "k", "m", srt(800), [], undefined, undefined, nosleep);
+    expect(at(r, 1)).toBe("改過");
+    expect(send.length).toBeLessThan(11);
+    expect(r.left[0]).toBe("201");
+    expect(r.left).toHaveLength(600);
+    expect(String(r.error)).toContain("quota");
+  });
+  it("按停止：做好的留著；都還沒做好就照樣丟出來", async () => {
+    const ctrl = new AbortController();
+    serve((first) => (first === 201 ? (ctrl.abort(), busy()) : null));
+    const r = await correctAll("Gemini", "k", "m", srt(400), [], undefined, ctrl.signal, nosleep);
+    expect(at(r, 1)).toBe("改過");
+    expect(r.left).toContain("201");
+    const dead = new AbortController();
+    dead.abort();
+    await expect(correctAll("Gemini", "k", "m", srt(3), [], undefined, dead.signal, nosleep)).rejects.toThrow();
+  });
+  it("對方整個不行：同時送的五批都試過就停，不要整份試完才說", async () => {
+    serve(() => busy());
+    await expect(correctAll("Gemini", "k", "m", srt(800), [], undefined, undefined, nosleep)).rejects.toThrow("overloaded");
+    expect(send.length).toBeLessThan(20);
+  });
+  it("沒檢查的句子不連在一起，分開寫", () => {
+    const cues = ["1", "2", "3", "4", "5"].map((index) => ({ index }));
+    expect(whichCues(cues, ["1", "2", "5"])).toBe("第 1–2、5 條");
+    expect(whichCues(cues, [])).toBe("");
   });
 });
 

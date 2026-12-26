@@ -1,4 +1,4 @@
-// 請 Claude 做事不用複製貼上：題目怎麼改寫、怎麼等消息。面板那半在 sweetice-premiere 的 web-tasks.test.ts
+// 請 Claude 做事不用複製貼上：題目怎麼改寫、怎麼等消息。面板那半在 Premiere 面板 的 web-tasks.test.ts
 import { afterEach, describe, expect, it } from "vitest";
 import { claudeReady, doorLine, doorPrompt, lastLineOf, countRows, putTask, watchTask, wrongJson, wrongRows, type TaskView } from "../lib/claudeDoor";
 import { freeAsk } from "../lib/pipeline/freeCompose";

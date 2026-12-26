@@ -169,6 +169,15 @@ export function isEpisode(v: unknown): v is Episode {
 
 export type Handoff = { file: File; preset?: string; langs?: ("zh" | "ms" | "en")[]; episode?: Episode };
 
+/** 有沒有還沒取走的（只看，不取） */
+export function hasHandoff(): boolean {
+  try {
+    return sessionStorage.getItem(HANDOFF_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /** 取出交接的字幕檔，取一次就清掉；preset 是上一步用的斷句風格（例如 ccy-long） */
 export function takeHandoff(): Handoff | null {
   try {

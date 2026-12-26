@@ -5,16 +5,60 @@ import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import bz2 from "unbzip2-stream";
 import { Readable } from "node:stream";
 
 const M = JSON.parse(readFileSync(new URL("../src/lib/sense/model.json", import.meta.url), "utf8"));
 export const VERSION = M.version;
-const URL_ = `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${M.name}.tar.bz2`;
+const FALLBACK_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
 const PART = 30 * 1024 * 1024;
 const LIMIT = 25 * 1024 * 1024;
 const sha = (b) => createHash("sha256").update(b).digest("hex");
+
+/** 驗證可選的 HTTPS 模型鏡像網址；不接受非 https、內嵌帳密、查詢字串或無效格式 */
+function validHttpsBase(raw) {
+  const rawStr = typeof raw === "string" ? raw : "";
+  const s = rawStr.trim();
+  if (!s || /[?#@\\\x00-\x1f\x7f]/.test(rawStr)) return null;
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || u.username || u.password || u.search || u.hash) return null;
+  return u.href.replace(/\/+$/, "");
+}
+
+/** 回傳依序嘗試的模型下載網址：若有合法 MODEL_BASE_URL 先試鏡像，再退回 GitHub Releases */
+export function modelUrls(name, env = process.env, warn = console.warn) {
+  const raw = env?.MODEL_BASE_URL;
+  const fallback = `${FALLBACK_BASE}/${name}.tar.bz2`;
+  const list = [];
+  if (typeof raw === "string" && raw.trim()) {
+    const base = validHttpsBase(raw);
+    if (base) list.push(`${base}/${name}.tar.bz2`);
+    else warn("忽略無效的 MODEL_BASE_URL（僅接受不含帳密與參數的 https:// 網址），改用 GitHub Releases。");
+  }
+  list.push(fallback);
+  return [...new Set(list)];
+}
+
+/** 日誌用來源標籤，只顯示 origin 避免洩漏路徑或參數 */
+function sourceLabel(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "unknown";
+  }
+}
+
+/** 把錯誤訊息裡的網址遮蔽，避免路徑或查詢參數外洩進日誌 */
+function redactUrls(msg) {
+  return String(msg ?? "").replace(/https?:\/\/\S+/gi, "<url>");
+}
 
 /** 從 tar 裡拿出要的檔案 */
 function untar(tar, wanted) {
@@ -23,9 +67,16 @@ function untar(tar, wanted) {
     const head = tar.subarray(p, p + 512);
     const name = head.subarray(0, 100).toString("utf8").replace(/\0.*$/s, "");
     if (!name) break;
-    const size = parseInt(head.subarray(124, 136).toString("ascii").replace(/\0.*$/s, "").trim() || "0", 8);
+    if (name.split(/[\\/]/).includes("..")) throw new Error("壓縮檔包含不安全路徑");
+    const typeflag = String.fromCharCode(head[156]);
+    if (typeflag !== "0" && typeflag !== "\0" && typeflag !== "5") throw new Error("壓縮檔包含不支援的檔案類型");
+    const rawSize = head.subarray(124, 136).toString("latin1").replace(/\0.*$/s, "");
+    const trimmedSize = rawSize.trim();
+    if (!/^[0-7]*$/.test(trimmedSize)) throw new Error("壓縮檔格式錯誤");
+    const size = trimmedSize ? parseInt(trimmedSize, 8) : 0;
+    if (!Number.isFinite(size) || size < 0 || p + 512 + size > tar.length) throw new Error("壓縮檔格式錯誤");
     const base = name.split("/").pop();
-    if (wanted.includes(base)) out[base] = tar.subarray(p + 512, p + 512 + size);
+    if (typeflag !== "5" && wanted.includes(base)) out[base] = tar.subarray(p + 512, p + 512 + size);
     p += 512 + Math.ceil(size / 512) * 512;
   }
   return out;
@@ -54,21 +105,33 @@ function bunzip(data) {
   });
 }
 
-async function download() {
+export async function download(
+  urls = modelUrls(M.name),
+  { fetchImpl = fetch, retryDelayMs = 3000, expectedSha = { model: M.sha256, tokens: M.tokensSha256 }, log = console.log, warn = console.warn } = {},
+) {
   let last;
-  for (let i = 0; i < 4; i++) {
-    try {
-      const r = await fetch(URL_);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const f = untar(await bunzip(Buffer.from(await r.arrayBuffer())), ["model.int8.onnx", "tokens.txt"]);
-      if (sha(f["model.int8.onnx"]) !== M.sha256 || sha(f["tokens.txt"]) !== M.tokensSha256) throw new Error("下載的模型和預期的不一樣");
-      return f;
-    } catch (e) {
-      last = e;
-      await new Promise((r) => setTimeout(r, 3000 * (i + 1)));
+  for (let u = 0; u < urls.length; u++) {
+    const url = urls[u];
+    const isFallback = u === urls.length - 1;
+    const retries = urls.length > 1 && !isFallback ? 2 : 4;
+    const label = `${isFallback ? "fallback" : "primary mirror"} (${sourceLabel(url)})`;
+    for (let i = 0; i < retries; i++) {
+      try {
+        const r = await fetchImpl(url);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const f = untar(await bunzip(Buffer.from(await r.arrayBuffer())), ["model.int8.onnx", "tokens.txt"]);
+        if (!f["model.int8.onnx"] || !f["tokens.txt"]) throw new Error("壓縮檔缺少必要檔案");
+        if (sha(f["model.int8.onnx"]) !== expectedSha.model || sha(f["tokens.txt"]) !== expectedSha.tokens) throw new Error("下載的模型和預期的不一樣");
+        log(`聽寫模型下載成功：${label}`);
+        return f;
+      } catch (e) {
+        last = e;
+        if (i + 1 < retries && retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs * (i + 1)));
+      }
     }
+    if (!isFallback) warn(`聽寫模型來源失敗，改試下一個來源：${label}（${redactUrls(last?.message ?? last)}）`);
   }
-  throw last;
+  throw last ?? new Error("沒有可用的模型下載來源");
 }
 
 /** 上次留下的齊不齊：少一塊、大小不對、或是舊的寫法，就重新下載 */
@@ -81,10 +144,10 @@ function complete(dir) {
   }
 }
 
-export async function build(dist, cache) {
+export async function build(dist, cache, opts) {
   const ready = join(cache, VERSION);
   if (!complete(ready)) {
-    const f = await download();
+    const f = await download(modelUrls(M.name, process.env, opts?.warn), opts);
     const tmp = `${ready}.tmp`;
     rmSync(tmp, { recursive: true, force: true });
     mkdirSync(tmp, { recursive: true });
@@ -110,13 +173,14 @@ export async function build(dist, cache) {
   return m.parts.reduce((n, p) => n + p.bytes, 0);
 }
 
-if (process.argv[1]?.endsWith("fetch-model.mjs")) {
+const isEntry = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
+if (isEntry) {
   const t = Date.now();
   try {
     const n = await build("dist", join("node_modules", ".cache", "listen"));
     console.log(`聽寫模型放好了：下載量 ${(n / 1024 / 1024).toFixed(0)} MB，花 ${((Date.now() - t) / 1000).toFixed(0)} 秒`);
   } catch (e) {
-    console.error(`聽寫模型抓不到：${e?.message ?? e}`);
+    console.error(`聽寫模型抓不到：${redactUrls(e?.message ?? e)}`);
     if (process.env.CI || process.env.WORKERS_CI) process.exit(1);
   }
 }

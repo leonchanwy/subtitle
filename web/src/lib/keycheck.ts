@@ -77,9 +77,22 @@ export async function checkKey(provider: Provider, key: string, opts: { endpoint
     case "azure": {
       const ep = (opts.endpoint ?? "").trim().replace(/\/+$/, "");
       if (!ep) return { state: "unknown", message: "填好 Azure 資源網址後才能檢查" };
-      const m = ep.match(/^https:\/\/[a-z0-9.-]+\.(cognitiveservices\.azure\.com|api\.cognitive\.microsoft\.com)/i);
-      if (!m) return { state: "unknown", message: "Azure 資源網址格式不對" };
-      req = { url: `${m[0]}/sts/v1.0/issueToken`, init: { method: "POST", headers: { "Ocp-Apim-Subscription-Key": k } }, label: "Azure" };
+      let parsed: URL;
+      try {
+        parsed = new URL(ep);
+      } catch {
+        return { state: "unknown", message: "Azure 資源網址格式不對" };
+      }
+      if (
+        parsed.protocol !== "https:" ||
+        parsed.username ||
+        parsed.password ||
+        parsed.port ||
+        !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(cognitiveservices\.azure\.com|api\.cognitive\.microsoft\.com)$/i.test(parsed.hostname)
+      ) {
+        return { state: "unknown", message: "Azure 資源網址格式不對" };
+      }
+      req = { url: `${parsed.origin}/sts/v1.0/issueToken`, init: { method: "POST", headers: { "Ocp-Apim-Subscription-Key": k } }, label: "Azure" };
       break;
     }
     default:

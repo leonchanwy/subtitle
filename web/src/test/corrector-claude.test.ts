@@ -88,6 +88,44 @@ describe("錯字修正用 Gemini", () => {
   });
 });
 
+describe("對方太忙", () => {
+  const from = async (provider: "Claude" | "OpenAI" | "Gemini", status: number, body: unknown) => {
+    setClientOverridesForTests({ baseURL: "https://fake.test", fetch: async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }) });
+    return correctAll(provider, "k", "m", "1\n00:00:00,000 --> 00:00:01,000\n你好\n\n", [], undefined, undefined, async () => {}).catch((x) => x);
+  };
+  it("429、5xx、overloaded 說等一分鐘，原本的訊息另外留著", async () => {
+    const { errorDetail, friendlyError } = await import("../lib/llm");
+    const cases = [
+      ["Claude", 529, { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, "Overloaded"],
+      ["Claude", 429, { type: "error", error: { type: "rate_limit_error", message: "This request would exceed your rate limit" } }, "rate limit"],
+      ["OpenAI", 500, { error: { message: "The server had an error" } }, "The server had an error"],
+      ["Gemini", 503, { error: { message: "The model is overloaded." } }, "The model is overloaded."],
+      // 每分鐘的上限：等一下就好，不是要加值
+      ["Gemini", 429, { error: { message: "You exceeded your current quota", details: [{ violations: [{ quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier" }] }] } }, "per minute"],
+    ] as const;
+    for (const [who, status, body, raw] of cases) {
+      const e = await from(who, status, body);
+      expect(friendlyError(e, who)).toBe(`${who} 現在太忙，等一分鐘再按一次。`);
+      expect(errorDetail(e, who)).toContain(raw);
+    }
+    expect(friendlyError(new Error("529 Overloaded"))).toBe("對方太忙，等一分鐘再按一次。");
+  });
+  it("額度用完、key 錯、內容的問題、我們自己寫好的說明，都不說成太忙", async () => {
+    const { errorDetail, friendlyError } = await import("../lib/llm");
+    const day = await from("Gemini", 429, { error: { message: "You exceeded your current quota", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } });
+    expect(friendlyError(day, "Gemini")).toMatch(/^Gemini 的額度用完了/);
+    expect(friendlyError(await from("OpenAI", 429, { error: { message: "insufficient_quota" } }), "OpenAI")).toMatch(/^OpenAI 的額度用完了/);
+    const bad = await from("OpenAI", 401, { error: { message: "Incorrect API key provided: sk-abc" } });
+    expect(friendlyError(bad, "OpenAI")).toMatch(/^OpenAI 說這把 key 不能用/);
+    expect(errorDetail(bad, "OpenAI")).toBe(""); // 裡面可能有 key 的一部分
+    const long = await from("Gemini", 400, { error: { message: "Input is too long: 5000 tokens" } });
+    expect(friendlyError(long, "Gemini")).toBe("Gemini：Input is too long: 5000 tokens");
+    expect(errorDetail(long, "Gemini")).toBe("");
+    const ours = Object.assign(new Error("Groq 伺服器錯誤（503）。換一家再試。"), { status: 503 });
+    expect(friendlyError(ours)).toBe("Groq 伺服器錯誤（503）。換一家再試。");
+  });
+});
+
 describe("讀字幕檔", () => {
   it("檔案最後沒有空行，最後一句也要讀到", async () => {
     const { parseCues } = await import("../lib/corrector");

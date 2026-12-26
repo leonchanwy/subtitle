@@ -21,7 +21,7 @@ function detectFrameRate(doc: Document): number {
     const text = timebase?.textContent?.trim();
     if (text) {
       const fr = Number(text);
-      if (!Number.isNaN(fr)) return ntsc?.textContent?.trim().toLowerCase() === "true" ? (fr * 1000) / 1001 : fr;
+      if (Number.isFinite(fr) && fr > 0) return ntsc?.textContent?.trim().toLowerCase() === "true" ? (fr * 1000) / 1001 : fr;
     }
   }
   return DEFAULT_FRAME_RATE;
@@ -40,8 +40,14 @@ function cutPoints(doc: Document): number[] {
       const start = child(clip, "start")?.textContent?.trim();
       const end = child(clip, "end")?.textContent?.trim();
       // 有轉場的片段 start 或 end 會寫 -1（不知道剪在哪），當成剪接點會把開頭的字幕貼到負的時間
-      if (start && start !== "0" && start !== "-1") points.push(parseInt(start, 10));
-      if (end && end !== "-1") points.push(parseInt(end, 10));
+      if (start && start !== "0" && start !== "-1") {
+        const s = parseInt(start, 10);
+        if (Number.isFinite(s) && s > 0) points.push(s);
+      }
+      if (end && end !== "-1") {
+        const e = parseInt(end, 10);
+        if (Number.isFinite(e) && e >= 0) points.push(e);
+      }
     }
   }
   return points;
@@ -65,8 +71,9 @@ export function srtTimeToMs(t: string): number {
 }
 
 export function msToSrtTime(totalMs: number): string {
-  const ms = Math.floor(totalMs % 1000);
-  const totalSec = Math.floor(totalMs / 1000);
+  const safe = Number.isFinite(totalMs) ? Math.max(0, totalMs) : 0;
+  const ms = Math.floor(safe % 1000);
+  const totalSec = Math.floor(safe / 1000);
   const h = Math.floor(totalSec / 3600);
   const m = Math.floor((totalSec % 3600) / 60);
   const s = totalSec % 60;
@@ -103,10 +110,14 @@ export function syncSubtitles(xmlText: string, srtText: string, maxDifferenceSec
     }
     return { start, end };
   });
-  // 只貼一邊的那句，前一句的結尾可能已經貼到它後面：收回來，不要重疊（本來就重疊的不管）
+  // 只貼一邊的那句，前一句的結尾可能已經貼到它後面：收回來，不要重疊，也不要把前一句反轉成負長度
   times.forEach((t, i) => {
     const next = times[i + 1];
-    if (next && t.end > next.start && entries[i].end <= entries[i + 1].start) t.end = next.start;
+    if (next && t.end > next.start && entries[i].end <= entries[i + 1].start) {
+      if (next.start > t.start) t.end = next.start;
+      else if (t.end < next.end) next.start = t.end;
+      else t.end = Math.max(t.start, entries[i].end);
+    }
   });
   const out = entries.map((e, i) => {
     const { start, end } = times[i];

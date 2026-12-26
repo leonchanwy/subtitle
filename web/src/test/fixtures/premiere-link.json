@@ -1,5 +1,5 @@
 {
-  "about": "字幕網站和 Premiere 面板講好的格式。leonchanwy/subtitle 的 web/src/test/fixtures/ 和 leonchanwy/sweetice-premiere 的 uxp-plugin/test/fixtures/ 各放一份，內容要一模一樣；改一邊，另一邊要一起改。多加一個可以沒有的欄位，v 不用變；拿掉、改名、改意思，v 要加一，而且網站要先上線（面板在同事的電腦裡，換得比較慢）。",
+  "about": "字幕網站和 Premiere 面板講好的格式。leonchanwy/subtitle 的 web/src/test/fixtures/ 和 面板專案 的 uxp-plugin/test/fixtures/ 各放一份，內容要一模一樣；改一邊，另一邊要一起改。多加一個可以沒有的欄位，v 不用變；拿掉、改名、改意思，v 要加一，而且網站要先上線（面板在同事的電腦裡，換得比較慢）。",
   "v": 1,
   "link": { "url": "https://subtitle.leonc.jp/#/premiere?p=51234&k=0123456789abcdef0123456789abcdef0123456789abcdef", "port": 51234, "token": "0123456789abcdef0123456789abcdef0123456789abcdef" },
   "paths": ["GET job", "GET audio", "GET more", "GET frame", "GET claude", "GET task", "POST ask", "POST done", "POST said", "POST say", "POST task"],

@@ -37,14 +37,53 @@ export const useListening = () =>
     () => listening,
   );
 
-/** 正在讀 1A、找笑聲：關掉分頁要先問，網頁也不要自己重新整理 */
+/** 雙語字幕翻譯、錯字修正也會花錢：和影音轉字幕一樣，切到別頁留在背景做完，選單上看得到 */
+export type PaidPage = "translate" | "correct";
+export const PAID_PAGES: PaidPage[] = ["translate", "correct"];
+let paid: Record<PaidPage, RunState> = { translate: "off", correct: "off" };
+/** 同一頁還在做的有幾份：做到一半又從別頁帶了新的字幕過來，舊的那份還在背景跑 */
+const going: Record<PaidPage, number> = { translate: 0, correct: 0 };
+function setPaid(page: PaidPage, v: RunState) {
+  if (paid[page] === v) return;
+  paid = { ...paid, [page]: v };
+  tellBusy();
+  listeners.forEach((f) => f());
+}
+/** 開始送了。拿到的函式做完的時候叫一次：ok 是不是全部做好了 */
+export function startPaid(page: PaidPage): (ok: boolean) => void {
+  going[page]++;
+  setPaid(page, "running");
+  return (ok) => {
+    going[page]--;
+    setPaid(page, going[page] ? "running" : ok ? "done" : "failed");
+  };
+}
+/** 人回到那一頁看過了，標示拿掉 */
+export function seenPaid(page: PaidPage) {
+  if (paid[page] !== "running") setPaid(page, "off");
+}
+export const getPaid = () => paid;
+export const usePaid = () =>
+  useSyncExternalStore(
+    (f) => {
+      listeners.add(f);
+      return () => listeners.delete(f);
+    },
+    () => paid,
+  );
+
+/** 正在讀 1A、找笑聲，或付費的在做：關掉分頁要先問，網頁也不要自己重新整理 */
 const busy = new Set<string>();
 let busyNow = false;
 export function setBusy(what: "align" | "laugh", on: boolean) {
   if (on) busy.add(what);
   else busy.delete(what);
-  if (busyNow === busy.size > 0) return;
-  busyNow = busy.size > 0;
+  tellBusy();
+}
+function tellBusy() {
+  const now = busy.size > 0 || Object.values(paid).includes("running");
+  if (busyNow === now) return;
+  busyNow = now;
   listeners.forEach((f) => f());
 }
 export const isBusy = () => busyNow;

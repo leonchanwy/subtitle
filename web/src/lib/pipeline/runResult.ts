@@ -7,15 +7,16 @@ import type { Episode, LineFlag, LineRecord, RunResult, StageName } from "./type
 const SECRET_KEY = /(api[-_]?key|secret|password|passwd|authorization|bearer|credential|(access|refresh|auth|id|session)[-_]?token|^token$|^keys?$)/i;
 /** camelCase 或底線結尾是 Key 的欄位（anthropicKey、openai_key）也算 */
 const SECRET_KEY_SUFFIX = /([a-z0-9]Key|_key)$/;
-/** 看起來像 key 的字串值（各家 key 的開頭） */
+/** 看起來像 key 的字串值（各家 key 的開頭，或混在錯誤訊息裡） */
 const SECRET_VALUE = /^(sk-|sk_|sk-ant-|sk-proj-|AIza|xai-|gsk_|ya29\.|Bearer\s)/;
+const EMBEDDED_SECRET = /\b(?:sk-ant-[A-Za-z0-9_-]{6,}|sk-proj-[A-Za-z0-9_-]{6,}|sk-[A-Za-z0-9_-]{12,}|sk_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{10,}|xai-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9_-]{8,}|ya29\.[0-9A-Za-z_-]{10,}|Bearer\s+[A-Za-z0-9._-]{8,})/;
 
 /** 深層複製並拿掉像 key 的欄位和值；回傳拿掉了哪些路徑 */
 export function stripSecrets<T>(v: T, path = ""): { value: T; removed: string[] } {
   const removed: string[] = [];
   const walk = (x: unknown, p: string): unknown => {
     if (typeof x === "string") {
-      if (SECRET_VALUE.test(x.trim())) {
+      if (SECRET_VALUE.test(x.trim()) || EMBEDDED_SECRET.test(x)) {
         removed.push(p);
         return undefined;
       }

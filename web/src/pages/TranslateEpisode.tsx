@@ -1,15 +1,18 @@
 // 翻譯頁的新框架流程：從影音轉字幕帶過來每句一筆的資料（Episode），照鎖定的原文翻中文行和馬來文行。
 // 講的語言那一行直接用原話，不送模型；原話版、全中文版、雙語版都從同一份資料輸出。
-import { useMemo, useRef, useState } from "react";
-import { Alert, CopyButton, Field, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
+import { type ReactNode, useMemo, useRef, useState } from "react";
+import { Alert, CopyButton, Field, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, useLeaveWarning } from "../components";
+import { NeedAiKey } from "../NeedAiKey";
+import { errorNote } from "../errorNote";
 import { IconGlobe } from "../icons";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
+import { startPaid } from "../lib/busy";
 import { PRICES_CHECKED, formatUsd, translateLinesCost } from "../lib/cost";
 import { loadGlossary } from "../lib/glossary";
 import { recordTranslate } from "../lib/history";
 import { useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, friendlyError } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_TRANSLATE_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, isBusyError } from "../lib/llm";
 import { type SrtRow, exportIssues, lineText, linesToSrt, lockNew, rowsMode } from "../lib/pipeline/lock";
 import { type LineTranslateFlag, type TranslateTarget, type ZhRowChoice, keepWords, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import type { Episode, LineRecord } from "../lib/pipeline/types";
@@ -70,7 +73,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   const models = provider === "Claude" ? CLAUDE_MODELS : provider === "Gemini" ? GEMINI_MODELS : OPENAI_SUGGESTED_MODELS;
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
   const [notice, setNotice] = useState<string | null>(initial?.reopenedAt ? `從紀錄打開的翻譯結果（${new Date(initial.reopenedAt).toLocaleString()}）。可以換格式下載，或繼續翻譯。` : null);
   const [flags, setFlags] = useState<LineTranslateFlag[]>([]);
   const [translated, setTranslated] = useState(!!initial?.reopenedAt);
@@ -79,7 +82,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
   const output = rowsMode(rows);
   const [downloaded, setDownloaded] = useState(!!initial?.reopenedAt);
   const abort = useRef<AbortController | null>(null);
-  useLeaveWarning(translated && !downloaded);
+  useLeaveWarning(running || (translated && !downloaded));
   const toTrad = useToTraditional();
 
   const used = normalizePresetId(preset) ?? "ccy-long";
@@ -104,6 +107,8 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
     const ctrl = new AbortController();
     abort.current = ctrl;
     setRunning(true);
+    const finish = startPaid("translate");
+    let ok = false;
     try {
       const opts = {
         apiKey,
@@ -118,6 +123,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
         onProgress: (d: number, t: number) => setProgress(t ? d / t : 1),
       };
       const r = onlyStale ? await retranslateStale(lines, opts) : await translateLines(lines, opts);
+      ok = !r.fatalError && !r.failures.length;
       setLines(r.lines);
       setFlags(r.flags);
       setTranslated(true);
@@ -128,11 +134,20 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
       const parts = [`送模型翻了 ${r.asked.zh} 句中文行、${r.asked.ms} 句馬來文行`, `${r.spoken.zh + r.spoken.ms} 行直接用原話`];
       if (r.costUsd != null) parts.push(`這次大約 ${formatUsd(r.costUsd)}`);
       if (r.fatalError) setError(`${r.fatalError} 已經翻好的部分仍可下載。`);
-      else if (r.failures.length) setError(`有 ${r.failures.reduce((n, f) => n + f.ids.length, 0)} 句沒有翻成功，再按一次會只重送這些句子。`);
+      else if (r.failures.length) {
+        const n = r.failures.reduce((n, f) => n + f.ids.length, 0);
+        const busy = r.failures.find((f) => isBusyError(f.message))?.message;
+        setError(
+          <>
+            有 {n} 句沒有翻成功，再按一次會只重送這些句子。{busy && errorNote(busy, provider)}
+          </>,
+        );
+      }
       setNotice(`完成：${parts.join("，")}。`);
     } catch (e) {
-      setError(friendlyError(e, provider));
+      setError(errorNote(e, provider));
     } finally {
+      finish(ok);
       setRunning(false);
       abort.current = null;
     }
@@ -244,7 +259,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
             估算，價格查於 {PRICES_CHECKED}。
           </p>
         </Field>
-        <NeedKeys ids={[provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"]} />
+        <NeedAiKey id={provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"} what="中文加馬來文可以" />
         <RunButton running={running} disabled={!apiKey || (plan.send === 0 && plan.filled.zh + plan.filled.ms === 0)} need={!apiKey ? "先填上面的 API Key" : "這一集沒有要翻的句子"} onRun={() => run(false)} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {running && <Progress value={progress} label="翻譯中" />}
         {error && <Alert kind="error">{error}</Alert>}

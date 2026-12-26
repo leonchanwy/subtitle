@@ -78,8 +78,11 @@ export function decodeText(bytes: Uint8Array): string {
   }
 }
 
+const MAX_ZIP_BYTES = 256 * 1024 * 1024;
+const MAX_DOCX_BYTES = 64 * 1024 * 1024;
+
 /** 從 zip 裡拿出一個檔案（支援不壓縮和 deflate 兩種，Word 檔用的就是這兩種）；找不到回傳 null */
-export async function unzipEntry(zip: Uint8Array, wanted: string | ((name: string) => boolean)): Promise<Uint8Array | null> {
+export async function unzipEntry(zip: Uint8Array, wanted: string | ((name: string) => boolean), maxBytes = MAX_ZIP_BYTES): Promise<Uint8Array | null> {
   const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
   // 從檔尾往前找中央目錄結尾（後面最多有 65535 位元組的註解）
   let end = -1;
@@ -102,24 +105,53 @@ export async function unzipEntry(zip: Uint8Array, wanted: string | ((name: strin
     const extraLen = v.getUint16(p + 30, true);
     const commentLen = v.getUint16(p + 32, true);
     const localOffset = v.getUint32(p + 42, true);
+    if (p + 46 + nameLen > zip.length) break;
     const name = dec.decode(zip.subarray(p + 46, p + 46 + nameLen));
     p += 46 + nameLen + extraLen + commentLen;
     if (typeof wanted === "string" ? name !== wanted : !wanted(name)) continue;
+    if (localOffset + 30 > zip.length || v.getUint32(localOffset, true) !== 0x04034b50) throw new ScriptReadError("這個壓縮檔格式不完整，讀不了。");
     const lNameLen = v.getUint16(localOffset + 26, true);
     const lExtraLen = v.getUint16(localOffset + 28, true);
     const start = localOffset + 30 + lNameLen + lExtraLen;
+    if (start > zip.length || compSize > zip.length - start) throw new ScriptReadError("這個壓縮檔格式不完整，讀不了。");
     const data = zip.subarray(start, start + compSize);
-    if (method === 0) return data;
-    if (method === 8) return inflateRaw(data);
+    if (method === 0) {
+      if (data.length > maxBytes) throw new ScriptReadError("這個檔案太大，讀不了，請改貼文字。");
+      return data;
+    }
+    if (method === 8) return inflateRaw(data, maxBytes);
     throw new ScriptReadError("這個 Word 檔用了瀏覽器不支援的壓縮方式，請改貼文字。");
   }
   return null;
 }
 
-async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
+async function inflateRaw(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === "undefined") throw new ScriptReadError("這個瀏覽器不能解壓縮 Word 檔，請改貼文字，或換新版的 Chrome、Edge、Safari、Firefox。");
   const stream = new ReadableStream<BufferSource>({ start: (c) => (c.enqueue(data as BufferSource), c.close()) }).pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw new ScriptReadError("這個檔案解壓縮後太大，讀不了，請改貼文字。");
+      chunks.push(value);
+    }
+  } catch (e) {
+    if (e instanceof ScriptReadError) throw e;
+    throw new ScriptReadError("這個壓縮檔解壓縮失敗，可能已損毀。");
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.byteLength;
+  }
+  return out;
 }
 
 const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -128,7 +160,7 @@ function decodeXml(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (m, e: string) => {
     if (e[0] === "#") {
       const code = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
     }
     return XML_ENTITIES[e.toLowerCase()] ?? m;
   });
@@ -157,7 +189,7 @@ export function docxXmlToText(xml: string): string {
 
 /** 讀 Word 檔（.docx）的正文 */
 export async function readDocx(bytes: Uint8Array): Promise<string> {
-  const xml = await unzipEntry(bytes, "word/document.xml");
+  const xml = await unzipEntry(bytes, "word/document.xml", MAX_DOCX_BYTES);
   if (!xml) throw new ScriptReadError("這個檔案裡找不到 Word 的正文，可能不是 .docx 檔，請改貼文字。");
   return docxXmlToText(new TextDecoder().decode(xml));
 }

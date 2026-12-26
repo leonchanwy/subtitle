@@ -161,7 +161,7 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
 /**
  * 同一句一直重複：機器聽壞了（唱歌、雜音最常見），那一段真的講了什麼都沒寫到，要重聽。
  * 連續四條以上、加起來四秒以上才算。量過 69 集定稿 47,205 句：這樣只報 3 處，3 處都是真的壞掉；
- * 連續兩三條一樣的有兩百多處，多半是剪輯把一條切開（觀眾看不出來）或真的講了幾次，不報（sweetice-research 040）。
+ * 連續兩三條一樣的有兩百多處，多半是剪輯把一條切開（觀眾看不出來）或真的講了幾次，不報（研究紀錄 040）。
  * 只報在第一條。
  */
 export function stuckRuns(cues: Pick<CheckCue, "start" | "end" | "text">[]): { i: number; n: number; end: number }[] {
