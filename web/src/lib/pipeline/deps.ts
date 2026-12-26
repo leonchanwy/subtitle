@@ -245,7 +245,7 @@ export type RunEstimate = {
  * 第三家整段聽就照全部時間，只聽分歧片段照 THIRD_SHARE 的比例；重聽和 Opus 只處理有疑問的句子（listenCost、judgeCost）。
  */
 export function estimateRun(
-  input: { duration: number; ranges: TimeRange[] | null; /** 重用已經有的結果：那一步不算錢；third 是第三家，heard 是重聽 */ reuse?: { main?: boolean; second?: boolean; third?: boolean; heard?: boolean } },
+  input: { duration: number; ranges: TimeRange[] | null; /** 重用已經有的結果：那一步不算錢；third 是第三家，heard 是重聽 */ reuse?: { main?: boolean; second?: boolean; third?: boolean; heard?: boolean }; /** 文字稿幾個字 */ notesChars?: number },
   deps: Pick<RunDeps, "main" | "second" | "third" | "judge"> & { listener?: PipelineListener | null; composer?: PipelineComposer | null; breaker?: PipelineBreaker | null },
 ): RunEstimate {
   const seconds = input.ranges?.length ? Math.min(input.duration, rangesSeconds(input.ranges)) : input.duration;
@@ -263,7 +263,7 @@ export function estimateRun(
   if (deps.breaker) parts.push({ stage: "align", label: `斷句 ${t(deps.breaker)}`, usd: deps.breaker.estimate(minutes) });
   if (deps.listener) parts.push({ stage: "relisten", label: `重聽 ${t(deps.listener)}`, usd: input.reuse?.heard ? 0 : listenCost(minutes, deps.listener.model) });
   if (deps.judge) parts.push({ stage: "judge", label: `判斷 ${deps.judge.model}`, usd: judgeCost(minutes, { second: !!deps.second, third: !!deps.third, thirdAll: all, listener: !!deps.listener }) });
-  if (deps.composer) parts.push({ stage: "judge", label: `邊聽邊寫 ${t(deps.composer)}`, usd: deps.composer.estimate(Math.round(minutes * LINES_PER_MINUTE), minutes) });
+  if (deps.composer) parts.push({ stage: "judge", label: `邊聽邊寫 ${t(deps.composer)}`, usd: deps.composer.estimate(Math.round(minutes * LINES_PER_MINUTE), minutes, false, input.notesChars) });
   return { minutes, parts, total: parts.reduce((s, p) => s + (p.usd ?? 0), 0), unknown: parts.filter((p) => p.usd == null).map((p) => p.label) };
 
   function t(x: { provider: string; model: string; label?: string }) {

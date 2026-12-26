@@ -237,11 +237,13 @@ export function composeModelCost(model: string, u: { inputTokens: number; output
  * 固定提示的快取折扣沒有算進去，實際會再低一點。flex 是 Gemini 的半價慢速通道。
  * GPT-6.3 Astra 2026-12-22 改成只寫要改的行（compose.ts 的 lean），兩集整集實測：固定提示每批約 1,300、每句送出約 25、寫回約 5 token。
  */
-export function composeCostFor(lines: number, minutes: number, model: string, o: { flex?: boolean; window?: "2h" | "8h" } = {}): number | null {
+export function composeCostFor(lines: number, minutes: number, model: string, o: { flex?: boolean; window?: "2h" | "8h"; notesChars?: number } = {}): number | null {
   if (lines <= 0) return 0;
   const gemini = model.startsWith("gemini");
   const batches = Math.max(1, Math.ceil(Math.max(lines / 200, minutes / 4)));
-  const usd = gemini ? llmCost(model, minutes * 1920 + batches * 2300 + lines * 20, lines * 18) : llmCost(model, minutes * 1200 + batches * 1300 + lines * 25, lines * 5);
+  // 文字稿每批都帶一次，一個字當一個 token；快取折扣一樣沒算，寧可高估
+  const notes = batches * (o.notesChars ?? 0);
+  const usd = gemini ? llmCost(model, minutes * 1920 + batches * 2300 + lines * 20 + notes, lines * 18) : llmCost(model, minutes * 1200 + batches * 1300 + lines * 25 + notes, lines * 5);
   if (usd == null) return null;
   // 背景折扣見 compose.ts 的 WINDOW_RATE
   return gemini ? (o.flex ? usd / 2 : usd) : o.window ? usd * (o.window === "2h" ? 0.7 : 0.6) : usd;

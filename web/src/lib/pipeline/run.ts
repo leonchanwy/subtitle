@@ -116,6 +116,8 @@ export type PipelineInput = {
   collapseRepeats?: boolean;
   /** 腳本摘要（只放摘要，不放整份腳本） */
   scriptSummary?: string;
+  /** 這集的剪輯腳本或現場文字稿，整份：只給一次寫定稿的模型猜聽錯的字（compose.ts 的 episodeNotes）。不寫進結果檔（裡面有沒剪進去的話） */
+  episodeNotes?: string;
   show?: string;
   topic?: string;
   /** 使用者給 Claude 的額外說明，接在節目背景後面 */
@@ -361,7 +363,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
     ...(deps.listener ? { listener: { provider: deps.listener.provider, model: deps.listener.model } } : {}),
     terms: input.terms,
     scriptSummary: input.scriptSummary ?? "",
-    judge: deps.composer ? { composer: deps.composer.model, sources: deps.composer.sources, background } : deps.judge ? { model: deps.judge.model, background, ...(input.style?.length ? { style: input.style } : {}) } : null,
+    judge: deps.composer ? { composer: deps.composer.model, sources: deps.composer.sources, background, ...(input.episodeNotes ? { notes: input.episodeNotes } : {}) } : deps.judge ? { model: deps.judge.model, background, ...(input.style?.length ? { style: input.style } : {}) } : null,
   });
   let hashes: Record<StageName, string> | null = null;
   let episode: Episode = { v: 1, ranges, lines: [], terms: input.terms, ...(input.scriptSummary?.trim() ? { scriptSummary: input.scriptSummary.trim() } : {}) };
@@ -576,7 +578,7 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
   if (deps.composer && !stopped) {
     check();
     const c = deps.composer;
-    const est = c.estimate(lines.length, minutes);
+    const est = c.estimate(lines.length, minutes, false, input.episodeNotes?.length);
     if (!fits(est)) stop("judge", `${c.label} 寫 ${lines.length} 句字幕`, est);
     else {
       const label = `${c.label} 聽著聲音寫字幕（${lines.length} 句）…`;
@@ -586,12 +588,13 @@ export async function runPipeline(input: PipelineInput, deps: PipelineDeps, opts
         sampleRate: rate,
         terms: input.terms,
         scriptSummary: input.scriptSummary,
+        ...(input.episodeNotes ? { notes: input.episodeNotes } : {}),
         background,
         // CCY 的中文行一律轉繁體，和全中文版翻譯一樣；一般寫法照「轉成繁體」的設定
         toTraditional: !input.writing || input.writing === "ccy" || toTrad ? deps.toTraditional : undefined,
         ...(input.writing && input.writing !== "ccy" ? { writing: input.writing, punct: segment.punct, style: input.style } : {}),
         variants: input.variants,
-        fullPriceOk: fits(c.estimate(lines.length, minutes, true)),
+        fullPriceOk: fits(c.estimate(lines.length, minutes, true, input.episodeNotes?.length)),
         signal,
         onProgress: (d, t) => progress("judge", label, t ? d / t : 1),
       });
