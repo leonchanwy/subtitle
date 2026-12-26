@@ -19,8 +19,9 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 /** 驗證可選的 HTTPS 模型鏡像網址；不接受非 https、內嵌帳密、查詢字串或無效格式 */
 function validHttpsBase(raw) {
-  const s = typeof raw === "string" ? raw.trim() : "";
-  if (!s) return null;
+  const rawStr = typeof raw === "string" ? raw : "";
+  const s = rawStr.trim();
+  if (!s || /[?#@\\\x00-\x1f\x7f]/.test(rawStr)) return null;
   let u;
   try {
     u = new URL(s);
@@ -54,6 +55,11 @@ function sourceLabel(url) {
   }
 }
 
+/** 把錯誤訊息裡的網址遮蔽，避免路徑或查詢參數外洩進日誌 */
+function redactUrls(msg) {
+  return String(msg ?? "").replace(/https?:\/\/\S+/gi, "<url>");
+}
+
 /** 從 tar 裡拿出要的檔案 */
 function untar(tar, wanted) {
   const out = {};
@@ -61,9 +67,16 @@ function untar(tar, wanted) {
     const head = tar.subarray(p, p + 512);
     const name = head.subarray(0, 100).toString("utf8").replace(/\0.*$/s, "");
     if (!name) break;
-    const size = parseInt(head.subarray(124, 136).toString("ascii").replace(/\0.*$/s, "").trim() || "0", 8);
+    if (name.split(/[\\/]/).includes("..")) throw new Error("壓縮檔包含不安全路徑");
+    const typeflag = String.fromCharCode(head[156]);
+    if (typeflag !== "0" && typeflag !== "\0" && typeflag !== "5") throw new Error("壓縮檔包含不支援的檔案類型");
+    const rawSize = head.subarray(124, 136).toString("latin1").replace(/\0.*$/s, "");
+    const trimmedSize = rawSize.trim();
+    if (!/^[0-7]*$/.test(trimmedSize)) throw new Error("壓縮檔格式錯誤");
+    const size = trimmedSize ? parseInt(trimmedSize, 8) : 0;
+    if (!Number.isFinite(size) || size < 0 || p + 512 + size > tar.length) throw new Error("壓縮檔格式錯誤");
     const base = name.split("/").pop();
-    if (wanted.includes(base)) out[base] = tar.subarray(p + 512, p + 512 + size);
+    if (typeflag !== "5" && wanted.includes(base)) out[base] = tar.subarray(p + 512, p + 512 + size);
     p += 512 + Math.ceil(size / 512) * 512;
   }
   return out;
@@ -116,7 +129,7 @@ export async function download(
         if (i + 1 < retries && retryDelayMs > 0) await new Promise((r) => setTimeout(r, retryDelayMs * (i + 1)));
       }
     }
-    if (!isFallback) warn(`聽寫模型來源失敗，改試下一個來源：${label}（${last?.message ?? last}）`);
+    if (!isFallback) warn(`聽寫模型來源失敗，改試下一個來源：${label}（${redactUrls(last?.message ?? last)}）`);
   }
   throw last ?? new Error("沒有可用的模型下載來源");
 }
@@ -134,7 +147,7 @@ function complete(dir) {
 export async function build(dist, cache, opts) {
   const ready = join(cache, VERSION);
   if (!complete(ready)) {
-    const f = await download(modelUrls(M.name), opts);
+    const f = await download(modelUrls(M.name, process.env, opts?.warn), opts);
     const tmp = `${ready}.tmp`;
     rmSync(tmp, { recursive: true, force: true });
     mkdirSync(tmp, { recursive: true });
@@ -167,7 +180,7 @@ if (isEntry) {
     const n = await build("dist", join("node_modules", ".cache", "listen"));
     console.log(`聽寫模型放好了：下載量 ${(n / 1024 / 1024).toFixed(0)} MB，花 ${((Date.now() - t) / 1000).toFixed(0)} 秒`);
   } catch (e) {
-    console.error(`聽寫模型抓不到：${e?.message ?? e}`);
+    console.error(`聽寫模型抓不到：${redactUrls(e?.message ?? e)}`);
     if (process.env.CI || process.env.WORKERS_CI) process.exit(1);
   }
 }

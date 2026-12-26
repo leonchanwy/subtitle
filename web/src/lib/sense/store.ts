@@ -7,9 +7,13 @@ export type Manifest = { version: string; size: number; sha256: string; parts: {
 const LOCAL_BASE = `/listen/${model.version}/`;
 const BOX = `atsub-${model.version}`;
 
+const isAbort = (e: unknown, signal?: AbortSignal) =>
+  Boolean(signal?.aborted) || (e instanceof Error ? e.name === "AbortError" : false);
+
 function validHttpsPrefix(raw: string | undefined): string | null {
-  const s = typeof raw === "string" ? raw.trim() : "";
-  if (!s) return null;
+  const rawStr = typeof raw === "string" ? raw : "";
+  const s = rawStr.trim();
+  if (!s || /[?#@\\\x00-\x1f\x7f]/.test(rawStr)) return null;
   let u: URL;
   try {
     u = new URL(s);
@@ -29,17 +33,20 @@ export function modelBases(raw: string | undefined = import.meta.env?.VITE_MODEL
 const cacheKey = (name: string) => LOCAL_BASE + name;
 
 /** 這個網站（或設定的鏡像）有沒有放模型；沒有就把功能收起來 */
-export async function findModel(bases: string[] = modelBases()): Promise<Manifest | null> {
+export async function findModel(bases: string[] = modelBases(), signal?: AbortSignal): Promise<Manifest | null> {
   for (const base of bases) {
+    signal?.throwIfAborted?.();
     try {
-      const r = await fetch(`${base}manifest.json`, { cache: "no-cache" });
+      const r = await fetch(`${base}manifest.json`, { cache: "no-cache", signal });
       if (!r.ok) continue;
       const m = (await r.json()) as Manifest;
       if (m.version === model.version && Array.isArray(m.parts)) return m;
-    } catch {
+    } catch (e: unknown) {
+      if (isAbort(e, signal)) throw e;
       // 試下一個來源
     }
   }
+  signal?.throwIfAborted?.();
   return null;
 }
 const names = (m: Manifest) => m.parts.map((p) => p.name);
@@ -56,7 +63,7 @@ export async function hasModel(m: Manifest): Promise<boolean> {
   }
 }
 
-/** 從候選來源依序下載單一分片，回傳完整位元組；使用者取消時立刻丟出 AbortError */
+/** 從候選來源依序下載單一分片，回傳完整位元組；使用者取消時立刻丟出中止原因 */
 async function downloadPart(
   name: string,
   bytes: number,
@@ -66,6 +73,7 @@ async function downloadPart(
 ): Promise<Uint8Array[]> {
   let truncated = false;
   for (const base of bases) {
+    signal?.throwIfAborted?.();
     try {
       // no-store：自己會存，不要瀏覽器再存一份；壞掉的回應也不會被它記住
       const r = await fetch(base + name, { signal, cache: "no-store" });
@@ -74,6 +82,7 @@ async function downloadPart(
       let got = 0;
       const reader = r.body.getReader();
       for (;;) {
+        signal?.throwIfAborted?.();
         const c = await reader.read();
         if (c.done) break;
         chunks.push(c.value);
@@ -83,15 +92,17 @@ async function downloadPart(
       if (got === bytes) return chunks;
       truncated = true;
     } catch (e: unknown) {
-      if ((e as Error)?.name === "AbortError") throw e;
+      if (isAbort(e, signal)) throw e;
       // 網路錯誤：繼續試下一個來源
     }
   }
+  signal?.throwIfAborted?.();
   throw new Error(truncated ? "聽寫程式下載到一半斷了，再按一次會接著下載。" : "聽寫程式下載不了，請檢查網路，再按一次會接著下載。");
 }
 
 /** 下載還沒有的部分；斷線了再按一次會接著下載 */
 export async function fetchModel(m: Manifest, onProgress: (f: number) => void, signal?: AbortSignal, bases: string[] = modelBases()): Promise<void> {
+  signal?.throwIfAborted?.();
   let box: Cache;
   try {
     box = await caches.open(BOX);
@@ -103,9 +114,13 @@ export async function fetchModel(m: Manifest, onProgress: (f: number) => void, s
   const total = totalBytes(m);
   let done = 0;
   for (const { name, bytes } of m.parts) {
+    signal?.throwIfAborted?.();
     const key = cacheKey(name);
-    if (!(await box.match(key))) {
+    const cached = await box.match(key);
+    signal?.throwIfAborted?.();
+    if (!cached) {
       const chunks = await downloadPart(name, bytes, bases, (got) => onProgress(Math.min(1, (done + got) / total)), signal);
+      signal?.throwIfAborted?.();
       try {
         await box.put(key, new Response(new Blob(chunks as BlobPart[])));
       } catch {

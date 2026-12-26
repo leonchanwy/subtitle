@@ -259,7 +259,23 @@ describe("聽寫模型鏡像來源與跨來源快取鍵", () => {
     expect(modelBases(undefined)).toEqual([localBase]);
     expect(modelBases("")).toEqual([localBase]);
     expect(modelBases("https://cdn.example.com/models///")).toEqual([mirrorBase, localBase]);
-    for (const bad of ["http://cdn.example.com", "javascript:alert(1)", "https://u:p@cdn.example.com", "https://cdn.example.com?a=1", "not-a-url"]) {
+    for (const bad of [
+      "http://cdn.example.com",
+      "javascript:alert(1)",
+      "https://u:p@cdn.example.com",
+      "https://@cdn.example.com/models",
+      "https://cdn.example.com?a=1",
+      "https://cdn.example.com/models?",
+      "https://cdn.example.com/models#",
+      "https://cdn.example.com/\nmodels",
+      "https://cdn.example.com/models\r\nX-Injected: 1",
+      "https://cdn.example.com/\tmodels",
+      "https://cdn.example.com\\path",
+      "https://cdn.example.com/models\x00",
+      "https://cdn.example.com/models\x7f",
+      "https://cdn.example.com/models\n",
+      "not-a-url",
+    ]) {
       expect(modelBases(bad)).toEqual([localBase]);
     }
   });
@@ -344,7 +360,7 @@ describe("聽寫模型鏡像來源與跨來源快取鍵", () => {
     expect(fetched).toEqual([]);
   });
 
-  it("AbortSignal 取消時立刻停止，不會改試下一個來源", async () => {
+  it("AbortSignal 取消時（含自訂原因、字串原因與已快取命中）立刻停止，不會改試下一個來源", async () => {
     const m: Manifest = { version, size: 1, sha256: "", parts: [{ name: "p00.bin", bytes: 4 }] };
     const fetched: string[] = [];
     vi.stubGlobal("caches", {
@@ -352,13 +368,79 @@ describe("聽寫模型鏡像來源與跨來源快取鍵", () => {
       delete: async () => true,
       open: async () => ({ match: async () => undefined, put: async () => {}, keys: async () => [] }),
     });
+
+    // 預設 abort() -> AbortError
+    const acDefault = new AbortController();
+    vi.stubGlobal("fetch", async (u: string, init?: RequestInit) => {
+      fetched.push(u);
+      acDefault.abort();
+      throw init?.signal?.reason;
+    });
+    await expect(fetchModel(m, () => {}, acDefault.signal, [mirrorBase, localBase])).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetched).toEqual([`${mirrorBase}p00.bin`]);
+
+    // 自訂 Error 原因
+    fetched.length = 0;
+    const acErr = new AbortController();
+    const stopErr = new Error("user-stop");
+    vi.stubGlobal("fetch", async (u: string, init?: RequestInit) => {
+      fetched.push(u);
+      acErr.abort(stopErr);
+      throw init?.signal?.reason;
+    });
+    await expect(fetchModel(m, () => {}, acErr.signal, [mirrorBase, localBase])).rejects.toBe(stopErr);
+    expect(fetched).toEqual([`${mirrorBase}p00.bin`]);
+
+    // 字串原因
+    fetched.length = 0;
+    const acStr = new AbortController();
+    vi.stubGlobal("fetch", async (u: string, init?: RequestInit) => {
+      fetched.push(u);
+      acStr.abort("cancel");
+      throw init?.signal?.reason;
+    });
+    await expect(fetchModel(m, () => {}, acStr.signal, [mirrorBase, localBase])).rejects.toBe("cancel");
+    expect(fetched).toEqual([`${mirrorBase}p00.bin`]);
+
+    // 非 ok 回應但在等待期間已中止，也不改試下一個來源
+    fetched.length = 0;
+    const acHttp = new AbortController();
+    const httpStop = new Error("stop-on-500");
     vi.stubGlobal("fetch", async (u: string) => {
       fetched.push(u);
-      const e = new Error("aborted");
-      e.name = "AbortError";
-      throw e;
+      acHttp.abort(httpStop);
+      return new Response("err", { status: 500 });
     });
-    await expect(fetchModel(m, () => {}, new AbortController().signal, [mirrorBase, localBase])).rejects.toMatchObject({ name: "AbortError" });
+    await expect(fetchModel(m, () => {}, acHttp.signal, [mirrorBase, localBase])).rejects.toBe(httpStop);
     expect(fetched).toEqual([`${mirrorBase}p00.bin`]);
+
+    // 分片已存在快取但 signal 已中止：直接丟出中止原因，不回傳快取命中
+    fetched.length = 0;
+    const acCached = new AbortController();
+    const cachedStop = new Error("already-stopped");
+    acCached.abort(cachedStop);
+    vi.stubGlobal("caches", {
+      keys: async () => [],
+      delete: async () => true,
+      open: async () => ({ match: async () => new Response(new Uint8Array([1, 2, 3, 4])), put: async () => {}, keys: async () => [] }),
+    });
+    vi.stubGlobal("fetch", async (u: string) => {
+      fetched.push(u);
+      return new Response(new Uint8Array([1, 2, 3, 4]));
+    });
+    await expect(fetchModel(m, () => {}, acCached.signal, [mirrorBase, localBase])).rejects.toBe(cachedStop);
+    expect(fetched).toEqual([]);
+
+    // findModel 在中止時立刻停止，不改試下一個來源
+    fetched.length = 0;
+    const acFind = new AbortController();
+    const findStop = new Error("find-stop");
+    vi.stubGlobal("fetch", async (u: string, init?: RequestInit) => {
+      fetched.push(u);
+      acFind.abort(findStop);
+      throw init?.signal?.reason;
+    });
+    await expect(findModel([mirrorBase, localBase], acFind.signal)).rejects.toBe(findStop);
+    expect(fetched).toEqual([`${mirrorBase}manifest.json`]);
   });
 });
