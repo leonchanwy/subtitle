@@ -1,5 +1,5 @@
 import { type JSX, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, panelInstead, useLeaveWarning } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, useLeaveWarning } from "../components";
 import { IconArrowLeft, IconArrowRight, IconClock, IconDownload, IconEye, IconGear, IconGlobe, IconList, IconMic, IconPause, IconPerson, IconPlay, IconReplay, IconSparkle, IconStyle, IconFilm, IconPortrait } from "../icons";
 import { errorNote } from "../errorNote";
 import { askNotify } from "../lib/notify";
@@ -30,7 +30,7 @@ import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episo
 import { SCRIPT_CLAUDE_MODEL, type ScriptState, confirmedPeople, mergeCandidates, mergeTerms, organizeScript, scriptForSave, scriptFromSave } from "../lib/script";
 import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
-import { setRemember, useKeys } from "../lib/keys";
+import { panelInstead, setRemember, useKeys } from "../lib/keys";
 import { moveOk, stopsFor } from "../lib/watch";
 import { readyFor, snapWithTable } from "../lib/cutscan";
 import { type CutScanView, useCutScan } from "../lib/useCutScan";
@@ -858,7 +858,7 @@ export default function Transcribe() {
       output,
     };
   }
-  /** 從 Premiere 來的免費草稿，想更準：花一點錢請 ElevenLabs 聽（寫的還是訂閱的 Claude）。量過的，見 sweetice-research 035 第五、六段 */
+  /** 從 Premiere 來的免費草稿，想更準：花一點錢請 ElevenLabs 聽（寫的還是訂閱的 Claude）。量過的，見 研究紀錄 035 第五、六段 */
   const eleven = getProvider("elevenlabs");
   const elevenModel = eleven.models[0].id;
   const [payError, setPayError] = useState("");
@@ -1354,8 +1354,7 @@ export default function Transcribe() {
             : null;
       if (file) ok = await withRunLock(file, () => runNew(file, pcm, ctrl, s, prior));
     } catch (e) {
-      if ((e as Error)?.name === "AbortError") setError("已停止。");
-      else setError(/原本的字幕沒有變/.test((e as Error)?.message ?? "") ? (e as Error).message : errorNote(e));
+      setError((e as Error)?.name === "AbortError" ? "已停止。" : /原本的字幕沒有變/.test((e as Error)?.message ?? "") ? (e as Error).message : errorNote(e));
     } finally {
       rewriting.current = false;
       setParked(false);

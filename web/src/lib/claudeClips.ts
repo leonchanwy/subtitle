@@ -1,6 +1,6 @@
 // 把挑好、看過的短片交給 Claude：組一段像 skill 的指令，Claude 用 Sweetice Premiere 連接器（MCP）在 Premiere 裡剪。
 // 做法和 Premiere 面板的「交給 Claude」一樣：打開 Claude 桌面版、指令先填好，人看過再按送出。
-// 用到的工具和參數名稱以 sweetice-premiere 的 mcp-bridge/server.mjs 為準。
+// 用到的工具和參數名稱以 Premiere 面板 的 mcp-bridge/server.mjs 為準。
 // 2026-12-22 用真的連接器、真的面板程式、假的 Premiere 試過：不知情的 Claude 只拿這段指令，剪出來的段落和字幕一模一樣。真的 Premiere 還沒試。
 import { type Highlight, cutsOf, lengthOf } from "./pipeline/highlights";
 import { type TeaserClip, teaserSeconds } from "./pipeline/teaser";

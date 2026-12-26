@@ -475,13 +475,21 @@ export function getProvider(id: ProviderId): ProviderDef {
   return PROVIDERS.find((p) => p.id === id)!;
 }
 
+const AZURE_HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(cognitiveservices\.azure\.com|api\.cognitive\.microsoft\.com)$/i;
+
 export function azureUrl(endpoint: string): string {
   const e = endpoint.trim().replace(/\/+$/, "");
   if (!e) throw new TranscribeError("請先填 Azure Speech 資源的網址（例如 https://你的資源名稱.cognitiveservices.azure.com）。");
-  if (!/^https:\/\/[a-z0-9.-]+\.(cognitiveservices\.azure\.com|api\.cognitive\.microsoft\.com)(\/|$)/i.test(e))
-    throw new TranscribeError("Azure 網址格式不對，應該像 https://你的資源名稱.cognitiveservices.azure.com");
-  if (e.includes("/speechtotext/")) return e;
-  return `${e}/speechtotext/transcriptions:transcribe?api-version=2025-10-15`;
+  const bad = () => new TranscribeError("Azure 網址格式不對，應該像 https://你的資源名稱.cognitiveservices.azure.com");
+  let u: URL;
+  try {
+    u = new URL(e);
+  } catch {
+    throw bad();
+  }
+  if (u.protocol !== "https:" || u.username || u.password || u.port || !AZURE_HOST.test(u.hostname)) throw bad();
+  if (u.pathname.startsWith("/speechtotext/")) return u.href;
+  return `${u.origin}/speechtotext/transcriptions:transcribe?api-version=2025-10-15`;
 }
 
 // ---------- 錯誤 ----------

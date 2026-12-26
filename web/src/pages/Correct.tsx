@@ -1,12 +1,13 @@
 import { isCcy } from "../lib/presets";
 import { type ReactNode, useRef, useState } from "react";
-import { Advanced, Alert, Field, FileDrop, NeedAiKey, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { Advanced, Alert, Field, FileDrop, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { NeedAiKey } from "../NeedAiKey";
 import { errorNote } from "../errorNote";
 import { IconSpell } from "../icons";
 import { startPaid } from "../lib/busy";
 import { aboutUsd, correctCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
-import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey } from "../lib/llm";
+import { type ApiProvider, CLAUDE_MODELS, DEFAULT_GEMINI_MODEL, GEMINI_MODELS, OPENAI_SUGGESTED_MODELS, aiWithKey, friendlyError } from "../lib/llm";
 import { type Corrected, type CorrectedCue, DEFAULT_CORRECTOR_MODEL, DEFAULT_CORRECT_MODEL, buildSrt, correctAll, correctLeft, defaultTerms, loadTerms, saveTerms, systemPrompt, validateSrt, whichCues } from "../lib/corrector";
 import { downloadText, handOff, readFileText, takeHandoff } from "../lib/srt";
 import { recordCorrect, takePendingOpen } from "../lib/history";
@@ -54,7 +55,13 @@ export default function Correct() {
     setCues(null);
     setLeft([]);
     setEdits({});
-    const srt = await readFileText(file);
+    let srt: string;
+    try {
+      srt = await readFileText(file);
+    } catch (e) {
+      setError(`讀不到這個檔案：${friendlyError(e)}`);
+      return;
+    }
     const v = validateSrt(srt);
     if (!v.ok) {
       setError(`SRT 格式有問題：${v.message}`);
@@ -87,6 +94,7 @@ export default function Correct() {
     } catch (e) {
       setError(why(e));
     } finally {
+      abort.current = null;
       finish(ok);
       setRunning(false);
     }

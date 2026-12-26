@@ -306,26 +306,6 @@ export function NeedKeys({ ids, children }: { ids: Provider[]; /** 沒有 key �
   );
 }
 
-/** 沒有 key 的人還能去哪裡做。what：那邊做得到的是哪一種 */
-export const panelInstead = (what = "") => `沒有 key？${what}在 Premiere 的 Sweetice 面板「剪輯 › 上字幕」做，用 Google 登入一次就好。`;
-
-/** 翻譯、錯字修正缺 key：一把都沒有的人才說哪幾家都可以、不用 key 要去哪裡做 */
-export function NeedAiKey({ id, what }: { id: "anthropic" | "openai" | "google"; what?: string }) {
-  const { keys } = useKeys();
-  const none = !keys.anthropic && !keys.openai && !keys.google;
-  return (
-    <NeedKeys ids={[id]}>
-      {none && (
-        <>
-          Claude、OpenAI、Google AI Studio 有一把就能用，在上面的「AI 服務」換。
-          <br />
-          {panelInstead(what)}
-        </>
-      )}
-    </NeedKeys>
-  );
-}
-
 /**
  * 下載前選每一行放什麼：第一行一定要有，第二行可以不要。
  * 選到和另一行一樣的東西就把兩行對調，不會出現兩行一樣。

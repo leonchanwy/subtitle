@@ -1162,7 +1162,7 @@ describe("從 Premiere 打開", () => {
     describe("不用複製貼上：Claude 裝了連接器", () => {
       type Put = { id: string; what: string; prompt: string; task?: string };
       type Said = { ok: boolean; more?: boolean; stop?: boolean; text: string };
-      /** 假的面板小盒子：規矩和 sweetice-premiere 的 web-tasks.ts 一樣 */
+      /** 假的面板小盒子：規矩和 Premiere 面板 的 web-tasks.ts 一樣 */
       const box = { claude: "off", rev: 1, state: "none", more: {} as Record<string, unknown>, puts: [] as Put[], said: [] as Said[], drops: 0, down: false, heard: true, wake: new Set<() => void>() };
       const set = (state: string, more: Record<string, unknown> = {}) => act(async () => {
         if (state !== "waiting" && state !== "none" && box.claude === "off") box.claude = "on"; // 來拿了就是連上了

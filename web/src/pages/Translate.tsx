@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedAiKey, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { Advanced, Alert, CopyButton, Field, FileDrop, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { NeedAiKey } from "../NeedAiKey";
 import { errorNote } from "../errorNote";
 import { IconGlobe } from "../icons";
 import { startPaid } from "../lib/busy";
@@ -20,11 +21,11 @@ import {
   listOpenAIChatModels,
   reasoningOptionsFor,
 } from "../lib/llm";
-import { MIXED_ZH_STYLE, type SpokenLang, keepSpokenLines } from "../lib/lang";
-import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
-import { glossaryEntries, glossaryPairs, loadGlossary } from "../lib/glossary";
-import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs, doesCcy, isCcy } from "../lib/presets";
-import { type TranslateFlag, type ZhMsSetup, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
+import { MIXED_ZH_STYLE, keepSpokenLines } from "../lib/lang";
+import { type CheckCue, type Issue, runChecks } from "../lib/checks";
+import { glossaryPairs, loadGlossary } from "../lib/glossary";
+import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, doesCcy, isCcy } from "../lib/presets";
+import { type TranslateFlag, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type Handoff, type Subtitle, type Translation, ORIGINAL_ROW, baseName, cleanText, downloadText, formatSrtRows, parseSrt, readFileText, takeHandoff } from "../lib/srt";
 import TranslateEpisode from "./TranslateEpisode";
@@ -39,42 +40,11 @@ import {
   rowChoices,
   rowsFileName,
 } from "../lib/translator";
+import { standardOptions } from "../lib/translateStandard";
 import { recordTranslate, subsToSrt, takePendingOpen } from "../lib/history";
 
 const MS = "馬來語";
 const ZH = "繁體中文";
-
-/** 一句 SRT 的停留時間（秒） */
-function duration(s: Subtitle): number {
-  const [a, b] = s.timestamp.split("-->");
-  return Math.max(0, parseSrtTime(b ?? "") - parseSrtTime(a ?? ""));
-}
-
-/**
- * 套用 CCY 長影片標準時的翻譯設定：中文行原樣保留、只翻馬來文；
- * 帶馬來文規則、人稱語體、中馬對照表、這集人名、每句的字元上限。
- */
-function standardOptions(subs: Subtitle[], langs: SpokenLang[] | undefined, style: string): ZhMsSetup {
-  const preset = getPreset("ccy-long");
-  const malay = preset.malay!;
-  const glossary = loadGlossary("ccy-long");
-  const entries = glossaryEntries(glossary);
-  const budgets: Record<string, number> = {};
-  subs.forEach((s) => (budgets[s.id] = malayBudget(duration(s), malay).max));
-  const setup: ZhMsSetup = {
-    rules: malay.rules,
-    register: registerOf(malay),
-    contLower: malay.contLower === true,
-    pairs: glossaryPairs(glossary),
-    misheard: entries.flatMap((e) => e.misheard.map((m) => [m, e.zh] as [string, string])),
-    budgets,
-    langs,
-    variants: variantPairs(preset.variants),
-    style,
-    people: entries.filter((e) => e.group === "people").map((e) => (e.ms && e.ms !== e.zh ? `${e.zh} → ${e.ms}` : e.zh)),
-  };
-  return setup;
-}
 
 const failed = (v?: string) => !v || v.startsWith("[翻譯失敗]") || v.startsWith("[翻譯缺失]") || v.startsWith("[Translation") || v === "[System Error]";
 

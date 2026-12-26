@@ -1,7 +1,7 @@
 // 把字卡匯出成能在 Adobe Premiere Pro 繼續剪的格式：
 // 1. 每一層一份 SRT（一定能匯入，樣式在 Premiere 裡用字幕軌樣式一次套）
 // 2. FCP7 XML（xmeml）：每張卡是一個文字產生器片段，各層放在不同視訊軌，帶字形、字級、顏色、位置、角度
-// 3. 給 sweetice-premiere 面板讀的 JSON：面板可以用 Motion Graphics 範本建立可編輯的圖形
+// 3. 給 Premiere 面板讀的 JSON：面板可以用 Motion Graphics 範本建立可編輯的圖形
 // 研究和取捨寫在 web/docs/premiere-export.md。
 import {
   CANVAS,
@@ -381,7 +381,7 @@ ${trackXml.join("\n")}
 `;
 }
 
-// ---- 3. 給 sweetice-premiere 面板的 JSON ----
+// ---- 3. 給 Premiere 面板的 JSON ----
 
 export const PANEL_FORMAT = "subtitle-cards";
 export const PANEL_VERSION = 1;
@@ -540,7 +540,7 @@ function readme(fr: FrameRate): string {
     "  檔名後面有 -2 的，是同一層裡時間重疊的句子（例如兩人同時說話），要放在另一條字幕軌。",
     "cards.xml：Final Cut Pro 7 XML。用「檔案 > 讀入」打開，會多出一個序列，每張字卡是一段文字。",
     "  陰影、描邊和底框帶不過去，要在 Premiere 裡補；位置和字形請先抽查幾張。",
-    "cards.json：給 sweetice-premiere 面板讀的資料，面板可以用 Motion Graphics 範本建立可以改字的圖形。",
+    "cards.json：給 Premiere 面板讀的資料，面板可以用 Motion Graphics 範本建立可以改字的圖形。",
     "",
   ].join("\r\n");
 }

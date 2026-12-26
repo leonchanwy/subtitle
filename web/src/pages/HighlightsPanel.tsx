@@ -8,7 +8,7 @@ import { errorNote } from "../errorNote";
 import { IconDownload, IconPlay, IconScissors, IconSparkle } from "../icons";
 import { claudeLink, clipsPrompt } from "../lib/claudeClips";
 import { aboutUsd } from "../lib/cost";
-import { embedWith, forecastUsd, usePastShorts } from "../lib/pastShorts";
+import { embedWith, forecastUsd, safeHttpUrl, usePastShorts } from "../lib/pastShorts";
 import { FORECAST_MODEL, forecast, similar } from "../lib/pipeline/forecast";
 import { type Highlight, claudeAsk, cutsOf, findHighlights, highlighterFor, highlightsText, lengthOf, linesIn, readClaude, settle, timecode } from "../lib/pipeline/highlights";
 import { defaultAsk } from "../lib/pipeline/translate";
@@ -279,18 +279,21 @@ export default function HighlightsPanel({
                       {!!h.guess?.like.length && (
                         <div className="like">
                           <p>以前類似的短片（贏過同期幾成的片）</p>
-                          {h.guess.like.map((p, i) => (
-                            <p key={i}>
-                              <b>贏過 {Math.round(p.score)}%</b>{" "}
-                              {p.url ? (
-                                <a href={p.url} target="_blank" rel="noreferrer">
-                                  {p.title}
-                                </a>
-                              ) : (
-                                p.title
-                              )}
-                            </p>
-                          ))}
+                          {h.guess.like.map((p, i) => {
+                            const href = safeHttpUrl(p.url);
+                            return (
+                              <p key={i}>
+                                <b>贏過 {Math.round(p.score)}%</b>{" "}
+                                {href ? (
+                                  <a href={href} target="_blank" rel="noopener noreferrer">
+                                    {p.title}
+                                  </a>
+                                ) : (
+                                  p.title
+                                )}
+                              </p>
+                            );
+                          })}
                         </div>
                       )}
                     </ClipCut>

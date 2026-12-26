@@ -24,8 +24,16 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 const readHash = () => {
-  const [, id, step] = window.location.hash.replace(/^#\/?/, "").split("/");
-  return { id: id ? decodeURIComponent(id) : null, step: Number(step) ? Math.min(4, Math.max(1, Number(step))) : null };
+  const [, rawId, step] = window.location.hash.replace(/^#\/?/, "").split("/");
+  let id: string | null = null;
+  if (rawId) {
+    try {
+      id = decodeURIComponent(rawId);
+    } catch {
+      id = null;
+    }
+  }
+  return { id, step: Number(step) ? Math.min(4, Math.max(1, Number(step))) : null };
 };
 const go = (id?: string, step?: number) => (window.location.hash = id ? `#/live/${encodeURIComponent(id)}${step ? `/${step}` : ""}` : "#/live");
 
@@ -855,7 +863,7 @@ function Write({
             <p className="hint">
               {file && `要聽的是 ${file.name}。`}不花錢、不用 key，聲音不會上傳。{!model.have && `第一次要下載 ${Math.round(totalBytes(model.m) / 1048576)} MB 的聽寫程式。`}會有錯字，看得懂在講什麼就好；<b>馬來話聽不懂</b>，馬來話多的集數請用自己的文字稿。
               <br />
-              聽寫用的是 FunAudioLLM 的 SenseVoice 模型（<a href="./licenses.txt" target="_blank" rel="noreferrer">授權</a>）。
+              聽寫用的是 FunAudioLLM 的 SenseVoice 模型（<a href="./licenses.txt" target="_blank" rel="noopener noreferrer">授權</a>）。
             </p>
           </>
         )}

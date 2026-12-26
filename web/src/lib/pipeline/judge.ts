@@ -228,13 +228,13 @@ export type JudgeReply = { id: string; pick: Label | null; text: string; lang: L
 
 /** 讀 Opus 的回覆：只留這批的 id、格式對的、每個 id 第一筆 */
 export function parseJudge(raw: string, ids: string[], labels: Label[] = ["A", "B", "C"]): JudgeReply[] {
-  let j: { lines?: unknown };
+  let j: { lines?: unknown } | null;
   try {
-    j = JSON.parse(raw) as { lines?: unknown };
+    j = JSON.parse(raw) as { lines?: unknown } | null;
   } catch {
     return [];
   }
-  if (!Array.isArray(j.lines)) return [];
+  if (!j || typeof j !== "object" || !Array.isArray(j.lines)) return [];
   const want = new Set(ids);
   const seen = new Set<string>();
   const out: JudgeReply[] = [];

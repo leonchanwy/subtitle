@@ -37,8 +37,10 @@ export function makeZip(entries: ZipEntry[], when: Date = new Date()): Uint8Arra
   let offset = 0;
 
   for (const e of entries) {
+    if (e.name.includes("\0")) throw new Error(`zip 裡的檔名不能包含不安全字元：${e.name}`);
     const name = e.name.replace(/\\/g, "/").replace(/^\/+/, "");
     if (!name || names.has(name)) throw new Error(`zip 裡的檔名不能空白或重複：${e.name}`);
+    if (name.split("/").some((seg) => seg === "..")) throw new Error(`zip 裡的檔名不能包含上層目錄：${e.name}`);
     names.add(name);
     const nameBytes = enc.encode(name);
     const data = typeof e.content === "string" ? enc.encode(e.content) : e.content;

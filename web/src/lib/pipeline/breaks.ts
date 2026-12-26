@@ -161,7 +161,8 @@ export async function suggestBreaks(words: TimedWord[], o: { maxChars: number; i
     const r = await askWithRetry(o.ask, { system, user, schema: SCHEMA, kind: "translate" }, o);
     inputTokens += r.inputTokens;
     outputTokens += r.outputTokens;
-    const lines = (JSON.parse(r.text) as { lines?: unknown }).lines;
+    const parsed = JSON.parse(r.text) as { lines?: unknown } | null;
+    const lines = parsed && typeof parsed === "object" ? parsed.lines : undefined;
     return Array.isArray(lines) ? lines.filter((l): l is string => typeof l === "string") : [];
   };
   const chunks = chunksOf(live);
