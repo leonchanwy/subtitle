@@ -30,8 +30,8 @@ const FROZEN_LIMITS: Record<string, number> = {
   "web/src/lib/zhms.ts": 624,
   "web/src/pages/FreeFix.tsx": 616,
   "web/src/pages/Live.tsx": 945,
-  "web/src/pages/SubtitlePreview.tsx": 2091,
-  "web/src/pages/Transcribe.tsx": 3287,
+  "web/src/pages/SubtitlePreview.tsx": 870,
+  "web/src/pages/Transcribe.tsx": 583,
   "web/src/pages/Translate.tsx": 531
 };
 
