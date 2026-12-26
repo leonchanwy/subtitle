@@ -6,11 +6,12 @@ import Home, { SLOGAN } from "./pages/Home";
 import { IconCheck, IconClapper, IconClock, IconFilm, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
-import { getRunState, setRunState, useBusy, useListening, useRunState } from "./lib/busy";
-import { useHistoryStatus } from "./lib/history";
+import { PAID_PAGES, type PaidPage, type RunState, getRunState, seenPaid, setRunState, useBusy, useListening, usePaid, useRunState } from "./lib/busy";
+import { hasPendingOpen, useHistoryStatus } from "./lib/history";
 import { onClaimed, saveTyped, takeTyping } from "./lib/oneTab";
 import { leftPremiere, movedPremiere, premiereTabHas, premiereTabName, premiereWorking, usePremiereName, usePremierePath } from "./lib/premiereTab";
 import { useRecording } from "./lib/live/recorder";
+import { hasHandoff } from "./lib/srt";
 
 // 會用到 AI SDK 的頁面等需要時才載入，首頁比較快。
 // 網站更新後舊版的程式檔會不見，載入失敗就重新整理一次拿新版。
@@ -64,6 +65,11 @@ export const GROUPS: { id: Route["group"]; label: string }[] = [
 // ExactSub 已經併進影音轉字幕（AI 語意斷句），舊網址轉過去
 const ALIASES: Record<string, string> = { whisper: "transcribe", exactsub: "transcribe" };
 
+const isPaidPage = (p: string): p is PaidPage => (PAID_PAGES as string[]).includes(p);
+
+/** 選單上的標示：在別頁也看得到那一頁還在做、沒做完、做好了 */
+const RunMark = ({ state }: { state: RunState }) => (state === "off" ? null : <span className={`pill ${state === "failed" ? "warn" : "accent"}`}>{{ running: "製作中", failed: "沒做完", done: "好了" }[state]}</span>);
+
 /** 網址像 #/transcribe/4：第一段是頁面，後面是那一頁自己的步驟 */
 function currentPath() {
   const p = (window.location.hash.replace(/^#\/?/, "") || "").split(/[/?]/)[0];
@@ -82,13 +88,21 @@ export default function App() {
   // 放在最外層：錄到一半切到別頁，關分頁一樣要問
   const busy = useBusy();
   useLeaveWarning(!!recording || !!listening || busy);
+  const paid = usePaid();
+  /** 從別頁帶了新的字幕過來：那一頁換一份新的，不要停在上一份 */
+  const [fresh, setFresh] = useState<Record<PaidPage, number>>({ translate: 0, correct: 0 });
   // 做完、沒做完的標示，回去看過就拿掉
+  useEffect(() => {
+    if (isPaidPage(path)) seenPaid(path);
+  }, [path, paid]);
   useEffect(() => {
     if (path === "transcribe" && (runState === "done" || runState === "failed")) setRunState("off");
   }, [path, runState]);
   useEffect(() => {
     const on = () => {
-      setPath(currentPath());
+      const p = currentPath();
+      if (isPaidPage(p) && (hasHandoff() || hasPendingOpen(p))) setFresh((n) => ({ ...n, [p]: n[p] + 1 }));
+      setPath(p);
       setMenuOpen(false);
       window.scrollTo(0, 0);
     };
@@ -109,17 +123,16 @@ export default function App() {
   const premierePath = usePremierePath();
   let content;
   switch (path) {
+    // 這兩頁在下面，切到別頁也要留著做完
     case "translate":
-      content = <Translate />;
+    case "correct":
+      content = null;
       break;
     case "sync":
       content = <TimeSync />;
       break;
     case "resize":
       content = <Resize />;
-      break;
-    case "correct":
-      content = <Correct />;
       break;
     case "transcribe":
       content = null;
@@ -254,7 +267,8 @@ export default function App() {
                       {r.icon}
                     </span>
                     {r.label}
-                    {r.path === "transcribe" && path !== "transcribe" && runState !== "off" && <span className={`pill ${runState === "failed" ? "warn" : "accent"}`}>{{ running: "製作中", failed: "沒做完", done: "好了" }[runState]}</span>}
+                    {r.path === "transcribe" && path !== "transcribe" && <RunMark state={runState} />}
+                    {isPaidPage(r.path) && path !== r.path && <RunMark state={paid[r.path]} />}
                     {r.path === "live" && recording && <span className="pill rec">{recording === "lost" ? "錄音斷了" : "錄音中"}</span>}
                     {r.path === "live" && !recording && listening && <span className="pill">聽寫 {listening.percent}%</span>}
                     {r.path === "history" && history && history.count > 0 && (
@@ -287,10 +301,21 @@ export default function App() {
             </ErrorBoundary>
           </div>
         )}
-        {path !== "transcribe" && (
+        {content && (
           <ErrorBoundary key={path}>
             <Suspense fallback={<div className="loading">載入中…</div>}>{content}</Suspense>
           </ErrorBoundary>
+        )}
+        {/* 翻譯、錯字修正也一樣；做好了留到人回來看過 */}
+        {PAID_PAGES.map(
+          (p) =>
+            (path === p || paid[p] !== "off") && (
+              <div key={`${p}${fresh[p]}`} hidden={path !== p}>
+                <ErrorBoundary>
+                  <Suspense fallback={<div className="loading">載入中…</div>}>{p === "translate" ? <Translate /> : <Correct />}</Suspense>
+                </ErrorBoundary>
+              </div>
+            ),
         )}
       </main>
       <KeyDrawer />

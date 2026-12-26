@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Advanced, Alert, CopyButton, Field, FileDrop, PageHeader, Progress, Result, RowPicker, RunButton, Section, Segmented, PriceLine, modelPrice, useLeaveWarning, useSrtStats } from "../components";
+import { NeedAiKey } from "../NeedAiKey";
+import { errorNote } from "../errorNote";
 import { IconGlobe } from "../icons";
+import { startPaid } from "../lib/busy";
 import { translateCost } from "../lib/cost";
 import { useKeys } from "../lib/keys";
 import {
@@ -13,16 +16,16 @@ import {
   MALAY_MODEL,
   OPENAI_SUGGESTED_MODELS,
   aiWithKey,
-  friendlyError,
+  isBusyError,
   isReasoningModel,
   listOpenAIChatModels,
   reasoningOptionsFor,
 } from "../lib/llm";
-import { MIXED_ZH_STYLE, type SpokenLang, keepSpokenLines } from "../lib/lang";
-import { type CheckCue, type Issue, malayBudget, runChecks } from "../lib/checks";
-import { glossaryEntries, glossaryPairs, loadGlossary } from "../lib/glossary";
-import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, variantPairs, doesCcy, isCcy } from "../lib/presets";
-import { type TranslateFlag, type ZhMsSetup, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
+import { MIXED_ZH_STYLE, keepSpokenLines } from "../lib/lang";
+import { type CheckCue, type Issue, runChecks } from "../lib/checks";
+import { glossaryPairs, loadGlossary } from "../lib/glossary";
+import { MALAY_REGISTERS, type MalayRegister, getPreset, loadPresetEdits, parseSrtTime, registerOf, savePresetEdits, doesCcy, isCcy } from "../lib/presets";
+import { type TranslateFlag, UNCLEAR_MARKER, zhmsSystemPrompt } from "../lib/zhms";
 import CheckPanel, { useToTraditional } from "../CheckPanel";
 import { type Handoff, type Subtitle, type Translation, ORIGINAL_ROW, baseName, cleanText, downloadText, formatSrtRows, parseSrt, readFileText, takeHandoff } from "../lib/srt";
 import TranslateEpisode from "./TranslateEpisode";
@@ -37,44 +40,15 @@ import {
   rowChoices,
   rowsFileName,
 } from "../lib/translator";
+import { standardOptions } from "../lib/translateStandard";
 import { recordTranslate, subsToSrt, takePendingOpen } from "../lib/history";
 
 const MS = "馬來語";
 const ZH = "繁體中文";
 
-/** 一句 SRT 的停留時間（秒） */
-function duration(s: Subtitle): number {
-  const [a, b] = s.timestamp.split("-->");
-  return Math.max(0, parseSrtTime(b ?? "") - parseSrtTime(a ?? ""));
-}
-
-/**
- * 套用 CCY 長影片標準時的翻譯設定：中文行原樣保留、只翻馬來文；
- * 帶馬來文規則、人稱語體、中馬對照表、這集人名、每句的字元上限。
- */
-function standardOptions(subs: Subtitle[], langs: SpokenLang[] | undefined, style: string): ZhMsSetup {
-  const preset = getPreset("ccy-long");
-  const malay = preset.malay!;
-  const glossary = loadGlossary("ccy-long");
-  const entries = glossaryEntries(glossary);
-  const budgets: Record<string, number> = {};
-  subs.forEach((s) => (budgets[s.id] = malayBudget(duration(s), malay).max));
-  const setup: ZhMsSetup = {
-    rules: malay.rules,
-    register: registerOf(malay),
-    contLower: malay.contLower === true,
-    pairs: glossaryPairs(glossary),
-    misheard: entries.flatMap((e) => e.misheard.map((m) => [m, e.zh] as [string, string])),
-    budgets,
-    langs,
-    variants: variantPairs(preset.variants),
-    style,
-    people: entries.filter((e) => e.group === "people").map((e) => (e.ms && e.ms !== e.zh ? `${e.zh} → ${e.ms}` : e.zh)),
-  };
-  return setup;
-}
-
 const failed = (v?: string) => !v || v.startsWith("[翻譯失敗]") || v.startsWith("[翻譯缺失]") || v.startsWith("[Translation") || v === "[System Error]";
+
+const countFailed = (trans: Translation[]) => trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length;
 
 const ICONS: Record<BatchStatus["status"], string> = { pending: "⏳", running: "🔄", success: "✅", failed: "❌" };
 
@@ -152,7 +126,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statuses, setStatuses] = useState<BatchStatus[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
   const [notice, setNotice] = useState<string | null>(reopen ? `從紀錄打開的翻譯結果（${new Date(reopen.updatedAt).toLocaleString()}），共 ${reopen.data.subs.length} 條。可以換格式下載，或重新翻譯。` : null);
   const [result, setResult] = useState<{
     subs: Subtitle[];
@@ -169,7 +143,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
   const [layout, setLayout] = useState<{ rows: string[]; ccy: boolean } | null>(null);
   const abort = useRef<AbortController | null>(null);
   const [downloaded, setDownloaded] = useState(!!reopen);
-  useLeaveWarning(!!result && !downloaded);
+  useLeaveWarning(running || (!!result && !downloaded));
   // 從「紀錄」打開：語言和選項回到當時的設定，重新翻譯時也一樣
   useEffect(() => {
     if (!reopen) return;
@@ -228,12 +202,14 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     try {
       subs = parseSrt(cleanText(await readFileText(file)));
     } catch (e) {
-      setError(friendlyError(e));
+      setError(errorNote(e));
       return;
     }
     const ctrl = new AbortController();
     abort.current = ctrl;
     setRunning(true);
+    const finish = startPaid("translate");
+    let ok = false;
     const t0 = performance.now();
     try {
       const langs = handoff?.file === file ? handoff?.langs : undefined;
@@ -261,11 +237,13 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
       void recordTranslate(done, `${provider} ${model}`, handoff?.preset).catch(() => {});
       setDownloaded(false);
       setLayout(null);
+      ok = !fatalError && !countFailed(trans);
       if (fatalError) setError(`${fatalError} 已經翻好的部分仍可下載。`);
       else setNotice(`完成，共 ${subs.length} 條，花了 ${((performance.now() - t0) / 1000).toFixed(1)} 秒。`);
     } catch (e) {
-      setError(friendlyError(e, provider));
+      setError(errorNote(e, provider));
     } finally {
+      finish(ok);
       setRunning(false);
       abort.current = null;
     }
@@ -279,7 +257,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
   const canColor = !!result && [result.lang1, result.lang2].includes(MS);
   const color = canColor && lay?.ccy ? CCY_COLOR : undefined;
   const output = useMemo(() => (result && lay ? formatSrtRows(result.subs, result.trans, lay.rows, color) : ""), [result, lay, color]);
-  const failedCount = result ? result.trans.filter((t) => Object.values(t).some((v) => v.startsWith("[翻譯失敗]") || v === "[System Error]")).length : 0;
+  const failedCount = result ? countFailed(result.trans) : 0;
   // 交片前檢查：中文一行、馬來文一行（華馬混講用合併後的結果）；翻譯失敗的那行不檢查
   const checkCues = useMemo<CheckCue[]>(() => {
     if (!result?.standard) return [];
@@ -298,6 +276,8 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     const confirm: Issue[] = (result?.flags ?? []).filter((f) => f.kind !== "glossary").map((f) => ({ i: f.i, kind: "confirm", msg: f.msg }));
     return [...confirm, ...runChecks(checkCues, getPreset("ccy-long"), { pairs: glossaryPairs(loadGlossary("ccy-long")), toTraditional: toTrad })];
   }, [checkCues, toTrad, result]);
+  /** 沒翻成的是不是因為對方太忙：是的話說等一下再按就好 */
+  const busyWhy = statuses.find((s) => s.status === "failed" && s.error && isBusyError(s.error))?.error;
   const active = statuses.filter((s) => s.status !== "pending");
 
   const done = statuses.filter((s) => s.status === "success" || s.status === "failed").length;
@@ -479,7 +459,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
             </Field>
           )}
         </Advanced>
-        <NeedKeys ids={[provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"]} />
+        <NeedAiKey id={provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"} what="中文加馬來文可以" />
         <RunButton running={running} disabled={!file || !apiKey} need={!file ? "先放字幕檔" : "先填上面的 API Key"} onRun={start} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {(running || active.length > 0) && (
           <>
@@ -506,7 +486,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
           extra={
             failedCount > 0 || result.standard ? (
               <>
-                {failedCount > 0 && <Alert kind="warn">有 {failedCount} 條翻譯失敗，字幕裡會標示「[翻譯失敗]」。</Alert>}
+                {failedCount > 0 && <Alert kind="warn">有 {failedCount} 條翻譯失敗，字幕裡會標示「[翻譯失敗]」。{busyWhy && errorNote(busyWhy, provider, "再按會整份重翻，錢會再算一次。")}</Alert>}
                 {result.standard && <CheckPanel issues={issues} times={checkCues.map((c) => c.start)} manual />}
               </>
             ) : undefined

@@ -1,6 +1,7 @@
-import { type JSX, useEffect, useMemo, useRef, useState } from "react";
+import { type JSX, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Advanced, Alert, CopyButton, Field, FileDrop, NeedKeys, PageHeader, Progress, Segmented, openKeys, useLeaveWarning } from "../components";
 import { IconArrowLeft, IconArrowRight, IconClock, IconDownload, IconEye, IconGear, IconGlobe, IconList, IconMic, IconPause, IconPerson, IconPlay, IconReplay, IconSparkle, IconStyle, IconFilm, IconPortrait } from "../icons";
+import { errorNote } from "../errorNote";
 import { askNotify } from "../lib/notify";
 import { NO_WATCH, type WatchLog } from "../lib/watchLog";
 import { AudioReadError, decodeToMono16k, encodeWav } from "../lib/audio";
@@ -29,7 +30,7 @@ import { GROUPS, GROUP_LABELS, type Glossary, countTerms, defaultGlossary, episo
 import { SCRIPT_CLAUDE_MODEL, type ScriptState, confirmedPeople, mergeCandidates, mergeTerms, organizeScript, scriptForSave, scriptFromSave } from "../lib/script";
 import ScriptPanel from "./ScriptPanel";
 import { GlossaryIO } from "../GlossaryIO";
-import { setRemember, useKeys } from "../lib/keys";
+import { panelInstead, setRemember, useKeys } from "../lib/keys";
 import { moveOk, stopsFor } from "../lib/watch";
 import { readyFor, snapWithTable } from "../lib/cutscan";
 import { type CutScanView, useCutScan } from "../lib/useCutScan";
@@ -187,7 +188,7 @@ export default function Transcribe() {
   const [progress, setProgress] = useState(0);
   // 現在在流程的哪一步（畫面上的步驟清單）
   const [runStage, setRunStage] = useState<RunStage>("prepare");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
   const [result, setResult] = useState<ChunkResult | null>(null);
   const [second, setSecond] = useState<ChunkResult | null>(null);
   /** 從 Premiere 來、另外花錢請人聽：聽到幾成，沒在聽是 null。記在這一頁：走到別步再回來還在，切到別頁也會留著跑完 */
@@ -1189,7 +1190,7 @@ export default function Transcribe() {
       clearRename();
       if (left) setError(`還有 ${left} 句沒寫成${why ? `：${why}` : "。"}`);
     } catch (e) {
-      setError((e as Error)?.name === "AbortError" ? "已停止，原本的字幕沒有變。" : friendlyError(e));
+      setError((e as Error)?.name === "AbortError" ? "已停止，原本的字幕沒有變。" : errorNote(e));
     } finally {
       setStage(null);
     }
@@ -1353,8 +1354,7 @@ export default function Transcribe() {
             : null;
       if (file) ok = await withRunLock(file, () => runNew(file, pcm, ctrl, s, prior));
     } catch (e) {
-      if ((e as Error)?.name === "AbortError") setError("已停止。");
-      else setError(/原本的字幕沒有變/.test((e as Error)?.message ?? "") ? (e as Error).message : friendlyError(e));
+      setError((e as Error)?.name === "AbortError" ? "已停止。" : /原本的字幕沒有變/.test((e as Error)?.message ?? "") ? (e as Error).message : errorNote(e));
     } finally {
       rewriting.current = false;
       setParked(false);
@@ -2622,7 +2622,7 @@ export default function Transcribe() {
               ...(lackAi ? [planKey(wantPlan)] : []),
             ])]}
           >
-            {!Object.values(keys).some(Boolean) && "沒有 key？在 Premiere 的 Sweetice 面板「剪輯 › 上字幕」做，用 Google 登入一次就好。"}
+            {!Object.values(keys).some(Boolean) && panelInstead()}
           </NeedKeys>
           {fallbackNotes.map((n) => (
             <p key={n} className="fallback-note">
