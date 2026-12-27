@@ -568,10 +568,6 @@ export const canTraditional = (text: string) => !isJapanese(text) && !isKorean(t
 /** 大半是中文 */
 export const isMostlyChinese = (text: string) => isMostlyCjk(text) && !isJapanese(text) && !isKorean(text);
 
-export function defaultCueOptions(sampleText: string): CueOptions {
-  return { maxChars: isMostlyCjk(sampleText) ? 16 : 42, maxDuration: 7, maxGap: 0.8, stripPunct: false };
-}
-
 function joinToken(a: string, b: string): string {
   if (!a) return b;
   if (/[A-Za-z0-9'’]$/.test(a) && /^[A-Za-z0-9]/.test(b)) return `${a} ${b}`;

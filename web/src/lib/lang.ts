@@ -129,11 +129,6 @@ export function keepSpokenLines(subs: Subtitle[], trans: Translation[], langs?: 
 
 /** 只有中文的 SRT 裡，講馬來文或英文的句子要怎麼寫 */
 export type ForeignMode = "keep" | "mark" | "blank";
-export const FOREIGN_MODES: { value: ForeignMode; label: string }[] = [
-  { value: "mark", label: "原話前面標「待翻譯」" },
-  { value: "keep", label: "只寫原話" },
-  { value: "blank", label: "只寫「待翻譯」" },
-];
 export const TO_TRANSLATE = "〔待翻譯〕";
 
 /**

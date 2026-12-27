@@ -317,10 +317,6 @@ export function Progress({ value, label }: { /** 算不出幾成就給 null：�
   );
 }
 
-export function Actions({ children }: { children: ReactNode }) {
-  return <div className="actions">{children}</div>;
-}
-
 /** 完成後的結果區：標題、主要下載按鈕、可展開的預覽 */
 export function Result({
   title,

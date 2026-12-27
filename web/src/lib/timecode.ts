@@ -75,6 +75,3 @@ export function timecodeToFrames(tc: string, rate: FrameRate): number {
   return frames;
 }
 
-export function secondsToTimecode(seconds: number, rate: FrameRate): string {
-  return framesToTimecode(secondsToFrames(seconds, rate), rate);
-}

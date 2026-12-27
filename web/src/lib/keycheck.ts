@@ -135,6 +135,3 @@ export function cachedCheck(provider: Provider, key: string, endpoint?: string):
 export function rememberCheck(provider: Provider, key: string, endpoint: string | undefined, r: CheckResult) {
   if (r.state === "valid" || r.state === "invalid") cache.set(cacheKey(provider, key, endpoint), r);
 }
-export function clearCheckCache() {
-  cache.clear();
-}

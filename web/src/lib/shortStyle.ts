@@ -71,8 +71,6 @@ export const SHOW_LOOK: ShortLook = {
   varietyY: SPEC.variety.position.y,
 };
 
-export const baseLook = (style: ShortStyleId): ShortLook => (style === "show" ? SHOW_LOOK : CREATIVE_LOOK);
-
 /** 節目短片其他固定的量測值 */
 export const SHOW_SPEC = {
   /** 小字底框高度約畫面高 4%（1920 × 4% ≈ 77 px），用字級的倍數表示，字級改了底框跟著變 */
