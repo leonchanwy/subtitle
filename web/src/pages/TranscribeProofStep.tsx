@@ -126,8 +126,8 @@ export function TranscribeProofStep({
             {view === "watch"
               ? `${cues.length} 句`
               : newFlow && judged
-                ? `AI 已經處理好 ${cues.length} 句，${pending ? `剩 ${pending} 句沒把握，請你聽一下` : "沒有要你確認的句子"}`
-                : `${cues.length} 句${pending ? `，${pending} 句要你確認` : ""}`}
+                ? `AI 已經處理好 ${cues.length} 句，${pending ? `剩 ${pending} 句沒把握，請你聽一下` : "沒有要看的句子"}`
+                : `${cues.length} 句${pending ? `，${pending} 句要你看` : ""}`}
             {" · "}
             {preset.label}
             {testRanges ? ` · 只跑了 ${testRanges.map((r) => `${formatClock(r.start)}–${formatClock(r.end)}`).join("、")}` : ""}

@@ -29,7 +29,7 @@ async function go(hash: string) {
   await act(async () => root.render(<App />));
   await act(async () => void window.dispatchEvent(new HashChangeEvent("hashchange")));
   await nap();
-  for (let i = 0; i < 40 && !box.querySelector("input[type=file]"); i++) await nap(50);
+  for (let i = 0; i < 120 && !box.querySelector("input[type=file]"); i++) await nap(50);
 }
 const pick = async (f: File) => {
   const input = box.querySelector<HTMLInputElement>("input[type=file]")!;

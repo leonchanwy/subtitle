@@ -1,4 +1,4 @@
-# 交接文件（2026-12-22 更新）
+# 交接文件（2026-12-27 更新）
 
 這份記錄 Audit 網頁版目前的狀態、沒做完的項目，以及需要 Leon 自己處理的事。之後不論是人或 Claude 接手，先讀這份。
 
@@ -28,6 +28,10 @@
 - 測試：`cd web && npm ci && npx tsc --noEmit && npx vitest run && npx vite build`，全部要過。
   不要用 `tsc -b`。
 - 舊版 Streamlit（`app.py`）還在，但網站已經沒有連結過去（2026-12-22）。
+- **選填的外部模型鏡像與 CSP 設定**：
+  - 建置期可設 `MODEL_BASE_URL=https://models.example.com`（由 `web/scripts/fetch-model.mjs` 讀取，只接受不含帳密、查詢字串或 `#` 的 `https://` 網址；抓取或校驗失敗會自動退回 GitHub Releases）。
+  - 瀏覽器執行期可於建置時設 `VITE_MODEL_BASE_URL=https://models.example.com`（由 `web/src/lib/sense/store.ts` 讀取，同樣只接受乾淨的 `https://` 網址；失敗自動退回同源 `/listen/<version>/`，且快取鍵固定正規化為本地路徑以支援跨來源續傳）。
+  - `web/public/_headers` 的 `Content-Security-Policy` `connect-src` 預設未放行外部鏡像網域。若真的啟用例如 `https://models.example.com`，需同步把該 origin 加進 `connect-src`（否則瀏覽器會擋下跨來源請求並自動退回同源 `/listen/<version>/`）。
 
 ## 字幕在「0 到 100」後製產線裡的位置（Leon 2026-12-22 定的方向）
 
@@ -684,7 +688,7 @@ CCY 長影片改成「邊聽邊寫」（`pipeline/compose.ts`）：把聲音（�
 
 ### 「Premiere 面板 → 網頁改字幕 → 放回」（2026-12-25 收尾時留下的）
 
-網站到 PR 78、面板 0.10.10 都上線了。怎麼走、為什麼這樣設計，看 Premiere 面板的 `docs/HANDOFF.md`「『上字幕』收成一條路」。
+網站已更新至 PR 92（另補上行數棘輪收緊、模型下載腳本補強、冷啟動測試輪詢放寬與清單用詞統一），面板 0.10.10。怎麼走、為什麼這樣設計，看 Premiere 面板的 `docs/HANDOFF.md`「『上字幕』收成一條路」。
 
 **還沒在真的 Premiere 試過**（只用假的 Premiere 和真的 Chrome 走過，步驟在 Premiere 面板的 `docs/TRIAL.md` 第 9 步）：
 
@@ -697,8 +701,8 @@ CCY 長影片改成「邊聽邊寫」（`pipeline/compose.ts`）：把聲音（�
 
 - 網站：太長的一句，一按就直接切成兩句。
 - 網站：播放中的「暫停」不要用主按鈕的紫色。
-- 網站：清單分頁的「要你確認」改成「要你看」，和「看一遍」同一個說法；「交片前檢查」換成一看就懂的說法。
-- 網站：紀錄裡從 Premiere 來的那幾份，不要放「打開繼續」（面板那邊可能已經收掉了）。
+- ~~網站：清單分頁的「要你確認」改成「要你看」，和「看一遍」同一個說法；「交片前檢查」換成一看就懂的說法。~~（已改為「要你看」與「自動檢查」）
+- 網站：紀錄裡從 Premiere 來的那幾份，不要放「打開繼續」（面板那邊可能已經收掉了）。目前 `HistoryEntry`／`TranscribeData` 尚未記錄明確的外部面板來源標記（`premiere: true` 只存在於進行中的 `PaidWork`），且 `leavePremiere` 依賴從紀錄接回，因此暫不更動 `History.tsx`。
 - 網站：看過的地方在時間軸塗色，看得出看到哪裡。
 - 網站：做字幕頁的黃色框下面加一句「用 Premiere 面板可以免費做」。
 - 面板：「其他做法」裡和主按鈕一樣的那顆拿掉；日文、韓文的選單寫「要先登入 Audit」。

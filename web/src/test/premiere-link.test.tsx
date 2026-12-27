@@ -893,7 +893,7 @@ describe("從 Premiere 打開", () => {
       await wait(() => button(/複製(一次)?，打開 Claude/).length === 1);
     };
 
-    it("再聽一遍 → 複製 → 貼回來：字換掉、沒把握的列在「要你確認」、放回去的是改好的", async () => {
+    it("再聽一遍 → 複製 → 貼回來：字換掉、沒把握的列在「要你看」、放回去的是改好的", async () => {
       panel.job = { ...JOB, names: "Zaza、小胖", topic: "夜市", words: [...say("今天我們去夜市吃飯", 0), ...say("什麼都好吃", 5)] };
       ear.heard = [...say("今天我們去爺市吃飯", 0), ...say("什麼都好吃", 5)];
       await ready();
