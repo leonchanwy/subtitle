@@ -433,6 +433,26 @@ describe("命令列跑一次", () => {
       expect(JSON.parse(t.written["r.json"]).settings.services.composer.model).toBe("gemini-helium");
     });
 
+    it("--episode-notes 整份文字稿送給寫字幕的模型，不寫進結果檔；分步、檔案不在時說清楚", async () => {
+      const files = { "稿.txt": "M- 小明\n\nM\t去夜市吃蚵仔煎\n" };
+      const run = async (args: string[]) => {
+        const ff = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼" });
+        const t = only(ff.fetch, files);
+        const code = await main(["片.mp4", ...args, "--out", "r.json"], t.io);
+        return { code, t, asked: ff.calls.filter((c) => c.url.endsWith("/v1/responses")).map((c) => JSON.stringify(c.body)).join("") };
+      };
+      const a = await run(["--episode-notes", "稿.txt"]);
+      expect(a.code).toBe(0);
+      expect(a.asked).toContain("<notes>\\nM- 小明\\nM 去夜市吃蚵仔煎\\n</notes>");
+      expect(a.t.written["r.json"]).not.toContain("蚵仔煎");
+      expect(JSON.parse(a.t.written["r.json"]).settings.episodeNotesChars).toBe(15);
+      const b = await run([]);
+      expect(b.asked).not.toContain("<notes>");
+      expect(b.t.written["r.json"]).not.toContain("episodeNotesChars");
+      expect((await run(["--episode-notes", "沒有.txt"])).code).toBe(1);
+      expect(parseArgs(["片.mp4", "--plan", "steps", "--episode-notes", "稿.txt"]).ok).toBe(false);
+    });
+
     it("--reuse --rejudge 重寫一次不用再付轉錄費；--reread 用在一次寫好的結果檔會說明", async () => {
       const first = fakeFetch({ main: MAIN, second: SECOND, third: () => "你要吃什麼" });
       const one = only(first.fetch);

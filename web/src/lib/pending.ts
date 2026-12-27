@@ -47,6 +47,8 @@ export type RunSetup = {
   second: { id: ProviderId; model: string } | null;
   third: boolean;
   listenBy: "openai" | "gemini" | null;
+  /** 這集的文字稿，整份：給付費 AI 寫字幕時看。換了就要重寫；接著做時照原本那份，才不會重付 */
+  notes?: string;
 };
 
 /** 腳本摘要：重新請 AI 摘要會寫得不一樣，所以用過的要留著 */

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TARGET_SAMPLE_RATE } from "../lib/audio";
-import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, formatEntryLine, glossaryRules, parseGlossaryFile, defaultGlossary, glossaryEntries } from "../lib/glossary";
+import { type Glossary, type GlossaryEntry, GROUPS, episodeNames, glossaryRules, defaultGlossary, glossaryEntries } from "../lib/glossary";
 import { type KeySet, MissingKeyError, type RunDeps, createDeps, estimateRun, type FlowPlan, PLAN_LABEL, pickPlan } from "../lib/pipeline/deps";
 import { type PipelineInput, type PipelineRun, expandTranscript, finishLines, runPipeline } from "../lib/pipeline/run";
 import { readThrough } from "../lib/pipeline/readthrough";
@@ -22,7 +22,6 @@ import { type PresetId, PRESET_IDS, basePreset, writingOf, wordingRules, getPres
 import { type TimeRange, formatClock, parseRanges } from "../lib/ranges";
 import { runSummary } from "../lib/pipeline/runResult";
 import { runReportMarkdown } from "../lib/runScore";
-import { parseNameList } from "../lib/score";
 import {
   type ScriptAiProvider,
   type ScriptAiResult,
@@ -43,13 +42,18 @@ import { llmCost, lockedTranslateCost, translateLinesCost, readCostFor } from ".
 import { DEFAULT_TRANSLATE_MODEL, setClientOverridesForTests } from "../lib/llm";
 import { defaultLanguage } from "../lib/lang";
 import type { LineRecord, RunResult } from "../lib/pipeline/types";
+import { glossaryFromFile, readEpisodeNotes } from "./episodeFiles";
 import { judgeFiles, loadOpenCc } from "./judgeCli";
+
+export { glossaryFromFile };
 
 export const RUN_USAGE = `用法：node web/scripts/run-pipeline.mjs 音訊或影片檔 [選項]
 
   --ranges "9:00-11:00,23:20-26:20"   只跑這幾段（不給就整集）
   --glossary 名詞檔.json 或 .csv        Audit 網頁版匯出的專有名詞檔
   --script 腳本.txt／.md／.docx        這集的腳本（只抽名詞和摘要，不會照腳本改字幕）
+  --episode-notes 文字稿.txt／.md／.docx 這集的剪輯腳本或現場文字稿，整份給寫字幕的模型看，猜聽錯的字用
+                                        （最準確、平衡才有；不寫進結果檔）
   --plan best                           怎麼定案（CCY 長影片預設 best；缺 key 時自動換）：
                                         best  最準確：兩家轉錄，GPT-6.3 Astra 聽著聲音直接寫出全中文版
                                         saver 平衡：價錢約三分之一，只用主稿，Gemini 聽著聲音直接寫出全中文版
@@ -88,6 +92,7 @@ export type CliArgs = {
   glossary: string | null;
   script: string | null;
   organizeScript: boolean;
+  episodeNotes: string | null;
   names: string | null;
   budget: number;
   dryRun: boolean;
@@ -127,7 +132,7 @@ export const DEFAULT_BUDGET = 3;
 const LANGS = ["zh+ms", "zh", "ms", "en", ""];
 
 export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: false; error: string; help?: boolean } {
-  const a: Omit<CliArgs, "input"> = { writing: null, ranges: null, glossary: null, script: null, organizeScript: false, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "auto", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
+  const a: Omit<CliArgs, "input"> = { writing: null, ranges: null, glossary: null, script: null, organizeScript: false, episodeNotes: null, names: null, budget: DEFAULT_BUDGET, dryRun: false, out: null, score: null, srt: null, preset: "ccy-long", language: "auto", main: "elevenlabs", noSecond: false, noThird: false, noJudge: false, envFile: null, reuse: null, rejudge: false, thirdDiverge: false, noListen: false, listener: null, listenThinking: null, judgeEffort: null, translate: null, keep: false, reread: false, plan: null, flex: false };
   const files: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
@@ -153,6 +158,9 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
           break;
         case "--organize-script":
           a.organizeScript = true;
+          break;
+        case "--episode-notes":
+          a.episodeNotes = val("文字稿檔");
           break;
         case "--names":
           a.names = val("人名或人名檔");
@@ -276,6 +284,7 @@ export function parseArgs(argv: string[]): { ok: true; args: CliArgs } | { ok: f
   const stepsOnly = [a.noJudge && "--no-judge", a.noListen && "--no-listen", a.listener && "--listener", a.judgeEffort && !a.reread && "--judge-effort", a.thirdDiverge && "--third-diverge"].filter(Boolean);
   if (stepsOnly.length && a.plan && a.plan !== "steps") return { ok: false, error: `${stepsOnly.join("、")} 只能和 --plan steps 一起用` };
   if (stepsOnly.length) a.plan = "steps";
+  if (a.episodeNotes && (a.plan === "steps" || a.keep || a.reread)) return { ok: false, error: "--episode-notes 只有一次寫定稿（--plan best 或 saver）用得到" };
   if (a.ranges) {
     const r = parseRanges(a.ranges);
     if (r.errors.length) return { ok: false, error: r.errors.join(" ") };
@@ -493,19 +502,6 @@ export type EpisodeContext = {
 
 /** 讀好的名詞檔、這集人名、腳本（還沒組成這集的名詞） */
 export type EpisodeInputs = { glossary: Glossary; entries: GlossaryEntry[]; names: string[]; script: ScriptState | null; notes: string[] };
-
-/** 名詞檔（Audit 網頁版匯出的 JSON 或 CSV）轉成名詞表；讀不懂的格式退回只讀人名欄 */
-export function glossaryFromFile(text: string): { glossary: Glossary; entries: GlossaryEntry[]; note?: string } {
-  const p = parseGlossaryFile(text);
-  const glossary = Object.fromEntries(GROUPS.map((g) => [g, ""])) as Glossary;
-  if (p.error || !p.entries.length) {
-    const forms = parseNameList(text).flatMap((n) => n.forms);
-    glossary.people = forms.join("\n");
-    return { glossary, entries: forms.map((zh) => ({ group: "people", zh, ms: "", misheard: [] })), note: `名詞檔不是 Audit 網頁版匯出的格式${p.error ? `（${p.error}）` : ""}，只讀了 ${forms.length} 個名字。` };
-  }
-  for (const g of GROUPS) glossary[g] = p.entries.filter((e) => e.group === g).map((e) => formatEntryLine(e)).join("\n");
-  return { glossary, entries: p.entries, ...(p.skipped.length ? { note: `名詞檔有 ${p.skipped.length} 行沒有讀進來。` } : {}) };
-}
 
 /** 讀名詞檔、這集人名、腳本（腳本只用程式抽詞，不花錢） */
 export async function loadEpisodeInputs(a: Pick<CliArgs, "glossary" | "script" | "names"> & { preset?: PresetId }, read: (p: string) => Uint8Array, exists: (p: string) => boolean): Promise<EpisodeInputs> {
@@ -740,7 +736,8 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
 
     const inputs = await loadEpisodeInputs(a, io.readBytes, io.exists);
     let ctx = contextFrom(inputs);
-    for (const n of ctx.notes) say(n);
+    const episodeNotes = a.episodeNotes ? await readEpisodeNotes(a.episodeNotes, io) : "";
+    for (const n of [...(episodeNotes ? [`這集的文字稿 ${episodeNotes.length.toLocaleString("en-US")} 個字，給寫字幕的模型看。`] : []), ...ctx.notes]) say(n);
     say(`這集人名 ${ctx.names.length} 個、名詞 ${ctx.terms.length} 個${ctx.scriptSummary ? "、有腳本摘要" : ""}`);
 
     // AI 整理腳本：開始前先決定用哪一家、算進預估；--dry-run 不呼叫
@@ -754,6 +751,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
     // 各家服務（缺 key 照網站退回）
     const picked = pickPlan(keys, { want: a.plan });
     if (picked.note) say(picked.note);
+    if (episodeNotes && picked.plan === "steps") throw new Error("分步的流程用不到文字稿：請補 OpenAI 或 Gemini 的 key，或拿掉 --episode-notes");
     // CCY 的寫法寫好就是全中文版；一般寫法寫的是原文，要全中文版還是得翻
     const composing = picked.plan !== "steps" && (a.writing ?? writingOf(basePreset(a.preset))) !== "general";
     const choice = { plan: picked.plan, main: a.main, noSecond: a.noSecond, noThird: a.noThird, noJudge: a.noJudge, language: a.language, terms: ctx.terms, thirdDiverge: a.thirdDiverge, noListen: a.noListen, aiBreaks: !!basePreset(a.preset).aiBreaks, ...(a.flex ? { flex: true } : {}), ...(a.listener ? { listener: a.listener } : {}), ...(a.listenThinking ? { listenThinking: a.listenThinking } : {}), ...(a.judgeEffort ? { judgeEffort: a.judgeEffort } : {}) };
@@ -883,7 +881,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
 
     // --rejudge 沿用結果檔裡的第三家和重聽；結果檔裡沒有的那一家還是要跑、要算錢
     const hasHeard = (s: "third" | "fourth") => !!reused && a.rejudge && reused.lines.some((l) => l.candidates.some((c) => c.source === s));
-    const est = estimateRun({ duration, ranges, reuse: { main: !!reused, second: !!reused?.second, third: hasHeard("third"), heard: hasHeard("fourth") } }, deps);
+    const est = estimateRun({ duration, ranges, reuse: { main: !!reused, second: !!reused?.second, third: hasHeard("third"), heard: hasHeard("fourth") }, notesChars: episodeNotes.length }, deps);
     if (translate) est.parts.push({ stage: translate === "zh" ? "translate-zh" : "translate-ms", label: `${translate === "zh" ? "全中文版" : "中文行和馬來文行"} ${DEFAULT_TRANSLATE_MODEL}`, usd: lockedTranslateCost(est.minutes, translate, DEFAULT_TRANSLATE_MODEL) });
     est.total = est.parts.reduce((s, p) => s + (p.usd ?? 0), 0);
     const estTotal = est.total + (scriptEst ?? 0);
@@ -952,6 +950,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
       writing: a.writing ?? writingOf(preset),
       collapseRepeats: !!preset.collapseRepeats,
       ...(ctx.scriptSummary ? { scriptSummary: ctx.scriptSummary } : {}),
+      ...(episodeNotes ? { episodeNotes } : {}),
       limits: { msMaxChars: preset.malay?.maxChars },
       mixed,
       toTraditional: !!toTraditional,
@@ -966,6 +965,7 @@ export async function main(argv: string[], io: CliIo = nodeIo()): Promise<number
         names: ctx.scoreNames,
         ...(ctx.scriptSummary ? { scriptSummaryBy: ctx.scriptSummaryBy ?? "program" } : {}),
         ...(a.organizeScript ? { organizeScript: true } : {}),
+        ...(episodeNotes ? { episodeNotesChars: episodeNotes.length } : {}),
         rangesText: a.ranges ?? "",
         cli: true,
         ...(a.reuse ? { reusedTranscripts: true } : {}),

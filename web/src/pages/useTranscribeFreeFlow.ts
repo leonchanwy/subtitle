@@ -125,6 +125,7 @@ export type FreeFlowArgs = {
   runNew: (f: File, pcm: Float32Array, ctrl: AbortController, s: RunSetup, prior: Prior | null, keep?: KeepDraft) => Promise<boolean>;
   freeOutput: Output;
   notesFor: (output: Output) => Premiere["session"]["notes"] | undefined;
+  paidNotes: (p: FlowPlan, output: Output) => string | undefined;
   clearRename: () => void;
   setRenamed: Dispatch<SetStateAction<{ cues: ProofCue[] } | undefined>>;
   onCues: (next: ProofCue[]) => void;
@@ -144,7 +145,7 @@ export function useTranscribeFreeFlow(a: FreeFlowArgs) {
   /** 免費的：這台 Mac 聽的（面板給的）加瀏覽器再聽的一份，請訂閱的 Claude 寫。設定照畫面，走付費版同一條路。 */
   async function freeJob(two: ChunkResult): Promise<{ input: FreeInput; ears: FreeEars; output: Output }> {
     const output = a.freeOutput;
-    const s: RunSetup = { ...a.makeSetup(), output, preset: presetFor(a.preset, output), second: null, third: false, listenBy: null, ranges: null, rangesText: "" };
+    const s: RunSetup = { ...a.makeSetup(), output, preset: presetFor(a.preset, output), second: null, third: false, listenBy: null, ranges: null, rangesText: "", notes: undefined };
     const [toTrad, transcriptTraditional] = await Promise.all([loadTraditionalConverter().catch(() => undefined), s.toTraditional ? loadTranscriptTraditional().catch(() => undefined) : undefined]);
     const summary: RunSummary = { text: a.script?.summary ?? "", by: a.script?.summaryBy ?? "program" };
     return {
@@ -219,7 +220,7 @@ export function useTranscribeFreeFlow(a: FreeFlowArgs) {
       main: { id: "elevenlabs", model: elevenModel, label: eleven.short },
       third: { id: "openai", model: GPT_TRANSCRIBE_MODEL, label: "GPT Transcribe", share: 1 },
       opus: false,
-      composer: { model: COMPOSE_PLANS.best.model, label: `邊聽邊寫（${COMPOSE_PLANS.best.label}）` },
+      composer: { model: COMPOSE_PLANS.best.model, label: `邊聽邊寫（${COMPOSE_PLANS.best.label}）`, notesChars: a.paidNotes("best", a.freeOutput)?.length },
       terms: a.sttTerms.length > 0,
     });
     const parts = e.parts.filter((_, i) => !(i === 0 && paidFor.main) && !(i === 1 && paidFor.third));
@@ -259,7 +260,7 @@ export function useTranscribeFreeFlow(a: FreeFlowArgs) {
     void askNotify();
     const output: Output = a.out.kind === "to" ? { kind: "zh" } : a.out;
     const base = a.makeSetup();
-    const s: RunSetup = { ...base, output, preset: presetFor(a.preset, output), plan: "best", wait: "now", flex: false, budget: null, language: base.language === "zh" ? defaultLanguage(a.presetId) : base.language, main: { id: "elevenlabs", model: elevenModel }, second: null, third: true, listenBy: null, ranges: null, rangesText: "" };
+    const s: RunSetup = { ...base, output, preset: presetFor(a.preset, output), plan: "best", wait: "now", flex: false, budget: null, language: base.language === "zh" ? defaultLanguage(a.presetId) : base.language, main: { id: "elevenlabs", model: elevenModel }, second: null, third: true, listenBy: null, ranges: null, rangesText: "", notes: a.paidNotes("best", output) };
     const ctrl = new AbortController();
     abort.current = ctrl;
     setFulling(true);
@@ -393,7 +394,7 @@ export function useTranscribeFreeFlow(a: FreeFlowArgs) {
       const pairs = variantPairs(ran.variants);
       const writing = a.zhMain ? ((a.runMeta?.settings.writing as "ccy" | "zh" | undefined) ?? "ccy") : "general";
       const outRes = await composer.run(a.episode.lines, {
-        pcm, only: a.unwritten, terms: a.sttTerms, scriptSummary: a.script?.summary || a.episode.scriptSummary,
+        pcm, only: a.unwritten, terms: a.sttTerms, scriptSummary: a.script?.summary || a.episode.scriptSummary, notes: a.paidNotes(a.composeWith.plan, a.out),
         background: judgeBackground({ show: a.show, topic: a.topic, extraPrompt: a.extraPrompt, writing }),
         toTraditional: writing === "ccy" || (a.toTraditional && (a.mixed || canTraditional(a.episode.lines.map((l) => l.source).join("")))) ? tt : undefined,
         ...(writing !== "ccy" ? { writing, punct: a.runSeg?.punct ?? ran.punct, style: wordingRules(ran) } : {}),

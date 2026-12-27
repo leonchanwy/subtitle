@@ -1,5 +1,5 @@
-// 這集的剪輯腳本或現場文字稿：人邊聽邊打的大意。給訂閱的 Claude 猜聽錯的字用（compose.ts 的 episodeNotes）。
-// 從 Premiere 來的由面板從這一集的 Drive 資料夾帶來；沒帶來、帶錯集可以自己貼，或不給 Claude 看。不進紀錄（裡面有沒剪進去的話）。
+// 這集的剪輯腳本或現場文字稿：人邊聽邊打的大意。給寫字幕的 AI（訂閱的 Claude、付費的「最準確」）猜聽錯的字用（compose.ts 的 episodeNotes）。
+// 從 Premiere 來的由面板從這一集的 Drive 資料夾帶來；沒帶來、帶錯集可以自己貼，或不給 AI 看。不進紀錄（裡面有沒剪進去的話）。
 
 /** title 是文件的名字；自己貼的沒有 */
 export type EpisodeNotes = { title: string; text: string };

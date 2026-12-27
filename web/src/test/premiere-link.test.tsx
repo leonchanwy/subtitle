@@ -1830,6 +1830,16 @@ describe("從 Premiere 打開", () => {
           expect((await listHistory())[0].service).toBe("ElevenLabs ＋ 付費 AI 邊聽邊寫");
         });
 
+        it("面板帶來的剪輯腳本，付費的也看得到；按之前就說會傳給 OpenAI", async () => {
+          panel.job = { ...JOB, notes: { title: "夜市 剪輯腳本", text: "F 夜市的蚵仔煎" } };
+          await openWays();
+          await wait(() => fullButton().length === 1);
+          expect(text()).toContain("文字稿會傳給 OpenAI");
+          await press(fullButton()[0]);
+          await wait(() => text().includes("付費 AI 寫好了"), 9000);
+          expect(JSON.stringify(last)).toContain("<notes>\\nF 夜市的蚵仔煎");
+        });
+
         it("在面板按的是付費的：一打開就開始，不用再按一次；重新整理不會又花一次；免費的不會同時跑", async () => {
           panel.job = { ...JOB, way: "paid" };
           await open();

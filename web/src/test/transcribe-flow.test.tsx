@@ -52,6 +52,7 @@ beforeEach(async () => {
   localStorage.removeItem("atsub.flex");
   localStorage.removeItem("atsub.output.ccy-long");
   localStorage.removeItem("atsub.output.long");
+  localStorage.removeItem("atsub.notesPicked");
 });
 afterEach(async () => {
   act(() => root.unmount());
@@ -218,6 +219,13 @@ async function toStep3Closed() {
   });
   await wait(() => !!container.querySelector(".drop.has-file"));
   await setValue(container.querySelector<HTMLInputElement>('input[aria-label="這一集的人名"]')!, "Amira, Kenji");
+}
+
+/** 「準備」頁貼這一集的文字稿 */
+async function pasteNotes(words: string) {
+  await clickText("貼上來");
+  await setValue(container.querySelector<HTMLTextAreaElement>(".ep-notes textarea")!, words);
+  await clickText("用這份");
 }
 
 async function lastBlobText(): Promise<string> {
@@ -422,6 +430,47 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(await lastBlobText()).toContain("kau nak makan apa");
   }, 30000);
 
+  it("貼了這一集的文字稿：最準確整份給 AI 看、算進費用，不寫進結果檔；平衡的不給；換影片不會帶過去", async () => {
+    const calls = mockApis();
+    const asked: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (u: RequestInfo | URL, init?: RequestInit) => {
+      if (String(u).endsWith("/v1/responses")) asked.push(String(init!.body));
+      return real(u, init);
+    }) as typeof fetch;
+    await toStep3();
+    const price = () => Number(/US\$([\d.]+)/.exec(container.querySelector(".setup-line strong")!.textContent!)![1]);
+    await pasteNotes("A- Amira\nA\t去夜市吃蚵仔煎\n" + "字".repeat(20_000));
+    expect(container.textContent).toContain("OpenAI 會一起看你貼的文字稿");
+    await act(async () => card("平衡").click());
+    expect(container.querySelector(".ep-notes")).toBeNull();
+    await act(async () => card("最準確").click());
+    expect(container.textContent).toContain("OpenAI 會一起看你貼的文字稿");
+    await clickText("開始做字幕");
+    await wait(() => !!container.querySelector(".cue-list"), 15000);
+    expect(calls.compose).toHaveLength(1);
+    expect(asked[0]).toContain("<notes>\\nA- Amira\\nA 去夜市吃蚵仔煎");
+    await wait(() => !!loadWork()?.episode, 3000);
+    expect(JSON.stringify(loadWork())).not.toContain("蚵仔煎");
+    // 拿掉再重寫：不用重新轉錄，也不再給它看
+    await clickText("回到準備");
+    const withNotes = price();
+    await clickText("不是這一集？拿掉");
+    expect(price()).toBeLessThan(withNotes);
+    await clickText("只重寫字幕");
+    await wait(() => calls.compose.length === 2 && !!container.querySelector(".cue-list"), 15000);
+    expect(asked[1]).not.toContain("<notes>");
+    expect(calls.eleven).toHaveLength(1);
+    await clickText("回到準備");
+    await pasteNotes("上一集的稿");
+    const input = container.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: [new File(["yy"], "別集.mp4", { type: "video/mp4", lastModified: 9 })], configurable: true });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await wait(() => container.textContent!.includes("有這一集的剪輯腳本或現場文字稿？"));
+  }, 40000);
+
   it("平衡：只用主稿和 Gemini，不問對照和第三家；選擇記在瀏覽器", async () => {
     const calls = mockApis();
     await toStep3();
@@ -620,6 +669,22 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
       await act(async () => new Promise((r) => later(r, 100)));
       expect(await loadPendings()).toEqual([]);
       localStorage.removeItem("atsub.glossary.ccy-long");
+    }, 40000);
+
+    it("貼過文字稿：關掉分頁再回來，照原本那一份接著拿，不會重送", async () => {
+      const calls = waiting();
+      await toStep3();
+      await pasteNotes("A- Amira 去夜市");
+      await clickText("開始做字幕");
+      await wait(() => container.textContent!.includes("也可以關掉分頁"), 15000);
+      act(() => root.unmount());
+      expect((await loadPendings())[0].setup.notes).toBe("A- Amira 去夜市");
+      localStorage.removeItem("atsub.notesPicked");
+      ready = true;
+      await reopen();
+      await pick(RESUME, ep());
+      await wait(() => !!container.querySelector(".cue-list"), 15000);
+      expect([calls.eleven.length, posts]).toEqual([1, 1]);
     }, 40000);
 
     it("切到別頁：背景跑完、存好，不把人拉回來；回來就看到字幕", async () => {
