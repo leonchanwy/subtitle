@@ -872,14 +872,6 @@ export function segmentSpans(words: Word[], o: SegmentOptions, protect: string[]
   return finishTimes(cues, o);
 }
 
-/** 整句時間（沒有逐字時間的服務）：只清理文字和時間 */
-export function segmentSegments(segs: { text: string; start: number; end: number }[], o: SegmentOptions): Cue[] {
-  return finishTimes(
-    segs.map((s) => ({ start: s.start, end: s.end, text: cleanText(s.text, o.punct) })).filter((c) => c.text),
-    o,
-  );
-}
-
 /** 最短時間、補空檔、不重疊 */
 export function finishTimes<T extends Cue>(cues: T[], o: Pick<SegmentOptions, "minDuration" | "fillGap"> & { maxDuration?: number }): T[] {
   const out = [...cues].sort((a, b) => a.start - b.start).map((c) => ({ ...c }));
@@ -948,21 +940,6 @@ export function parseSrtTime(t: string): number {
   const m = t.trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);
   if (!m) return 0;
   return +m[1] * 3600 + +m[2] * 60 + +m[3] + +m[4].padEnd(3, "0").slice(0, 3) / 1000;
-}
-
-/** 把 AI 斷好的句子（SrtItem）套上 preset 的標點和時間規則 */
-export function finishAlignedCues(items: { start: string; end: string; text: string }[], o: SegmentOptions): Cue[] {
-  return finishTimes(
-    items.map((i) => ({ start: parseSrtTime(i.start), end: parseSrtTime(i.end), text: cleanText(i.text, o.punct) })).filter((c) => c.text),
-    o,
-  );
-}
-
-/** 把轉錄結果轉成 ExactSub 對齊用的格式 */
-export function toAlignRaw(result: { words: Word[]; segments: { text: string; start: number; end: number }[]; text: string }): Record<string, unknown> {
-  const words = result.words.length ? result.words : wordsFromSegments(result.segments);
-  const last = words[words.length - 1];
-  return { text: result.text || words.map((w) => w.text).join(""), words: words.map((w) => ({ text: w.text, start: w.start, end: w.end })), audio_duration: last ? last.end : null };
 }
 
 /** 合併兩句。all 是整份字幕：第二行接起來時看大小寫用 */

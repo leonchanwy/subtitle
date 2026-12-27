@@ -1,24 +1,9 @@
 // ExactSub 精準字幕：ElevenLabs Scribe 的逐字時間戳 + OpenAI 語意斷句，再把兩者對齊。
 // 純邏輯部分逐行照 exactsub_generator.py 搬過來，測試用 Python 版的輸出逐字比對（test/exactsub.test.ts）。
 import { loadTranscriptTraditional } from "./zhConvert";
-import { openaiClient } from "./llm";
 
 // ---------- 常數（和 Python 版相同） ----------
 
-export const SCRIBE_MODELS = [
-  { id: "scribe_v3", label: "Scribe v3（最新）" },
-  { id: "scribe_v2", label: "Scribe v2（舊版預設）" },
-];
-export const OPENAI_MODELS = [
-  { id: "gpt-4.1", label: "GPT-4.1（預設）" },
-  { id: "gpt-4.1-mini", label: "GPT-4.1 mini" },
-  { id: "gpt-5.2", label: "GPT-5.2" },
-  { id: "gpt-5-mini", label: "GPT-5-mini" },
-];
-export const REASONING_OPTIONS: Record<string, string[]> = {
-  "gpt-5.2": ["none", "low", "medium", "high", "xhigh"],
-  "gpt-5-mini": ["minimal", "low", "medium", "high"],
-};
 export const LANGUAGE_OPTIONS = [
   { code: "auto", label: "自動偵測" },
   { code: "zho", label: "中文" },
@@ -26,13 +11,6 @@ export const LANGUAGE_OPTIONS = [
   { code: "jpn", label: "日文" },
   { code: "kor", label: "韓文" },
   { code: "yue", label: "粵語" },
-];
-export const TRANSLATION_OPTIONS = [
-  { value: "source", label: "不翻譯（原文）" },
-  { value: "繁體中文", label: "繁體中文" },
-  { value: "英文", label: "英文" },
-  { value: "日文", label: "日文" },
-  { value: "馬來文", label: "馬來文" },
 ];
 
 export const MODEL_PRICING: Record<string, { input: number; output: number } | null> = {
@@ -528,108 +506,7 @@ export async function transcribeWithScribe(file: Blob, fileName: string, o: Scri
   }
 }
 
-export async function validateElevenLabsKey(apiKey: string, fetchImpl: typeof fetch = fetch): Promise<string> {
-  try {
-    const r = await fetchImpl("https://api.elevenlabs.io/v1/user/subscription", { headers: { "xi-api-key": apiKey } });
-    if (r.status === 401) return "❌ ElevenLabs：API Key 無效";
-    if (!r.ok) return `❌ ElevenLabs：API 錯誤 ${r.status}`;
-    const d = (await r.json()) as Json;
-    const used = Number(d.character_count) || 0;
-    const limit = Number(d.character_limit) || 0;
-    return `✅ ElevenLabs：${String(d.tier ?? "unknown")}，剩餘 ${Math.max(0, limit - used).toLocaleString()} 字元額度`;
-  } catch {
-    return "❌ ElevenLabs：連不到（可能是網路或瀏覽器限制）";
-  }
-}
-
-export async function validateOpenAIKey(apiKey: string): Promise<string> {
-  try {
-    await openaiClient(apiKey).models.list();
-    return "✅ OpenAI：API Key 有效";
-  } catch (e) {
-    const s = (e as { status?: number })?.status;
-    return s === 401 ? "❌ OpenAI：API Key 無效" : `❌ OpenAI：${String((e as Error)?.message ?? e).slice(0, 120)}`;
-  }
-}
-
 type SegCaller = (model: string, systemPrompt: string, text: string, reasoningEffort: string | null) => Promise<{ lines: string[]; usage: Usage }>;
-
-const isGpt5 = (m: string) => m.startsWith("gpt-5");
-
-/** 和 Python 版 call_llm_segmentation 相同：json_schema → json_object → 純文字，三層退路 */
-export function makeSegCaller(apiKey: string, log: Logger, signal?: AbortSignal): SegCaller {
-  const client = openaiClient(apiKey);
-  return async (model, systemPrompt, text, reasoningEffort) => {
-    const usage: Usage = { input_tokens: 0, output_tokens: 0 };
-    const addUsage = (u: { input_tokens?: number; output_tokens?: number } | null | undefined) => {
-      usage.input_tokens += u?.input_tokens ?? 0;
-      usage.output_tokens += u?.output_tokens ?? 0;
-    };
-    const base = (format: unknown) => {
-      const p: Json = {
-        model,
-        input: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: text },
-        ],
-        text: { format },
-      };
-      if (isGpt5(model)) {
-        if (reasoningEffort) p.reasoning = { effort: reasoningEffort };
-      } else p.temperature = 0;
-      return p;
-    };
-    try {
-      const r = (await client.responses.create(
-        base({ type: "json_schema", name: "segmentation_output", strict: true, schema: SEGMENTATION_SCHEMA }) as never,
-        { signal },
-      )) as { output_text: string; usage?: Usage };
-      addUsage(r.usage);
-      const lines = parseLinesFromJson(r.output_text);
-      if (lines === null) throw new Error("Responses API JSON parsing failed");
-      return { lines, usage };
-    } catch (e) {
-      if ((e as Error)?.name === "AbortError") throw e;
-      log(`Responses API 失敗，改用 JSON 模式：${String((e as Error)?.message ?? e).slice(0, 120)}`);
-      try {
-        const r = (await client.responses.create(base({ type: "json_object" }) as never, { signal })) as { output_text: string; usage?: Usage };
-        addUsage(r.usage);
-        const lines = parseLinesFromJson(r.output_text);
-        if (lines === null) throw new Error("JSON-object parsing failed");
-        return { lines, usage };
-      } catch (e2) {
-        if ((e2 as Error)?.name === "AbortError") throw e2;
-        log(`JSON 模式失敗，改用純文字：${String((e2 as Error)?.message ?? e2).slice(0, 120)}`);
-        const plain = systemPrompt.replace(/(\d+)\. 請以 JSON 格式輸出，將每行字幕放入 lines 陣列中。/, "$1. 輸出格式為純文字，行與行之間用換行符號分隔。");
-        const p: Json = {
-          model,
-          messages: [
-            { role: "system", content: plain },
-            { role: "user", content: text },
-          ],
-        };
-        if (!isGpt5(model)) p.temperature = 0;
-        const r = (await client.chat.completions.create(p as never, { signal })) as {
-          choices: { message: { content: string | null } }[];
-          usage?: { prompt_tokens: number; completion_tokens: number };
-        };
-        usage.input_tokens += r.usage?.prompt_tokens ?? 0;
-        usage.output_tokens += r.usage?.completion_tokens ?? 0;
-        const raw = (r.choices[0]?.message.content ?? "").trim().split("\n");
-        return { lines: raw.map((l) => l.trim()).filter(Boolean), usage };
-      }
-    }
-  };
-}
-
-export const SEGMENTATION_SCHEMA = {
-  type: "object",
-  properties: {
-    lines: { type: "array", description: "斷句後的字幕行陣列", items: { type: "string", description: "單行字幕文字" } },
-  },
-  required: ["lines"],
-  additionalProperties: false,
-};
 
 /** 後驗證：太長的行用更強的模型再斷一次（和 Python 版 validate_and_fix_lines 相同） */
 export async function validateAndFixLines(
@@ -683,87 +560,3 @@ export async function validateAndFixLines(
   return { lines: fixed, usage: extra };
 }
 
-export async function segmentTextWithLlm(
-  fullText: string,
-  opts: { maxChars: number; style: SubtitleStyle; extraPrompt: string; model: string; reasoningEffort: string | null; systemPrompt?: string },
-  seg: SegCaller,
-  cost: CostTracker,
-  log: Logger = () => {},
-  onBatch?: (done: number, total: number) => void,
-): Promise<string> {
-  if (!fullText || !fullText.trim()) return "";
-  const systemPrompt = opts.systemPrompt ?? buildSegmentationPrompt(opts.maxChars, opts.style, opts.extraPrompt);
-  const batches = splitTextIntoBatches(fullText.trim());
-  log(`分成 ${batches.length} 批斷句`);
-  const total: Usage = { input_tokens: 0, output_tokens: 0 };
-  const all: string[] = [];
-  for (let i = 0; i < batches.length; i++) {
-    onBatch?.(i, batches.length);
-    const r = await seg(opts.model, systemPrompt, batches[i], opts.reasoningEffort);
-    total.input_tokens += r.usage.input_tokens;
-    total.output_tokens += r.usage.output_tokens;
-    all.push(...r.lines);
-  }
-  onBatch?.(batches.length, batches.length);
-  const fixed = await validateAndFixLines(all, opts.maxChars, fullText, seg, systemPrompt, log);
-  cost.trackOpenAI(opts.model, total);
-  if (fixed.usage.input_tokens || fixed.usage.output_tokens) cost.trackOpenAI(RESEG_MODEL, fixed.usage);
-  log(`斷句完成：${fixed.lines.length} 行`);
-  return fixed.lines.join("\n");
-}
-
-/** 校正／翻譯：每批最多 40 行、3000 字，輸出行數不對就保留原文（和 Python 版相同） */
-export async function llmTransformLines(
-  lines: string[],
-  apiKey: string,
-  model: string,
-  systemPrompt: string,
-  temperature: number,
-  cost: CostTracker,
-  log: Logger = () => {},
-  signal?: AbortSignal,
-): Promise<string[]> {
-  if (!lines.length) return lines;
-  const client = openaiClient(apiKey);
-  const usage: Usage = { input_tokens: 0, output_tokens: 0 };
-  const out: string[] = [];
-  for (const batch of splitLinesIntoBatches(lines)) {
-    try {
-      const p: Json = {
-        model,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: pyJsonList("data", batch) },
-        ],
-        response_format: { type: "json_object" },
-      };
-      // Python 版對 GPT-5 也傳 temperature，會被 API 拒絕而整批保留原文；這裡不傳
-      if (!isGpt5(model)) p.temperature = temperature;
-      const r = (await client.chat.completions.create(p as never, { signal })) as {
-        choices: { message: { content: string | null } }[];
-        usage?: { prompt_tokens: number; completion_tokens: number };
-      };
-      usage.input_tokens += r.usage?.prompt_tokens ?? 0;
-      usage.output_tokens += r.usage?.completion_tokens ?? 0;
-      const parsed = parseJsonDataList(r.choices[0]?.message.content ?? "");
-      if (!parsed || parsed.length !== batch.length) {
-        log("模型回傳的行數不對，這一批保留原文");
-        out.push(...batch);
-        continue;
-      }
-      out.push(...parsed);
-    } catch (e) {
-      if ((e as Error)?.name === "AbortError") throw e;
-      log(`這一批失敗，保留原文：${String((e as Error)?.message ?? e).slice(0, 120)}`);
-      out.push(...batch);
-    }
-  }
-  if (usage.input_tokens || usage.output_tokens) cost.trackOpenAI(model, usage);
-  return out;
-}
-
-export function setSrtTexts(items: SrtItem[], lines: string[]): { items: SrtItem[]; mismatch: boolean } {
-  const n = Math.min(items.length, lines.length);
-  const out = items.map((it, i) => (i < n ? { ...it, text: lines[i] } : it));
-  return { items: out, mismatch: items.length !== lines.length };
-}

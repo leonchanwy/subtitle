@@ -43,7 +43,6 @@ export const MAX_TOKENS = 16000;
 export const TEMPERATURE = 0.1;
 export const BATCH_SIZE = 30;
 export const LANGUAGE_OPTIONS = ["繁體中文", "英文", "日文", "馬來語", "廣東話口語", "德文"];
-export const REASONING_EFFORT_OPTIONS = ["none", "minimal", "low", "medium", "high", "xhigh"];
 export { reasoningOptionsFor } from "./llm";
 const PARALLEL_WORKERS = 5;
 const CONTEXT_SIZE = 3;

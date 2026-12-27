@@ -42,7 +42,6 @@ export function anthropicClient(apiKey: string) {
 
 // claude-sonnet-4-5 已於 2026-11-30 停用，改用目前的模型
 export const CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
-export const DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5";
 /** 雙語字幕翻譯預設用 Claude Opus 5.5 */
 export const DEFAULT_TRANSLATE_MODEL = "claude-opus-5-5";
 /** 從校對好的中文寫馬來文：盲評沒有比較差，便宜約四十倍 */

@@ -20,7 +20,6 @@ export const useUnsavedTape = (session: string) =>
     },
     () => mine(session).length,
   );
-export const unsavedTape = (session: string) => mine(session).length;
 
 let opening: Promise<IDBDatabase | null> | null = null;
 function db(): Promise<IDBDatabase | null> {
