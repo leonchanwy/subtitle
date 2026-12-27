@@ -11,7 +11,6 @@ const DEFAULT_MAX_LINES = 500;
 
 const FROZEN_LIMITS: Record<string, number> = {
   "web/src/cli/runCli.ts": 1022,
-  "web/src/components.tsx": 624,
   "web/src/lib/cutscan.ts": 684,
   "web/src/lib/exactsub.ts": 769,
   "web/src/lib/glossary.ts": 534,
@@ -25,14 +24,14 @@ const FROZEN_LIMITS: Record<string, number> = {
   "web/src/lib/runScore.ts": 797,
   "web/src/lib/score.ts": 907,
   "web/src/lib/script.ts": 691,
-  "web/src/lib/transcribe.ts": 752,
+  "web/src/lib/transcribe.ts": 681,
   "web/src/lib/translator.ts": 588,
   "web/src/lib/zhms.ts": 624,
   "web/src/pages/FreeFix.tsx": 616,
   "web/src/pages/Live.tsx": 945,
   "web/src/pages/SubtitlePreview.tsx": 870,
-  "web/src/pages/Transcribe.tsx": 583,
-  "web/src/pages/Translate.tsx": 531
+  "web/src/pages/Transcribe.tsx": 582,
+  "web/src/pages/Translate.tsx": 511
 };
 
 function walk(dir: string, rel = 'web/src'): string[] {

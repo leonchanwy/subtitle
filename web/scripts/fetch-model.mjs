@@ -55,9 +55,13 @@ function sourceLabel(url) {
   }
 }
 
-/** 把錯誤訊息裡的網址遮蔽，避免路徑或查詢參數外洩進日誌 */
-function redactUrls(msg) {
-  return String(msg ?? "").replace(/https?:\/\/\S+/gi, "<url>");
+/** 把錯誤訊息裡的網址、帳密與查詢參數遮蔽，避免路徑或憑證外洩進日誌 */
+export function redactUrls(msg) {
+  return String(msg ?? "")
+    .replace(/\b[a-z][a-z0-9+.-]{0,15}:\/\/\S+/gi, "<url>")
+    .replace(/(^|[\s(['"<])\/\/[^\s/]\S*/g, "$1<url>")
+    .replace(/(^|[\s(['"<])[^\s@()[\]'"<>]+@[^\s@()[\]'"<>]+\S*/g, "$1<url>")
+    .replace(/([?&])[a-z0-9_.~%-]+=[^\s&#]*/gi, "$1<redacted>");
 }
 
 /** 從 tar 裡拿出要的檔案 */
@@ -83,22 +87,55 @@ function untar(tar, wanted) {
 }
 
 /** 系統有 bzip2 就用它（快很多），沒有才用 JS 解 */
-function bunzip(data) {
+export function bunzip(data, { spawnImpl = spawn } = {}) {
   return new Promise((resolve, reject) => {
-    const collect = (stream) => {
+    let settled = false;
+    let fellBack = false;
+    const ok = (buf) => {
+      if (settled) return;
+      settled = true;
+      resolve(buf);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const collect = (stream, onEnd) => {
       const out = [];
-      stream.on("data", (c) => out.push(c)).on("end", () => resolve(Buffer.concat(out))).on("error", reject);
+      stream.on("data", (c) => out.push(c)).on("end", () => onEnd(Buffer.concat(out))).on("error", fail);
     };
     const js = () => {
+      if (fellBack || settled) return;
+      fellBack = true;
       const s = bz2();
-      collect(s);
+      collect(s, ok);
       Readable.from((function* () { for (let i = 0; i < data.length; i += 1 << 20) yield data.subarray(i, i + (1 << 20)); })()).pipe(s);
     };
     if (process.env.NO_BZIP2) return js();
-    const p = spawn("bzip2", ["-dc"], { stdio: ["pipe", "pipe", "ignore"] });
+    const p = spawnImpl("bzip2", ["-dc"], { stdio: ["pipe", "pipe", "ignore"] });
+    let out = null;
+    let stdoutDone = false;
+    let closed = false;
+    const finish = () => {
+      if (fellBack || settled || !stdoutDone || !closed) return;
+      ok(out);
+    };
     p.on("error", js);
+    p.on("close", (code, signal) => {
+      if (fellBack) return;
+      if (code !== 0 || signal) {
+        return fail(new Error(`bzip2 解壓失敗（${signal ? `signal ${signal}` : `exit ${code}`}）`));
+      }
+      closed = true;
+      finish();
+    });
     p.on("spawn", () => {
-      collect(p.stdout);
+      collect(p.stdout, (buf) => {
+        out = buf;
+        stdoutDone = true;
+        finish();
+      });
       p.stdin.on("error", () => {});
       p.stdin.end(data);
     });

@@ -289,8 +289,8 @@ describe("只看要確認的句子", () => {
 
   it("一打開只列要確認的；顯示信心、原因和其他聽法，不用選版本，也沒有說話者", async () => {
     show(queue);
-    expect(tab("要你確認").textContent).toBe("要你確認2");
-    expect(tab("要你確認").getAttribute("aria-selected")).toBe("true");
+    expect(tab("要你看").textContent).toBe("要你看2");
+    expect(tab("要你看").getAttribute("aria-selected")).toBe("true");
     expect(texts()).toEqual(["我們去夜市", "三十塊太貴"]);
     expect(rows().map((r) => r.querySelector(".level-chip")!.textContent)).toEqual(["信心低", "信心中"]);
     expect(rows()[0].textContent).toContain("各家聽到的不同");
@@ -313,17 +313,17 @@ describe("只看要確認的句子", () => {
     expect(media().currentTime).toBeCloseTo(4, 2); // 下一句開頭往前 2 秒
     await key("KeyF");
     expect(last!.some(needsCheck)).toBe(false);
-    expect(tab("要你確認").textContent).toBe("要你確認0");
+    expect(tab("要你看").textContent).toBe("要你看0");
     await key("KeyZ", { ctrl: true });
-    expect(tab("要你確認").textContent).toBe("要你確認1");
+    expect(tab("要你看").textContent).toBe("要你看1");
   });
 
-  it("自己切到「要你確認」而且都處理完時，直接說可以下一步", async () => {
+  it("自己切到「要你看」而且都處理完時，直接說可以下一步", async () => {
     show(queue.filter((c) => !needsCheck(c)));
     // 沒有要確認的：自動看全部
     expect(tab("全部").getAttribute("aria-selected")).toBe("true");
-    await click(tab("要你確認"));
-    expect(container.querySelector(".queue-done")!.textContent).toContain("沒有要你確認的句子了");
+    await click(tab("要你看"));
+    expect(container.querySelector(".queue-done")!.textContent).toContain("沒有要看的句子了");
   });
 
   it("直接改字就算確認過：離開那一格就從清單拿掉，也記進修正紀錄", async () => {

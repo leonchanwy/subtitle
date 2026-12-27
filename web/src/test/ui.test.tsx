@@ -510,7 +510,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(container.querySelector(".heard")!.textContent).toContain("「吃飯然後回家」");
       expect(button("寫馬來文")).toBeTruthy();
       await clickText("沒問題");
-      expect(container.textContent).toContain("AI 已經處理好 2 句，沒有要你確認的句子");
+      expect(container.textContent).toContain("AI 已經處理好 2 句，沒有要看的句子");
       expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);
       // 復原：那一句又變成要確認
       await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyZ", key: "z", ctrlKey: true, bubbles: true })));
@@ -584,6 +584,7 @@ describe("CCY 長影片字幕標準", () => {
       expect(cueTexts()).toEqual(["你在說什麼", "嗯"]);
       const panel = () => container.querySelector<HTMLDetailsElement>("[data-testid=check-panel]")!;
       await wait(() => !!panel() && panel().textContent!.includes("1 句只有語助詞"));
+      expect(panel().querySelector("summary")!.textContent).toContain("自動檢查：");
       // 預設收起來
       expect(panel().open).toBe(false);
       expect(panel().textContent).toContain("馬來文由母語同事看過");

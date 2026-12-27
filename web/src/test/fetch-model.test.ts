@@ -1,11 +1,13 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { build, download, modelUrls } from "../../scripts/fetch-model.mjs";
+import { build, bunzip, download, modelUrls, redactUrls } from "../../scripts/fetch-model.mjs";
 
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
@@ -245,3 +247,96 @@ describe("fetch-model download fallback", () => {
     }
   });
 });
+
+function fakeProc() {
+  const p = new EventEmitter() as EventEmitter & { stdout: PassThrough; stdin: Writable };
+  p.stdout = new PassThrough();
+  p.stdin = new Writable({ write(_chunk, _enc, cb) { cb(); } });
+  return p;
+}
+
+describe("fetch-model redactUrls", () => {
+  it("redacts scheme URLs, scheme-relative URLs, userinfo strings, and query-string secrets", () => {
+    expect(redactUrls("fetch https://cdn.example.com/secret/path?token=LEAK1")).toBe("fetch <url>");
+    expect(redactUrls("proxy http://user:pass@cdn.example.com/p?k=LEAK2")).toBe("proxy <url>");
+    expect(redactUrls("alt ftp://files.example.com/private/demo.tar.bz2")).toBe("alt <url>");
+    expect(redactUrls("mirror //cdn.example.com/secret/demo.tar.bz2?sig=LEAK3")).toBe("mirror <url>");
+    expect(redactUrls("mirror //user:pass@cdn.example.com/secret?k=LEAK4")).toBe("mirror <url>");
+    expect(redactUrls("auth user:pass@cdn.example.com/secret?sig=LEAK5")).toBe("auth <url>");
+    expect(redactUrls("path /models/demo.tar.bz2?X-Amz-Signature=LEAK6&token=LEAK7")).toBe(
+      "path /models/demo.tar.bz2?<redacted>&<redacted>",
+    );
+    expect(redactUrls("param ?next=https://secret.example.com/tok")).toBe("param ?<redacted>");
+    expect(redactUrls("quoted (//cdn.example.com/secret?k=LEAK8)")).toBe("quoted (<url>");
+  });
+
+  it("keeps ordinary error messages intact and runs cleanly on long pathological inputs", () => {
+    expect(redactUrls("HTTP 503")).toBe("HTTP 503");
+    expect(redactUrls("壓縮檔缺少必要檔案")).toBe("壓縮檔缺少必要檔案");
+    expect(redactUrls("bzip2 解壓失敗（exit 2）")).toBe("bzip2 解壓失敗（exit 2）");
+    expect(redactUrls("failed? Retry later.")).toBe("failed? Retry later.");
+    expect(redactUrls(null)).toBe("");
+    for (const s of ["a".repeat(50_000), `?${"a".repeat(50_000)}`, "a@".repeat(25_000), "a=1&".repeat(12_500)]) {
+      const start = Date.now();
+      redactUrls(s);
+      expect(Date.now() - start).toBeLessThan(1000);
+    }
+  });
+});
+
+describe("fetch-model bunzip", () => {
+  it("rejects on corrupt input with real bzip2 non-zero exit code", async () => {
+    await expect(bunzip(Buffer.from("not-valid-bzip2"))).rejects.toThrow(/bzip2 解壓失敗（exit [1-9]\d*）/);
+  });
+
+  it("rejects when bzip2 closes with non-zero exit code or signal even after partial stdout", async () => {
+    const procCode = fakeProc();
+    const p1 = bunzip(Buffer.from("data"), { spawnImpl: (() => procCode) as never });
+    procCode.emit("spawn");
+    procCode.stdout.end(Buffer.from("partial"));
+    procCode.emit("close", 2, null);
+    await expect(p1).rejects.toThrow("bzip2 解壓失敗（exit 2）");
+
+    const procSig = fakeProc();
+    const p2 = bunzip(Buffer.from("data"), { spawnImpl: (() => procSig) as never });
+    procSig.emit("spawn");
+    procSig.emit("close", null, "SIGKILL");
+    await expect(p2).rejects.toThrow("bzip2 解壓失敗（signal SIGKILL）");
+  });
+
+  it("resolves on exit code 0 regardless of stdout end vs close order", async () => {
+    const procA = fakeProc();
+    const pA = bunzip(Buffer.from("data"), { spawnImpl: (() => procA) as never });
+    procA.emit("spawn");
+    procA.stdout.end(Buffer.from("ok-a"));
+    procA.emit("close", 0, null);
+    expect(await pA).toEqual(Buffer.from("ok-a"));
+
+    const procB = fakeProc();
+    const pB = bunzip(Buffer.from("data"), { spawnImpl: (() => procB) as never });
+    procB.emit("spawn");
+    procB.emit("close", 0, null);
+    procB.stdout.end(Buffer.from("ok-b"));
+    expect(await pB).toEqual(Buffer.from("ok-b"));
+  });
+
+  it("falls back to JS decompression when spawn emits error followed by close", async () => {
+    const proc = fakeProc();
+    const expected = Buffer.from("hello-fallback");
+    const compressed = execFileSync("bzip2", ["-c"], { input: expected });
+    const p = bunzip(compressed, { spawnImpl: (() => proc) as never });
+    proc.emit("error", Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+    proc.emit("close", -2, null);
+    expect(await p).toEqual(expected);
+  });
+
+  it("does not double-settle when error fires after non-zero close", async () => {
+    const proc = fakeProc();
+    const p = bunzip(Buffer.from("data"), { spawnImpl: (() => proc) as never });
+    proc.emit("spawn");
+    proc.emit("close", 2, null);
+    proc.emit("error", new Error("late error"));
+    await expect(p).rejects.toThrow("bzip2 解壓失敗（exit 2）");
+  });
+});
+

@@ -85,7 +85,7 @@ export function PreviewCueList({
         <div className="view-tabs" role="tablist" aria-label="看哪些句子">
           {(
             [
-              ["check", "要你確認", flaggedCount],
+              ["check", "要你看", flaggedCount],
               ["medium", "信心中等", mediumCount],
               ["all", "全部", cues.length],
             ] as const
@@ -105,7 +105,7 @@ export function PreviewCueList({
       </div>
       {!onlyMarks && view !== "all" && rows.length === 0 && (
         <p className="queue-done" role="status">
-          {view === "check" ? "沒有要你確認的句子了，可以直接下一步。" : "沒有信心中等的句子。"}
+          {view === "check" ? "沒有要看的句子了，可以直接下一步。" : "沒有信心中等的句子。"}
         </p>
       )}
       {twoRows && (

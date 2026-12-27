@@ -55,7 +55,7 @@ export default function CheckPanel({
         <span className="chev" aria-hidden>
           ›
         </span>
-        <span>交片前檢查：{summary || "可以自動檢查的項目都沒有問題"}</span>
+        <span>自動檢查：{summary || "可以自動檢查的項目都沒有問題"}</span>
       </summary>
       <div className="check-body">
         {groups.length > 0 && <p className="hint">這些是照長影片字幕標準自動找出來的，不擋下一步；{onJump ? "點一下會跳到那一句。" : "可以回到校對步驟修改。"}</p>}

@@ -66,7 +66,7 @@ export default function FreeMalay({ id, cues, presetId, glossary, people, said, 
           take={(text) => {
             const r = malayTake(id, text, cues, setup);
             if (!r.wrote && !r.check) throw new Error("這份回答對不上現在的字幕：請了之後整份換過了。請重新請 Claude 寫一次。");
-            onTake(r.cues, `寫好 ${r.wrote} 句馬來文${r.check ? `；${r.check} 句請你看一下，在「要你確認」裡` : ""}。`);
+            onTake(r.cues, `寫好 ${r.wrote} 句馬來文${r.check ? `；${r.check} 句請你看一下，在「要你看」裡` : ""}。`);
             return true;
           }}
         />

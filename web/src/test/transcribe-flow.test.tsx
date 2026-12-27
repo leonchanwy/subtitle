@@ -291,7 +291,7 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     await wait(() => !!container.querySelector(".cue-list"), 15000);
     expect(calls.openai).toHaveLength(0);
     // 沒有第三家，Opus 不能選 C：照「選了沒有的候選」處理，標成要確認；校對頁一打開只列這一句
-    expect(container.textContent).toContain("3 句，1 句要你確認");
+    expect(container.textContent).toContain("3 句，1 句要你看");
     expect(cueTexts()).toHaveLength(1);
     const showAll = () => act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".view-tab")).find((b) => b.textContent!.startsWith("全部"))!.click());
     await showAll();
