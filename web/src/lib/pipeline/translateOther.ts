@@ -1,7 +1,8 @@
 // 翻成馬來文以外的語言（馬來文有 CCY 的規則，走 translate.ts）：一批 30 句，寫進每句的第二行（LineRecord.ms，哪種語言看 Episode.to）。
 import { malayBudget } from "../checks";
 import { llmCost } from "../cost";
-import { AuthenticationError, type ApiProvider, QuotaExceededError } from "../llm";
+import { Stuck } from "../deadline";
+import { AuthenticationError, type ApiProvider, ClaudeRefusalError, QuotaExceededError } from "../llm";
 import { type OutLang, outLang } from "../output";
 import { setTranslation } from "./lock";
 import { type AskFn, askWithRetry, defaultAsk, msWritten } from "./translate";
@@ -84,7 +85,7 @@ export async function translateOther(input: LineRecord[], o: OtherOptions): Prom
   const zhGot = new Map<string, string>();
   const wantZh = (l: LineRecord) => !!o.needZh && lacksZh(l);
   const failures: OtherResult["failures"] = [];
-  let fatal: unknown = null;
+  let fatal: unknown = null; const stuck = new Stuck();
   let inTok = 0;
   let outTok = 0;
   let done = 0;
@@ -117,11 +118,12 @@ export async function translateOther(input: LineRecord[], o: OtherOptions): Prom
             if (typeof x.zh === "string" && x.zh.trim()) zhGot.set(String(x.id), x.zh.trim());
           }
           left = left.filter((l) => !got.has(l.id));
+          stuck.ok();
         }
         if (left.length) failures.push({ ids: left.map((l) => l.id), message: "模型沒有回傳這幾句" });
       } catch (e) {
         if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
-        if ((e as Error)?.name === "AbortError" || o.signal?.aborted) fatal = fatal ?? new Error("已取消");
+        fatal ??= (e as Error)?.name === "AbortError" || o.signal?.aborted ? new Error("已取消") : e instanceof ClaudeRefusalError ? null : stuck.failed(e);
         failures.push({ ids: left.filter((l) => !got.has(l.id)).map((l) => l.id), message: String((e as Error)?.message ?? e).slice(0, 200) });
       }
       o.onProgress?.(++done, batches.length);

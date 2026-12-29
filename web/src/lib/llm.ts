@@ -194,7 +194,8 @@ export function isAuthError(e: unknown): boolean {
 
 export function isCorsOrNetworkError(e: unknown): boolean {
   const s = errorText(e);
-  return s.includes("failed to fetch") || s.includes("connection error") || s.includes("networkerror");
+  // 各家瀏覽器和 SDK 的說法；最後兩個是回到一半就斷了
+  return /failed to fetch|load failed|connection error|connection to \S+ failed|network ?error|request timed out|unterminated string in json|unexpected end of json/.test(s);
 }
 
 /** 手上可能有兩三把 key：說清楚是哪一家的、是 key 錯還是錢用完，才知道去哪裡處理 */

@@ -23,3 +23,22 @@ export const TEXT_WAIT_MS = 300_000;
 
 /** 送聲音最多等多久：10 分鐘，加上用很慢的網路（每秒 60 KB）送完這一段要的時間 */
 export const uploadWaitMs = (bytes: number) => 600_000 + (bytes / 60_000) * 1000;
+
+/** 連續這麼多批都試完還是不行：對方現在就是不行。先停下來說，不要整份一批一批試完（長片要等很久）才說 */
+export class Stuck {
+  private row = 0;
+  private most: number;
+  constructor(most = 5) {
+    this.most = most;
+  }
+  ok() {
+    this.row = 0;
+  }
+  /** 又一批沒做成；到了上限就回傳要停下來的原因 */
+  failed(e: unknown): Error | null {
+    if (++this.row < this.most) return null;
+const why = String((e as Error)?.message ?? e).slice(0, 100);
+    const said = /[\u4e00-\u9fff]/.test(why) ? why : "對方現在太忙，或連不上"; // 英文原文在「每一批的狀態」裡看得到
+    return new Error(`連續 ${this.row} 批都沒做成（${said}），先停下來了，過幾分鐘再試。`);
+  }
+}
