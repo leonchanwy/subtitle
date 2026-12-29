@@ -865,16 +865,6 @@ table.cues tr:last-child td {
   font-size: 13px;
   font-weight: 600;
 }
-.hero h1 {
-  margin: 14px 0 8px;
-  font-size: clamp(28px, 4.5vw, 40px);
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-}
-/* 窄螢幕只在逗號後面換行 */
-.hero h1 span {
-  display: inline-block;
-}
 .hero p {
   margin: 0;
   max-width: 600px;
@@ -1189,11 +1179,6 @@ table.cues tr:last-child td {
   }
   .segmented button {
     flex: 1;
-  }
-}
-@media (max-width: 860px) {
-  .hero h1 {
-    font-size: 27px;
   }
 }
 table.cues th:first-child {
