@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { IconFilm, IconUpload } from "./icons";
 import { PRICES_CHECKED, aboutUsd, formatUsd, per1000Chars, srtStats } from "./lib/cost";
+import { askUrl } from "./lib/problemText";
 
 // ---------- 離開前提醒 ----------
 
@@ -279,10 +280,30 @@ export function FileDrop({
   );
 }
 
+/** 每個紅色的錯誤下面都有：打開 Claude，錯誤先填好，人自己按送出。內容按下去那一刻才讀，不會自動送 */
+function AskAboutError() {
+  return (
+    <a
+      className="ask-error"
+      href="https://claude.ai/new"
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => {
+        const box = e.currentTarget.parentElement!.cloneNode(true) as HTMLElement;
+        box.querySelector(".ask-error")?.remove();
+        e.currentTarget.href = askUrl(box.textContent ?? "");
+      }}
+    >
+      交給 Claude
+    </a>
+  );
+}
+
 export function Alert({ kind, children }: { kind: "error" | "success" | "info" | "warn"; children: ReactNode }) {
   return (
     <div className={`alert ${kind}`} role={kind === "error" || kind === "warn" ? "alert" : undefined}>
       {children}
+      {kind === "error" && <AskAboutError />}
     </div>
   );
 }
