@@ -67,6 +67,16 @@ describe("呼叫 Claude", () => {
     expect(r.lines).toEqual(lines);
     expect(r.failure).toContain("壞掉了");
   });
+  it("回答太長被截斷：不能當成沒有要改的，要寫明這一段沒讀完，前面讀好的照用", async () => {
+    let n = 0;
+    const cut = () => new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: '{"fixes":[{"id":"l400","from":"公' }], stop_reason: "max_tokens", usage: { input_tokens: 1000, output_tokens: 16000 } }), { headers: { "content-type": "application/json" } });
+    setClientOverridesForTests({ baseURL: "https://fake.test", fetch: async () => (++n === 1 ? reply([fix("l2", "公事", "攻勢")]) : cut()) });
+    const lines = Array.from({ length: 400 }, (_, i) => line(`l${i + 1}`, "我們公事也不弱"));
+    const r = await readThrough(lines, { apiKey: "sk-ant-x", terms: [] });
+    expect(r.lines[1].source).toBe("我們攻勢也不弱");
+    expect(r.failure).toContain("截斷");
+    expect(r.usage.outputTokens).toBe(16100);
+  });
   it("回覆格式不對就當作沒有要改的", () => {
     expect(parseFixes("不是 JSON")).toEqual([]);
     expect(parseFixes('{"fixes":[{"id":1}]}')).toEqual([]);

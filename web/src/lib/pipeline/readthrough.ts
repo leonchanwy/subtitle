@@ -135,6 +135,8 @@ export async function readThrough(input: LineRecord[], o: ReadContext & { apiKey
       usage.inputTokens += u.input_tokens ?? 0;
       usage.outputTokens += u.output_tokens ?? 0;
       if (res.stop_reason === "refusal") throw new Error("Claude 拒絕處理這段內容");
+      // 寫到一半的 JSON 讀不出來，parseFixes 會回空的：不能當成「沒有要改的」
+      if (res.stop_reason === "max_tokens") throw new Error("Claude 的回答太長被截斷了，這一段沒有讀完");
       const ids = new Set(batch.map((l) => l.id));
       fixes.push(...parseFixes(res.content.map((b) => (b.type === "text" ? b.text : "")).join("")).filter((f) => ids.has(f.id)));
     } catch (e) {
