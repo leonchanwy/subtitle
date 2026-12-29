@@ -2,7 +2,7 @@ import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { KeyDrawer, openKeys, useBadKeys, useKeyCount, useLeaveWarning } from "./components";
 import { ErrorBoundary, isStaleChunkError, reloadForUpdate } from "./ErrorScreen";
-import Home, { SLOGAN } from "./pages/Home";
+import Home from "./pages/Home";
 import { IconCheck, IconClapper, IconClock, IconFilm, IconFolder, IconGlobe, IconKey, IconMic, IconScissors, IconSpell, IconTextSize } from "./icons";
 import TimeSync from "./pages/TimeSync";
 import Resize from "./pages/Resize";
@@ -116,7 +116,7 @@ export default function App() {
     if (runState === "running" || (runState !== "off" && document.hidden)) return;
     // 錄音的時候標題由那一頁決定
     if (recording) return void (document.title = recording === "lost" ? "⚠ 錄音斷了 · 現場筆記" : "● 錄音中 · 現場筆記");
-    document.title = route ? `${route.label} · Audit 網頁版` : `${SLOGAN.replace("。", "")} · Audit 網頁版`;
+    document.title = route ? `${route.label} · Audit 網頁版` : "Audit 網頁版";
   }, [route, runState, recording]);
 
   const premiereName = usePremiereName();

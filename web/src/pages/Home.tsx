@@ -4,9 +4,6 @@ import { useRunState } from "../lib/busy";
 import { leftPremiere, movedPremiere } from "../lib/premiereTab";
 import { IconDownload, IconEye, IconPlay, IconUpload } from "../icons";
 
-/** 首頁的大標題，也是首頁分頁的標題（Leon 2026-12-22 定的） */
-export const SLOGAN = "影片進得來，字幕出得去，剪輯發大財。";
-
 const STEPS = [
   { icon: <IconUpload size={30} />, title: "放影片", desc: "填來賓的名字，按開始" },
   { icon: <IconEye size={30} />, title: "看一遍", desc: "邊播邊看，聽錯的直接改" },
@@ -28,11 +25,6 @@ export default function Home() {
         </Alert>
       )}
       <section className="hero">
-        <h1>
-          {SLOGAN.split(/(?<=，)/).map((s) => (
-            <span key={s}>{s}</span>
-          ))}
-        </h1>
         <ol className="hero-steps">
           {STEPS.map((s, i) => (
             <li key={s.title}>
