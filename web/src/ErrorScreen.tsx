@@ -133,7 +133,7 @@ function TellSomeone({ error }: { error: unknown }) {
           複製問題內容
         </button>
         <a className="btn" href={claudeLink(`我在用字幕網站時出了這個問題，請用白話告訴我現在可以怎麼做：\n\n${text}`).href}>
-          問 Claude
+          交給 Claude
         </a>
         <span role="status">{copied}</span>
       </div>

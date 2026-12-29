@@ -626,6 +626,13 @@ textarea {
   font-size: 14px;
   white-space: pre-wrap;
 }
+.ask-error {
+  display: block;
+  width: fit-content;
+  margin-top: 6px;
+  color: inherit;
+  font-weight: 600;
+}
 /* 對方原本的訊息，收起來 */
 .error-raw {
   margin-top: 6px;
