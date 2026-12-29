@@ -268,6 +268,7 @@ export function TranscribeSetupSection({
       )}
       <div className="wizard-nav">
         {result && !running ? <button className="btn" onClick={() => go(PROOF)}><IconEye size={18} />回去看字幕</button> : <span />}
+        {!file && !running && <span className="run-need">先放影片或錄音</span>}
         {running ? (
           <button className="btn" onClick={() => abortRef.current?.abort()}>停止</button>
         ) : (

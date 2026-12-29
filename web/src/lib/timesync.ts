@@ -83,6 +83,7 @@ export function msToSrtTime(totalMs: number): string {
 
 export function syncSubtitles(xmlText: string, srtText: string, maxDifferenceSeconds: number): { srt: string; frameRate: number; adjusted: number } {
   const { frameRate, cutPoints: frames } = parseEditXml(xmlText);
+  if (!frames.length) throw new Error("這個 XML 裡找不到剪接點。請在 Premiere 用「檔案 > 匯出 > Final Cut Pro XML」匯出剪好的那條序列。");
   const cuts = frames.map((f) => (f / frameRate) * 1000);
   const entries = parseSimpleSrt(srtText);
   if (!entries.length) throw new Error("SRT 裡找不到字幕。");
