@@ -272,6 +272,28 @@ describe("執行與錯誤處理", () => {
     }) as typeof fetch;
     await expect(transcribeChunks(getProvider("gemini"), { ...opts, model: "gemini-transcribe-1" }, chunks, { fetchImpl: down, sleep: noSleep })).rejects.toThrow(/^(?!.*CORS).*連不到.*換一家服務再試/);
   });
+
+  it("接了卻一直不回、或只回了一半：不會一直等，會說清楚；按停止還是停止", async () => {
+    vi.useFakeTimers();
+    try {
+      const hang = ((_: string, i: RequestInit) => new Promise((_ok, no) => i.signal!.addEventListener("abort", () => no(new DOMException("x", "AbortError"))))) as unknown as typeof fetch;
+      const run = (signal?: AbortSignal) => transcribeChunks(getProvider("groq"), { ...opts, model: "whisper-large-v3" }, chunks, { fetchImpl: hang, sleep: noSleep, signal });
+      const waited = expect(run()).rejects.toThrow(/等了 10 分鐘都沒有回應/);
+      await vi.advanceTimersByTimeAsync(601_000);
+      await waited;
+      const ctrl = new AbortController();
+      const stopped = expect(run(ctrl.signal)).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(10);
+      ctrl.abort();
+      await stopped;
+    } finally {
+      vi.useRealTimers();
+    }
+    let n = 0;
+    const cut = (async () => (++n < 2 ? new Response('{"text":"o') : json({ text: "ok", segments: [{ start: 0, end: 1, text: "ok" }] }))) as typeof fetch;
+    const r = await transcribeChunks(getProvider("groq"), { ...opts, model: "whisper-large-v3" }, chunks.slice(0, 1), { fetchImpl: cut, sleep: noSleep });
+    expect([n, r.segments.length]).toEqual([2, 1]);
+  });
 });
 
 describe("斷句成字幕", () => {
