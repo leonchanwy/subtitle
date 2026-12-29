@@ -1,7 +1,9 @@
 // 全站錯誤攔截：出錯時不會整頁變黑，改顯示說明，並可以下載自動存下來的字幕。
-import { Component, type ReactNode, useEffect } from "react";
+import { Component, type ReactNode, useEffect, useState } from "react";
 import { downloadText } from "./lib/srt";
 import { isBusy, isListening, isRecording } from "./lib/busy";
+import { claudeLink } from "./lib/claudeClips";
+import { problemText } from "./lib/problemText";
 import { loadWork, savedSrt, savedTime, workName } from "./lib/work";
 
 /** 網站更新後，舊頁面要載入的程式檔已經不在：重新整理一次就會拿到新版 */
@@ -109,7 +111,35 @@ export function ErrorScreen({ error, onRetry }: { error: unknown; onRetry: () =>
           </button>
         )}
       </div>
-      {!stale && <p className="hint">錯誤訊息：{String((error as Error)?.message ?? error).slice(0, 200)}</p>}
+      {!stale && <TellSomeone error={error} />}
     </section>
+  );
+}
+
+/** 不會自動送出：要找人看才自己按。帶走的字先放在畫面上，看得到是什麼 */
+function TellSomeone({ error }: { error: unknown }) {
+  const [copied, setCopied] = useState("");
+  const text = problemText(error);
+  const copy = () =>
+    navigator.clipboard.writeText(text).then(
+      () => setCopied("複製好了"),
+      () => setCopied("複製不了，請自己選下面的字"),
+    );
+  return (
+    <>
+      <p>要找人看的話，按「複製問題內容」。裡面只有錯誤訊息、哪一頁、網站版本和瀏覽器，沒有你的字幕。</p>
+      <div className="actions">
+        <button className="btn" onClick={() => void copy()}>
+          複製問題內容
+        </button>
+        <a className="btn" href={claudeLink(`我在用字幕網站時出了這個問題，請用白話告訴我現在可以怎麼做：\n\n${text}`).href}>
+          問 Claude
+        </a>
+        <span role="status">{copied}</span>
+      </div>
+      <pre className="hint" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+        {text}
+      </pre>
+    </>
   );
 }
