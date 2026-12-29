@@ -19,7 +19,7 @@
 | 時間軸同步、雙語字級 | `pages/TimeSync.tsx` `lib/timesync.ts` `pages/Resize.tsx` `lib/ttml.ts` | `golden.test.ts` `ui.test.tsx` | |
 | 紀錄、自動存檔 | `pages/History.tsx` `lib/history.ts` `lib/work.ts` `lib/store.ts` `lib/pending.ts` | `history.test.tsx` `work.test.tsx` `work-tabs.test.ts` `cut-flow.test.tsx` | |
 | API key | `KeyDrawer.tsx` `lib/keys.ts` `lib/keycheck.ts` `NeedAiKey.tsx` | `keycheck.test.ts` | [local-ear](notes/local-ear.md) |
-| 出錯時的說明 | `errorNote.tsx` `ErrorScreen.tsx` | `paid-pages.test.tsx` `work.test.tsx` | |
+| 出錯時的說明 | `errorNote.tsx` `ErrorScreen.tsx` `lib/problemText.ts` | `paid-pages.test.tsx` `work.test.tsx` `problem-text.test.tsx` | |
 
 ## 字幕核心（不能碰畫面）
 
