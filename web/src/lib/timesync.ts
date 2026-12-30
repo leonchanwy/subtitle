@@ -56,10 +56,11 @@ function cutPoints(doc: Document): number[] {
 type Entry = { start: number; end: number; text: string }; // 毫秒
 
 export function parseSimpleSrt(content: string): Entry[] {
-  const re = /(\d+:\d+:\d+[,.]\d+) --> (\d+:\d+:\d+[,.]\d+)[^\S\n]*\n([\s\S]*?)(?=\n\n|$)/g;
+  // 一句到「下一句的編號和時間」為止：字幕中間的空行拿掉（留著的話，別的軟體讀到空行就斷）；沒有字的一句不會把下一句的編號、時間當成它的字
+  const re = /(\d+:\d+:\d+[,.]\d+) --> (\d+:\d+:\d+[,.]\d+)[^\S\n]*(?:\n|$)([\s\S]*?)(?=(?:^|\n)(?:\d+[^\S\n]*\n)?\d+:\d+:\d+[,.]\d+ --> |$)/g;
   const out: Entry[] = [];
-  for (const m of content.replace(/\r\n/g, "\n").matchAll(re)) {
-    out.push({ start: srtTimeToMs(m[1]), end: srtTimeToMs(m[2]), text: m[3].trim() });
+  for (const m of content.replace(/\r\n?/g, "\n").matchAll(re)) {
+    out.push({ start: srtTimeToMs(m[1]), end: srtTimeToMs(m[2]), text: m[3].trim().replace(/\n[^\S\n]*(?=\n)/g, "") });
   }
   return out;
 }
