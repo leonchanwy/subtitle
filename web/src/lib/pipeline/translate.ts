@@ -24,10 +24,10 @@ import {
   quotaMessage,
   supportsSamplingParams,
 } from "../llm";
+import { Stuck } from "../deadline";
 import { extractJson } from "../translator";
 import {
-  type TranslateFlagKind,
-  type ZhMsCue,
+  type TranslateFlagKind, type ZhMsCue,
   type ZhMsLine,
   type ZhMsRaw,
   type ZhMsSetup,
@@ -402,7 +402,7 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
   };
   const ask = opts.ask ?? defaultAsk(opts);
   const system = lockedSystemPrompt({ ...setup, fromZh: opts.fromZh });
-  let fatal: unknown = null;
+  let fatal: unknown = null; const stuck = new Stuck();
   let done = 0;
   opts.onProgress?.(0, ranges.length);
 
@@ -434,7 +434,7 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
             if (item) raw[i] = item;
           }
           addUsage(res, batch.filter((c) => c.need?.includes("zh")).length, batch.filter((c) => c.need?.includes("ms")).length);
-          left = left.filter((i) => !raw[i]);
+          left = left.filter((i) => !raw[i]), stuck.ok();
         }
         if (left.length) {
           left.forEach((i) => failedIdx.add(i));
@@ -442,7 +442,7 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
         }
       } catch (e) {
         if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
-        if ((e as Error)?.name === "AbortError" || opts.signal?.aborted) fatal = fatal ?? new Error("已取消");
+        fatal ??= (e as Error)?.name === "AbortError" || opts.signal?.aborted ? new Error("已取消") : e instanceof ClaudeRefusalError ? null : stuck.failed(e);
         const left = batchIdx.filter((i) => !raw[i]);
         left.forEach((i) => failedIdx.add(i));
         failures.push({ ids: left.map((i) => cues[i].id), message: String((e as Error)?.message ?? e).slice(0, 200) });

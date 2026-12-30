@@ -1,6 +1,7 @@
 // 從瀏覽器直接呼叫 OpenAI 與 Claude（使用者自己的 key，不經過任何伺服器）
 import OpenAI from "openai";
 import Anthropic from "@anthropic-ai/sdk";
+import { TEXT_WAIT_MS, withDeadline } from "./deadline";
 
 export type ApiProvider = "OpenAI" | "Claude" | "Gemini";
 /** 想用的那家沒有 key，就用已經填了 key 的那一家，不要叫人為了這一頁再去弄一把 */
@@ -24,6 +25,7 @@ export function openaiClient(apiKey: string) {
   return new OpenAI({
     apiKey,
     dangerouslyAllowBrowser: true,
+    timeout: TEXT_WAIT_MS,
     maxRetries: 0, // 重試由翻譯流程自己控制，和 SubtitleX 一樣
     ...(overrides.baseURL ? { baseURL: overrides.baseURL + "/v1" } : {}),
     ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
@@ -34,6 +36,7 @@ export function anthropicClient(apiKey: string) {
   return new Anthropic({
     apiKey,
     dangerouslyAllowBrowser: true,
+    timeout: TEXT_WAIT_MS,
     maxRetries: 0,
     ...(overrides.baseURL ? { baseURL: overrides.baseURL } : {}),
     ...(overrides.fetch ? { fetch: overrides.fetch } : {}),
@@ -61,21 +64,28 @@ export async function geminiText(
 ): Promise<string> {
   const base = overrides.baseURL ?? "https://generativelanguage.googleapis.com";
   const f = overrides.fetch ?? fetch;
-  const res = await f(`${base}/v1beta/models/${encodeURIComponent(p.model)}:generateContent`, {
-    method: "POST",
-    headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: p.system }] },
-      contents: p.messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
-      ...(p.json ? { generationConfig: { responseMimeType: "application/json" } } : {}),
-    }),
-    signal,
+  const late = () => new Error(`Gemini 超過 ${TEXT_WAIT_MS / 1000} 秒沒有回應`);
+  const { res, data } = await withDeadline(TEXT_WAIT_MS, signal, late, async (signal) => {
+    const res = await f(`${base}/v1beta/models/${encodeURIComponent(p.model)}:generateContent`, {
+      method: "POST",
+      headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: p.system }] },
+        contents: p.messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+        ...(p.json ? { generationConfig: { responseMimeType: "application/json" } } : {}),
+      }),
+      signal,
+    });
+    const data = (await res.json().catch((e) => {
+      if (signal.aborted || res.ok) throw e; // 回到一半斷了，不是「沒有內容」
+      return {};
+    })) as {
+      error?: { message?: string; status?: string; details?: unknown };
+      candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+      promptFeedback?: { blockReason?: string };
+    };
+    return { res, data };
   });
-  const data = (await res.json().catch(() => ({}))) as {
-    error?: { message?: string; status?: string; details?: unknown };
-    candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
-    promptFeedback?: { blockReason?: string };
-  };
   if (!res.ok) {
     const msg = data.error?.message ?? `HTTP ${res.status}`;
     if (res.status === 400 && /api key/i.test(msg)) throw new AuthenticationError(msg);
@@ -184,7 +194,8 @@ export function isAuthError(e: unknown): boolean {
 
 export function isCorsOrNetworkError(e: unknown): boolean {
   const s = errorText(e);
-  return s.includes("failed to fetch") || s.includes("connection error") || s.includes("networkerror");
+  // 各家瀏覽器和 SDK 的說法；最後兩個是回到一半就斷了
+  return /failed to fetch|load failed|connection error|connection to \S+ failed|network ?error|request timed out|unterminated string in json|unexpected end of json/.test(s);
 }
 
 /** 手上可能有兩三把 key：說清楚是哪一家的、是 key 錯還是錢用完，才知道去哪裡處理 */

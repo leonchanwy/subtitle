@@ -1,5 +1,6 @@
 // 影音轉字幕：可以切換不同的轉錄服務。全部從使用者的瀏覽器直接呼叫，key 用使用者自己的。
 import { type AudioChunk, TARGET_SAMPLE_RATE, splitToChunks } from "./audio";
+import { uploadWaitMs, withDeadline } from "./deadline";
 import { type TimeRange, rangeChunks } from "./ranges";
 import type { ChunkResult, Cue, ProviderDef, ProviderId, Segment, SoundEvent, TranscribeOptions, Word } from "./transcribeTypes";
 import { msToSrtTime } from "./timesync";
@@ -475,25 +476,23 @@ export type RunHooks = {
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export async function transcribeChunk(p: ProviderDef, o: TranscribeOptions, chunk: Blob, hooks: RunHooks = {}): Promise<ChunkResult> {
-  const f = hooks.fetchImpl ?? fetch;
-  const sleep = hooks.sleep ?? defaultSleep;
-  const retries = hooks.retries ?? 2;
+  const { fetchImpl: f = fetch, sleep = defaultSleep, retries = 2 } = hooks;
   for (let attempt = 0; ; attempt++) {
     const { url, init } = await p.buildRequest(o, chunk);
-    let res: Response;
+    const wait = uploadWaitMs(chunk.size);
+    const late = () => new TranscribeError(`${p.label} 等了 ${Math.round(wait / 60_000)} 分鐘都沒有回應，先停下來了。請再試一次，或換一家服務。`);
+    let got: { json: unknown } | TranscribeError;
     try {
-      res = await f(url, { ...init, signal: hooks.signal });
+      got = await withDeadline(wait, hooks.signal, late, async (signal) => {
+        const res = await f(url, { ...init, signal });
+        return res.ok ? { json: await res.json() } : await errorFromResponse(res, p.label);
+      });
     } catch (e) {
-      if ((e as Error)?.name === "AbortError") throw e;
-      if (attempt < retries) {
-        await sleep(3000 * (attempt + 1));
-        continue;
-      }
-      throw new TranscribeError(networkErrorMessage(p.label));
+      if ((e as Error)?.name === "AbortError" || e instanceof TranscribeError) throw e;
+      got = new TranscribeError(networkErrorMessage(p.label), 0, false); // 連不上，或回到一半斷了
     }
-    if (res.ok) return p.parse(await res.json());
-    const err = await errorFromResponse(res, p.label);
-    if (err.fatal || attempt >= retries) throw err;
+    if (!(got instanceof TranscribeError)) return p.parse(got.json);
+    if (got.fatal || attempt >= retries) throw got;
     await sleep(4000 * (attempt + 1));
   }
 }

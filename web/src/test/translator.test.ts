@@ -125,6 +125,16 @@ describe("錯誤處理", () => {
     expect(calls).toHaveLength(1);
     expect(results.every((r) => r["廣東話口語"] === "[翻譯失敗]")).toBe(true);
   });
+  it("對方一直不行：連續幾批都試完還是不行就停下來說，不會整份試完才說", async () => {
+    const calls = fakeApi({ failFirst: 1e9 });
+    const many = Array.from({ length: 900 }, (_, i) => ({ ...subs[0], id: String(i + 1) }));
+    const t = new SubtitleTranslator({ apiKey: "k", provider: "OpenAI", model: "gpt-6.2-sol", lang1: "廣東話口語", lang2: "英文", sleep: async () => {} } as never);
+    const { fatalError, results } = await t.translateAll(many);
+    expect(fatalError).toMatch(/連續 5 批都沒做成（對方現在太忙，或連不上）.*過幾分鐘再試/);
+    expect(results).toHaveLength(900);
+    expect(calls.length).toBeLessThanOrEqual(30); // 30 批全部試完要 90 次
+  });
+
   it("模型漏掉的字幕標示為翻譯失敗", async () => {
     fakeApi({ dropIds: ["3"] });
     const t = new SubtitleTranslator({ ...base, provider: "Claude", model: "claude-haiku-5-5", continuous: false });

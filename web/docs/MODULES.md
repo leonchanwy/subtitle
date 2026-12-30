@@ -26,7 +26,7 @@
 | 功能 | 程式 | 測試 | 為什麼 |
 | --- | --- | --- | --- |
 | 整條流程的順序 | `lib/pipeline/run.ts` `lib/pipeline/deps.ts` `lib/pipeline/types.ts` | `pipeline-run.test.ts` `pipeline-flow.test.ts` `run-deps.test.ts` | [accuracy-cost](notes/accuracy-cost.md) |
-| 各家轉錄 | `lib/transcribe.ts` `lib/services.ts` `lib/thirdListen.ts` `lib/relisten.ts` | `transcribe.test.ts` `providers.test.ts` `services.test.ts` `relisten.test.ts` | [providers](providers.md) [relisten](relisten.md) |
+| 各家轉錄 | `lib/transcribe.ts` `lib/services.ts` `lib/deadline.ts` `lib/thirdListen.ts` `lib/relisten.ts` | `transcribe.test.ts` `deadline.test.ts` `providers.test.ts` `services.test.ts` `relisten.test.ts` | [providers](providers.md) [relisten](relisten.md) |
 | 一次寫定稿（CCY 長片預設） | `lib/pipeline/compose.ts` | `pipeline-compose.test.ts` | [accuracy-cost](notes/accuracy-cost.md) |
 | 分步流程：對齊、分歧、判斷、通讀 | `lib/pipeline/align.ts` `lib/pipeline/diverge.ts` `lib/pipeline/judge.ts` `lib/pipeline/readthrough.ts` | `pipeline-align.test.ts` `pipeline-diverge-flags.test.ts` `pipeline-judge.test.ts` `pipeline-readthrough.test.ts` | [accuracy-cost](notes/accuracy-cost.md) |
 | 斷句、風格 | `lib/presets.ts` `lib/pipeline/breaks.ts` `lib/splitTime.ts` | `presets.test.ts` `breaks.test.ts` `split-time.test.ts` | [accuracy-cost](notes/accuracy-cost.md) |
