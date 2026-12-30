@@ -1,5 +1,6 @@
 // 雙語字幕翻譯，邏輯對應 SubtitleX 的 SubtitleTranslator（批次、連續上下文、並行、重試、JSON 解析）
 import type { Subtitle, Translation } from "./srt";
+import { Stuck } from "./deadline";
 import { FAIL_MARKER_EN, FAIL_MARKER_ZH, MISSING_MARKER_EN, MISSING_MARKER_ZH, ORIGINAL_ROW } from "./srt";
 import {
   type ApiProvider,
@@ -373,7 +374,7 @@ export class SubtitleTranslator {
     const progress = () => o.onProgress?.(Math.min(0.9 * (done / total), 0.9));
     const system = zhmsSystemPrompt(setup);
     let history: Message[] = [];
-    let fatal: unknown = null;
+    let fatal: unknown = null; const stuck = new Stuck();
 
     const runOne = async (i: number, useHistory: boolean) => {
       const r = ranges[i];
@@ -398,10 +399,10 @@ export class SubtitleTranslator {
           if (item) raw[r.start + j] = item;
           else failedIdx.add(r.start + j);
         });
-        update(i, "success");
+        update(i, "success"), stuck.ok();
       } catch (e) {
         if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
-        if (isAbort(e, o.signal)) fatal = fatal ?? new Error("已取消");
+        fatal ??= isAbort(e, o.signal) ? new Error("已取消") : e instanceof ClaudeRefusalError ? null : stuck.failed(e);
         update(i, "failed", String((e as Error)?.message ?? e).slice(0, 100));
         markFailed();
       }
@@ -485,7 +486,7 @@ export class SubtitleTranslator {
         results[b.start + j] = { original: s.text, [o.lang1]: FAIL_MARKER_ZH, [o.lang2]: FAIL_MARKER_EN } as Translation;
       });
     // 額度用完或 key 無效時立刻停止，不再送其他批次
-    let fatal: unknown = null;
+    let fatal: unknown = null; const stuck = new Stuck();
 
     const runOne = async (i: number, useHistory: boolean) => {
       const b = batches[i];
@@ -499,10 +500,10 @@ export class SubtitleTranslator {
       try {
         const r = await this.translateBatch(b.batch, useHistory, context);
         r.forEach((t, j) => (results[b.start + j] = t));
-        update(i, "success");
+        update(i, "success"), stuck.ok();
       } catch (e) {
         if (e instanceof AuthenticationError || e instanceof QuotaExceededError) fatal = e;
-        if (isAbort(e, o.signal)) fatal = fatal ?? new Error("已取消");
+        fatal ??= isAbort(e, o.signal) ? new Error("已取消") : e instanceof ClaudeRefusalError ? null : stuck.failed(e);
         update(i, "failed", String((e as Error)?.message ?? e).slice(0, 100));
         fail(b);
       }
@@ -514,8 +515,7 @@ export class SubtitleTranslator {
       let next = 0;
       const worker = async () => {
         while (next < batches.length) {
-          const i = next++;
-          await runOne(i, false);
+          await runOne(next++, false);
         }
       };
       await Promise.all(Array.from({ length: Math.min(PARALLEL_WORKERS, batches.length) }, worker));

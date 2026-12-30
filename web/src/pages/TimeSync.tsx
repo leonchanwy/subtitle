@@ -45,7 +45,10 @@ export default function TimeSync() {
         {error && <Alert kind="error">{error}</Alert>}
       </Section>
       {result && (
-        <Result title={`貼齊了 ${result.adjusted} 條`} note={`影格率 ${result.frameRate.toFixed(2)} fps。`} preview={result.srt}>
+        <Result
+          title={result.adjusted ? `貼齊了 ${result.adjusted} 條` : "沒有字幕需要移動"}
+          note={result.adjusted ? `影格率 ${result.frameRate.toFixed(2)} fps。` : `每條都已經貼齊，或離剪接點超過 ${maxDiff.toFixed(1)} 秒。`}
+          preview={result.srt}>
           <button className="btn primary big" onClick={() => downloadText(result.srt, result.name)}>
             下載 {result.name}
           </button>

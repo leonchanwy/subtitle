@@ -127,7 +127,7 @@ export function PreviewControls({
             </>
           )}
           <span className="key-hints-actions">
-            <button type="button" className={`chip-btn ${panel === "keys" ? "on" : ""}`} onClick={() => setPanel(panel === "keys" ? "none" : "keys")}>
+            <button type="button" className={`chip-btn needs-keys ${panel === "keys" ? "on" : ""}`} onClick={() => setPanel(panel === "keys" ? "none" : "keys")}>
               ⌨︎ 快捷鍵
             </button>
             {scanning && (

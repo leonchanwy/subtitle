@@ -147,7 +147,7 @@ export default function WatchPanel({
               像看片一樣看一遍就好
               <small>
                 {left ? `播到要你看的 ${left} 句會自動停。沒停的也可能有錯，` : ""}
-                聽到不對按 Enter 直接改。大約 {minutes} 分鐘。
+                聽到不對就按「改這句」。大約 {minutes} 分鐘。
               </small>
             </p>
           )}

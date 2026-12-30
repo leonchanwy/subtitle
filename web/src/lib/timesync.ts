@@ -56,10 +56,11 @@ function cutPoints(doc: Document): number[] {
 type Entry = { start: number; end: number; text: string }; // 毫秒
 
 export function parseSimpleSrt(content: string): Entry[] {
-  const re = /(\d+:\d+:\d+[,.]\d+) --> (\d+:\d+:\d+[,.]\d+)[^\S\n]*\n([\s\S]*?)(?=\n\n|$)/g;
+  // 一句到「下一句的編號和時間」為止：字幕中間的空行拿掉（留著的話，別的軟體讀到空行就斷）；沒有字的一句不會把下一句的編號、時間當成它的字
+  const re = /(\d+:\d+:\d+[,.]\d+) --> (\d+:\d+:\d+[,.]\d+)[^\S\n]*(?:\n|$)([\s\S]*?)(?=(?:^|\n)(?:\d+[^\S\n]*\n)?\d+:\d+:\d+[,.]\d+ --> |$)/g;
   const out: Entry[] = [];
-  for (const m of content.replace(/\r\n/g, "\n").matchAll(re)) {
-    out.push({ start: srtTimeToMs(m[1]), end: srtTimeToMs(m[2]), text: m[3].trim() });
+  for (const m of content.replace(/\r\n?/g, "\n").matchAll(re)) {
+    out.push({ start: srtTimeToMs(m[1]), end: srtTimeToMs(m[2]), text: m[3].trim().replace(/\n[^\S\n]*(?=\n)/g, "") });
   }
   return out;
 }
@@ -83,6 +84,7 @@ export function msToSrtTime(totalMs: number): string {
 
 export function syncSubtitles(xmlText: string, srtText: string, maxDifferenceSeconds: number): { srt: string; frameRate: number; adjusted: number } {
   const { frameRate, cutPoints: frames } = parseEditXml(xmlText);
+  if (!frames.length) throw new Error("這個 XML 裡找不到剪接點。請在 Premiere 用「檔案 > 匯出 > Final Cut Pro XML」匯出剪好的那條序列。");
   const cuts = frames.map((f) => (f / frameRate) * 1000);
   const entries = parseSimpleSrt(srtText);
   if (!entries.length) throw new Error("SRT 裡找不到字幕。");

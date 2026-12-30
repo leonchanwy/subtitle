@@ -5,7 +5,7 @@
   --panel-2: #f3f3f5;
   --text: #17171c;
   --muted: #6b6b76;
-  --faint: #9a9aa5;
+  --faint: #6f6f7a;
   --border: #e7e7ea;
   --border-strong: #d6d6dc;
   --accent: #5b4cf0;
@@ -36,7 +36,7 @@
     --panel-2: #1f1f24;
     --text: #ececf1;
     --muted: #a0a0ab;
-    --faint: #6e6e78;
+    --faint: #8f8f9a;
     --border: #2a2a31;
     --border-strong: #3a3a42;
     --accent: #7c6ff7;
@@ -1983,6 +1983,12 @@ table.cues th:nth-child(3) {
 }
 .wizard-nav .btn.primary {
   margin-left: auto;
+}
+.wizard-nav .run-need {
+  margin-left: auto;
+}
+.wizard-nav .run-need + .btn.primary {
+  margin-left: 0;
 }
 .option-rows {
   display: grid;
@@ -4847,4 +4853,29 @@ button.watch-line:hover {
   color: var(--muted);
   font-size: 14px;
   font-weight: 600;
+}
+
+/* 用手指按的裝置：按鈕大一點；輸入框 16px，iPhone 點進去才不會自己放大整頁；沒有鍵盤就不畫按鍵 */
+@media (hover: none) {
+  :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"]) {
+    font-size: 16px !important;
+  }
+  .btn.small,
+  .icon-btn {
+    min-height: 40px;
+  }
+  .icon-btn,
+  .cue-actions .icon-btn {
+    min-width: 40px;
+    height: 40px;
+  }
+  .watch-main[data-key]::after,
+  .live-key kbd,
+  .needs-keys {
+    display: none;
+  }
+  .chip-btn,
+  .view-tab {
+    min-height: 38px;
+  }
 }
