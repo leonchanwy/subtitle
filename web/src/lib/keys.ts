@@ -53,7 +53,15 @@ function load() {
   return snap(keys, remember, picked === "on" ? true : picked === "off" ? false : null);
 }
 
+/** 瀏覽器的空間滿了會存不進去：這一頁照樣要能用，只是重新整理之後要再填 */
 function persist() {
+  try {
+    write();
+  } catch {
+    // 存不了：下次再填
+  }
+}
+function write() {
   const local = storageAvailable(() => localStorage);
   const session = storageAvailable(() => sessionStorage);
   for (const p of PROVIDERS) {

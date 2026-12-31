@@ -314,7 +314,7 @@ export function subsToSrt(subs: Subtitle[]): string {
 
 function validEntry(e: unknown): e is HistoryEntry {
   const h = e as HistoryEntry | null;
-  return !!h && typeof h.id === "string" && typeof h.tool === "string" && h.tool in TOOL_LABELS && Array.isArray(h.files) && typeof h.updatedAt === "number";
+  return !!h && typeof h.id === "string" && typeof h.tool === "string" && h.tool in TOOL_LABELS && Array.isArray(h.files) && typeof h.updatedAt === "number" && typeof h.title === "string" && typeof h.sourceName === "string";
 }
 
 /** 依時間列出，最新的在前面 */
