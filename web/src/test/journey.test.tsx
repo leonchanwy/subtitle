@@ -197,7 +197,7 @@ describe("連續做好幾集（2026-12-23 總彩排）", () => {
     await act(async () => rows()[1].focus());
     await setVal(rows()[1], "");
     await act(async () => rows()[1].blur());
-    await click(/^寫馬來文$/);
+    await click(/^做雙語$/);
     await wait(() => !!S.container.querySelector('section[aria-label="下載"]'), "下載");
     await nap(700);
     expect(loadWork()!.cues).toHaveLength(n - 1);
@@ -660,7 +660,7 @@ describe("以前存的", () => {
     await step("下載");
     // 中文還沒寫好，不能給一份夾著馬來文的「中文 SRT」
     expect(btn("下載中文 SRT")).toBeUndefined();
-    await click(/^寫馬來文/);
+    await click(/^做雙語/);
     await wait(() => !!btn("下載雙語 SRT") && !btn("下載雙語 SRT")!.disabled, "翻好");
     await click("下載雙語 SRT");
     const second = (await lastText()).split("\n\n")[1].split("\n").slice(2);
@@ -974,7 +974,7 @@ describe("挑短片", () => {
   }, 40000);
 
   it("馬來文還在寫：片段先列出來，字幕要等寫好才能下載，不會悄悄給只有中文的", async () => {
-    await done(() => CLIPS, "翻譯");
+    await done(() => CLIPS, "雙語");
     await click(/用 key 直接挑/);
     await wait(() => list().length === 2, "挑好");
     await tickBox("夜市買三個帶回家");
@@ -989,7 +989,7 @@ describe("挑短片", () => {
   }, 40000);
 
   it("過幾天從紀錄打開：雙語還在，交給 Claude 的字幕一樣有馬來文；舊紀錄只存了中文，會先說", async () => {
-    await done(() => CLIPS, "翻譯");
+    await done(() => CLIPS, "雙語");
     await wait(() => !btn("下載雙語 SRT")!.disabled, "寫好");
     await click(/用 key 直接挑/);
     await wait(() => list().length === 2, "挑好");

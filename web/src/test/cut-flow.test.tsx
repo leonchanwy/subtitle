@@ -308,7 +308,7 @@ describe("鏡頭自動貼齊：整頁", () => {
     await act(async () => void box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
     await act(async () => (document.activeElement as HTMLElement).blur());
     await nap(600);
-    await clickText("寫馬來文");
+    await clickText("做雙語");
     await wait(() => !!button("下載雙語 SRT") && !button("下載雙語 SRT")!.disabled, 6000);
     await nap(600);
     const was = loadWork()!.episode!.lines;
@@ -380,13 +380,13 @@ describe("鏡頭自動貼齊：整頁", () => {
 
   it("換翻譯語言：英文寫失敗，馬來文還在；寫好英文再換回馬來文，不用重翻，人改過的也在", async () => {
     const calls = await begin();
-    await clickText("寫馬來文");
+    await clickText("做雙語");
     await wait(() => !!button("下載雙語 SRT") && !button("下載雙語 SRT")!.disabled, 6000);
     await nap(600);
     const malay = loadWork()!.episode!.lines.map((l) => l.ms!.text);
     const to = async (lang: string) => {
       await stepTo("準備");
-      const sel = container.querySelector<HTMLSelectElement>('select[aria-label="翻譯成什麼語言"]')!;
+      const sel = container.querySelector<HTMLSelectElement>('select[aria-label="第二行的語言"]')!;
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, lang);
         sel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -396,7 +396,7 @@ describe("鏡頭自動貼齊：整頁", () => {
     await to("en");
     const good = getClientOverrides();
     setClientOverridesForTests({ baseURL: "https://fake.test", fetch: async () => Response.json({ error: { message: "Incorrect API key" } }, { status: 401 }) });
-    await clickText("寫英文");
+    await clickText("做雙語");
     await wait(() => container.textContent!.includes("key 無效"), 6000);
     await nap(600);
     expect(loadWork()!.episode!.lines.map((l) => l.ms!.text)).toEqual(malay);
@@ -408,7 +408,7 @@ describe("鏡頭自動貼齊：整頁", () => {
         return Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ items: items.map((x) => ({ id: x.id, t: `English ${x.id}` })) }) }, finish_reason: "stop" }], usage: {} });
       },
     });
-    await clickText("寫英文");
+    await clickText("做雙語");
     await wait(() => !!button("下載雙語 SRT") && !button("下載雙語 SRT")!.disabled, 6000);
     await clickText("下載雙語 SRT");
     expect(await lastBlobText()).toContain("English l0001");

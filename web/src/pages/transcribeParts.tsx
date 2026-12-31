@@ -44,7 +44,7 @@ export const SHORT_CARDS: { id: PresetId; icon: React.ReactNode; label: string; 
 ];
 /** 第一次做長片時問的：沒選過的人會默默用「一般長影片」，只聽中文、沒有節目的名詞，聽錯了要整集重做、再付一次錢 */
 export const LONG_CARDS: { id: PresetId; icon: React.ReactNode; label: string; tip: string }[] = [
-  { id: "ccy-long", icon: <IconGlobe size={24} />, label: "CCY 節目", tip: "華文、馬來文混著講，做成中文加馬來文" },
+  { id: "ccy-long", icon: <IconGlobe size={24} />, label: "CCY 節目", tip: "幾種語言混著講，做成雙語字幕" },
   { id: "long", icon: <IconLandscape size={24} />, label: "一般長片", tip: "講中文，照原話寫、有標點" },
 ];
 /** 之前付過錢的：只有轉錄（重寫字幕），或連送出去的工作、當時的設定都有（停下來、關掉分頁再接著做） */

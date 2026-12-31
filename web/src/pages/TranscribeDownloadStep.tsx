@@ -6,7 +6,7 @@ import CheckPanel from "../CheckPanel";
 import type { Card } from "../lib/cards";
 import type { Issue } from "../lib/checks";
 import type { Glossary } from "../lib/glossary";
-import type { OutLang, Output } from "../lib/output";
+import { type OutLang, type Output, outLang } from "../lib/output";
 import { HIGHLIGHTS_FROM, type Highlight } from "../lib/pipeline/highlights";
 import { MISSING, lineText } from "../lib/pipeline/lock";
 import { hashString } from "../lib/pipeline/stages";
@@ -126,7 +126,7 @@ export function TranscribeDownloadStep({
                 <button className={malayLeft ? "btn big" : "btn primary big"} onClick={() => downloadSrt("bilingual", colored ? CCY_COLOR : undefined)} disabled={malay.missing > 0 || translating}>
                   <IconDownload size={24} />{out.kind === "to" && !out.withZh ? `下載${toName} SRT` : "下載雙語 SRT"}
                 </button>
-                <small>{malay.missing > 0 ? `${toName}寫好就能下載。` : malay.stale > 0 ? `有 ${malay.stale} 句改過中文，${toName}還沒更新。` : out.kind === "to" && !out.withZh ? `只有${toName}一行。` : ccyStyle && to === "ms" ? "中文在上、馬來文在下，和 CCY 定稿的格式一樣。" : `${zhMain || ccyStyle || needZh ? "中文" : "原文"}在上、${toName}在下。`}</small>
+                <small>{malay.missing > 0 ? `${toName}寫好就能下載。` : malay.stale > 0 ? `有 ${malay.stale} 句改過中文，${toName}還沒更新。` : out.kind === "to" && !out.withZh ? `只有${toName}一行。` : ccyStyle && to === "ms" ? "上下兩行，和 CCY 定稿的格式一樣。" : `${zhMain || ccyStyle || needZh ? "中文" : "原文"}在上、${outLang(to).label}在下。`}</small>
               </div>
               {kind === "short" && zhMain && (
                 <div className="final second">
@@ -186,7 +186,7 @@ export function TranscribeDownloadStep({
                           </div>
                         </div>
                       ))}
-                      <div className="srt-output"><div><strong>雙語版</strong><small>{biIssues.missing ? `還沒翻譯（${biIssues.missing} 句缺中文或馬來文），先做翻譯才能下載完整的雙語字幕。` : "中文在上、馬來文在下。"}{biIssues.stale ? ` 有 ${biIssues.stale} 句改過原文，翻譯要更新。` : ""}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("bilingual")} disabled={biIssues.missing > 0}>下載雙語 SRT</button></div></div>
+                      <div className="srt-output"><div><strong>雙語版</strong><small>{biIssues.missing ? `還沒翻譯（${biIssues.missing} 句還缺一行），先做翻譯才能下載完整的雙語字幕。` : "上下兩行都在裡面。"}{biIssues.stale ? ` 有 ${biIssues.stale} 句改過原文，翻譯要更新。` : ""}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("bilingual")} disabled={biIssues.missing > 0}>下載雙語 SRT</button></div></div>
                       {(zhIssues.missing > 0 || biIssues.missing > 0) && <p className="hint">{zhIssues.missing > 0 ? "全中文和雙語要先翻譯：" : "雙語要先翻譯："}<a className="btn small" href="#/translate" onClick={handToTranslate}>{zhIssues.missing > 0 ? "做全中文／雙語 →" : "做雙語 →"}</a></p>}
                       {newFlow && runMeta && <p className="hint"><button type="button" className="link-btn" onClick={downloadRunResult}>{testRanges ? "下載測試結果檔" : "下載結果檔（給 Claude 看各家寫法和判斷理由）"}</button></p>}
                     </div>

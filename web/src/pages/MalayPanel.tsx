@@ -15,7 +15,7 @@ import { exportIssues, lineText, lockNew, setTranslation } from "../lib/pipeline
 import { type ZhRowChoice, keepWords, msWritten, planTranslation, retranslateStale, staleLineIds, translateLines } from "../lib/pipeline/translate";
 import { translationSetup } from "../lib/pipeline/translateSetup";
 import type { LineRecord } from "../lib/pipeline/types";
-import { type OutLang, outLang } from "../lib/output";
+import { type OutLang, makeName, rowName } from "../lib/output";
 import { lacksZh, otherSystemPrompt, translateOther } from "../lib/pipeline/translateOther";
 import { type PresetId, getPreset, isCcy } from "../lib/presets";
 import { lockedSystemPrompt } from "../lib/zhms";
@@ -107,7 +107,8 @@ export default function MalayPanel({
   const toTrad = useToTraditional();
 
   const setup = useMemo(() => translationSetup(glossary, { preset: presetId, extraPeople: people }), [glossary, presetId, people]);
-  const label = outLang(to).label;
+  const label = rowName(to, withZh);
+  const make = makeName(to, withZh);
   /** 其他語言而且不是從中文定稿翻：外語句的中文意思要一起寫 */
   const needZh = to !== "ms" && withZh && !fromZh;
   const malay = (getPreset(presetId).malay ?? getPreset("ccy-long").malay)!;
@@ -155,7 +156,7 @@ export default function MalayPanel({
       const failed = r.failures.reduce((n, f) => n + f.ids.length, 0);
       if (r.fatalError) setError(`${r.fatalError} 已經寫好的部分有留著。`);
       else if (failed) setError(`有 ${failed} 句沒有寫成功，再按一次只會重送這些句子。`);
-      else notify(`${label}寫好了`, "點一下回去下載雙語字幕", window.location.hash.startsWith("#/transcribe") ? undefined : backTo.current);
+      else notify(`${withZh ? "雙語" : label}寫好了`, "點一下回去下載雙語字幕", window.location.hash.startsWith("#/transcribe") ? undefined : backTo.current);
       setNotice(`AI 寫了 ${r.n} 句${label}${r.costUsd != null ? `，${aboutUsd(r.costUsd).trim()}` : ""}。`);
     } catch (e) {
       setError(errorNote(e, provider));
@@ -206,11 +207,11 @@ export default function MalayPanel({
   }
 
   return (
-    <div className="malay-panel" aria-label={`${label}行`}>
+    <div className="malay-panel" aria-label={withZh ? "雙語字幕" : label}>
       <div className="malay-head">
         <span className={`malay-icon ${done ? "ok" : ""}`}>{done ? <IconCheck size={20} /> : <IconGlobe size={20} />}</span>
         <div>
-          <strong>{running ? `AI 正在寫${label}` : done ? `${label}寫好了` : `${label}行`}</strong>
+          <strong>{running ? `AI 正在${make}` : done ? `${withZh ? "雙語" : label}寫好了` : withZh ? "雙語字幕" : label}</strong>
           <small>
             {running
               ? "大約一兩分鐘，寫好會跳通知。"
@@ -237,14 +238,14 @@ export default function MalayPanel({
               </button>
             ) : (
               <button className="btn primary" onClick={() => run(false)} disabled={!apiKey}>
-                {!started ? `寫${label}` : `補寫 ${missing - askable} 句`}
+                {!started ? make : `補寫 ${missing - askable} 句`}
               </button>
             )}
           </div>
         )}
       </div>
       {!apiKey && !done && <NeedKeys ids={[KEY_OF[provider]]} />}
-      {running && <Progress value={progress} label={`寫${label}中…`} />}
+      {running && <Progress value={progress} label={`正在${make}…`} />}
       {error && <Alert kind="error">{error}</Alert>}
       {left.length > 0 && <Ask key={okKey(left[0])} label={label} item={left[0]} left={left.length} onOk={(t) => answer(left[0], t)} onAll={() => setOkd(new Set([...okd, ...left.map(okKey)]))} />}
       {!done && (

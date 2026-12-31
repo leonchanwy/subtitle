@@ -508,7 +508,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(cueTexts()).toEqual(["吃飯然後回去"]);
       expect(container.querySelector(".level-chip")!.textContent).toBe("信心低");
       expect(container.querySelector(".heard")!.textContent).toContain("「吃飯然後回家」");
-      expect(button("寫馬來文")).toBeTruthy();
+      expect(button("做雙語")).toBeTruthy();
       await clickText("沒問題");
       expect(container.textContent).toContain("AI 已經處理好 2 句，沒有要看的句子");
       expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);

@@ -211,8 +211,8 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
             onChange={setTarget}
             disabled={running}
             options={[
-              { value: "bilingual", label: "雙語版", sub: "中文行加馬來文行" },
-              { value: "zh", label: "全中文版", sub: "不翻馬來文，比較省" },
+              { value: "bilingual", label: "雙語版", sub: "上下兩行" },
+              { value: "zh", label: "全中文版", sub: "只有中文一行，比較省" },
             ]}
           />
         </Field>
