@@ -336,7 +336,7 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     if (!container.querySelector(".glossary-group textarea")) await act(async () => adv.click());
     expect(container.querySelector<HTMLTextAreaElement>(".glossary-group textarea")!.value).toContain("小胖");
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".stepper button")).find((b) => b.textContent!.includes("看一遍"))!.click());
-    await clickText("寫馬來文");
+    await clickText("做雙語");
     await wait(() => !!container.querySelector('section[aria-label="下載"]'));
     await act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>("button.link-btn")).find((b) => b.textContent!.startsWith("下載結果檔"))!.click());
     const r = JSON.parse(await lastBlobText()) as RunResult;
@@ -361,7 +361,7 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     expect(source).not.toContain("speaker");
     expect(source).not.toContain("〔待翻譯〕");
 
-    expect(container.textContent).toContain("有 1 句講馬來文或英文，還沒有中文意思");
+    expect(container.textContent).toContain("有 1 句不是講華文，還沒有中文意思");
     await clickText("下載全中文 SRT");
     const zh = await lastBlobText();
     expect(zh).toContain("〔待翻譯〕kau nak makan apa");
@@ -369,12 +369,12 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
 
     // 雙語要先寫馬來文行：不用跳到翻譯頁
     expect(button("下載雙語 SRT")!.disabled).toBe(true);
-    expect(container.textContent).toContain("馬來文寫好就能下載");
-    await clickText("寫馬來文");
+    expect(container.textContent).toContain("第二行寫好就能下載");
+    await clickText("做雙語");
     await wait(() => !button("下載雙語 SRT")!.disabled);
     // 講馬來文的那句不送 AI 寫馬來文
     expect(calls.translate.flat()).toHaveLength(3);
-    expect(container.textContent).toContain("AI 寫了 2 句馬來文");
+    expect(container.textContent).toContain("AI 寫了 2 句第二行");
     await clickText("下載雙語 SRT");
     const bi = await lastBlobText();
     // 和 CCY 定稿一樣：中文在上、馬來文在下，每行深藍字
@@ -406,7 +406,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect([calls.eleven.length, calls.gemini, calls.openai.length, calls.listen.length, calls.judge.length]).toEqual([1, 0, 1, 0, 0]);
     // 一打開只列沒把握的那一句，顯示的是中文意思；這句講馬來文，但檢查時當中文看
     expect(container.textContent).toContain("AI 已經處理好 3 句，剩 1 句沒把握");
-    expect(container.textContent).not.toContain("馬來文標點");
+    expect(container.textContent).not.toContain("第二行標點");
     expect(cueTexts()).toEqual(["你要吃什麼？"]);
     const box = container.querySelector<HTMLInputElement>(".cue-text")!;
     await act(async () => box.focus());
@@ -415,7 +415,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect(loadWork()!.episode!.lines[1].source).toBe("kau nak makan apa");
 
     // 按「寫馬來文」過去就自動寫，不用再按一次
-    await clickText("寫馬來文");
+    await clickText("做雙語");
     await wait(() => !!container.querySelector('section[aria-label="下載"]'));
     await wait(() => calls.translate.length > 0 && !button("下載雙語 SRT")!.disabled);
     // 三句都有送；第二句人改過中文，照模型寫的
@@ -892,8 +892,8 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     const gate = new Promise<void>((r) => (release = r));
     const real = getClientOverrides().fetch!;
     setClientOverridesForTests({ baseURL: "https://fake.test", fetch: async (u, i) => (/chat\/completions/.test(String(u)) ? (await gate, real(u, i)) : real(u, i)) });
-    await clickText("寫馬來文");
-    await wait(() => container.textContent!.includes("AI 正在寫馬來文"));
+    await clickText("做雙語");
+    await wait(() => container.textContent!.includes("AI 正在做雙語"));
     await goHash("#/transcribe/2");
     expect(container.querySelector('section[aria-label="下載"]')).toBeTruthy();
     await goHash("#/history");
@@ -908,8 +908,8 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     const calls = mockApis();
     await toStep3();
     const pick = (label: string) => act(async () => Array.from(container.querySelectorAll<HTMLButtonElement>(".output-card")).find((b) => b.querySelector("strong")!.textContent === label)!.click());
-    expect(container.querySelector('.output-card[aria-checked="true"]')!.textContent).toContain("翻譯");
-    expect(container.querySelector<HTMLSelectElement>('select[aria-label="翻譯成什麼語言"]')!.value).toBe("ms");
+    expect(container.querySelector('.output-card[aria-checked="true"]')!.textContent).toContain("雙語");
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="第二行的語言"]')!.value).toBe("ms");
     await pick("原文");
     await clickText("開始做字幕");
     await wait(() => !!container.querySelector(".cue-list"), 15000);

@@ -131,7 +131,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
       setRows(target === "zh" ? ["zh"] : ["zh", "ms"]);
       const ep: Episode = { ...episode, lines: r.lines };
       void recordTranslate({ ...episodeToSubs(r.lines, zhRow), lang1: MS, lang2: ZH, name: baseName(name), standard: ccy, mixed: true, episode: ep, target, zhRow }, `${provider} ${model}`, preset).catch(() => {});
-      const parts = [`送模型翻了 ${r.asked.zh} 句中文行、${r.asked.ms} 句馬來文行`, `${r.spoken.zh + r.spoken.ms} 行直接用原話`];
+      const parts = [`送模型翻了 ${r.asked.zh} 句中文行、${r.asked.ms} 句第二行`, `${r.spoken.zh + r.spoken.ms} 行直接用原話`];
       if (r.costUsd != null) parts.push(`這次大約 ${formatUsd(r.costUsd)}`);
       if (r.fatalError) setError(`${r.fatalError} 已經翻好的部分仍可下載。`);
       else if (r.failures.length) {
@@ -173,7 +173,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
 
   return (
     <div>
-      <PageHeader icon={<IconGlobe size={24} />} title="雙語字幕翻譯" desc="照鎖定的原文翻中文行和馬來文行。講華文的句子中文行直接用原話、講馬來文的句子馬來文行直接用原話，只翻另一行。" />
+      <PageHeader icon={<IconGlobe size={24} />} title="雙語字幕翻譯" desc="照鎖定的原文做中文和第二行。講的話和那一行同一種語言就直接用原話，只翻另一行。" />
       <Alert kind="info">
         已接上剛才校對好的 {live.length} 句：華文 {langCount.zh} 句、馬來文 {langCount.ms} 句、英文 {langCount.en} 句。原話版、全中文版、雙語版都從這份資料產生，不會各翻一次。
       </Alert>
@@ -211,8 +211,8 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
             onChange={setTarget}
             disabled={running}
             options={[
-              { value: "bilingual", label: "雙語版", sub: "中文行加馬來文行" },
-              { value: "zh", label: "全中文版", sub: "不翻馬來文，比較省" },
+              { value: "bilingual", label: "雙語版", sub: "上下兩行" },
+              { value: "zh", label: "全中文版", sub: "只有中文一行，比較省" },
             ]}
           />
         </Field>
@@ -224,7 +224,7 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
               onChange={setZhRow}
               disabled={running}
               options={[
-                { value: "zh", label: "全中文", sub: "夾雜的英文、馬來文詞也寫成中文" },
+                { value: "zh", label: "全中文", sub: "夾雜的外語詞也寫成中文" },
                 { value: "source", label: "原話", sub: "華文句照實際講的話" },
               ]}
             />
@@ -255,11 +255,11 @@ export default function TranslateEpisode({ episode, name, preset, initial }: { e
           <p className="price-line">
             {plan.send === 0
               ? `沒有要送模型的句子${plan.spoken.zh + plan.spoken.ms ? `，${plan.spoken.zh + plan.spoken.ms} 行會直接用原話` : ""}。`
-              : `這次要送 ${plan.send} 句：${plan.zh.n} 句寫中文行、${plan.ms.n} 句寫馬來文行；${plan.spoken.zh + plan.spoken.ms} 行直接用原話。${cost == null ? `${model} 的價格官方沒有公布，沒辦法估算。` : `用 ${model} 大概 ${formatUsd(cost)}。`}`}{" "}
+              : `這次要送 ${plan.send} 句：${plan.zh.n} 句寫中文行、${plan.ms.n} 句寫第二行；${plan.spoken.zh + plan.spoken.ms} 行直接用原話。${cost == null ? `${model} 的價格官方沒有公布，沒辦法估算。` : `用 ${model} 大概 ${formatUsd(cost)}。`}`}{" "}
             估算，價格查於 {PRICES_CHECKED}。
           </p>
         </Field>
-        <NeedAiKey id={provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"} what="中文加馬來文可以" />
+        <NeedAiKey id={provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"} what="做雙語可以" />
         <RunButton running={running} disabled={!apiKey || (plan.send === 0 && plan.filled.zh + plan.filled.ms === 0)} need={!apiKey ? "先填上面的 API Key" : "這一集沒有要翻的句子"} onRun={() => run(false)} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {running && <Progress value={progress} label="翻譯中" />}
         {error && <Alert kind="error">{error}</Alert>}

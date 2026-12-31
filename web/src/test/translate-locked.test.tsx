@@ -306,7 +306,7 @@ describe("交接和紀錄", () => {
     const got = (await getEntry(e.id))!;
     expect(got.data).toMatchObject({ kind: "translate", target: "zh", zhRow: "source" });
     expect(got.lines).toBe(4);
-    expect(downloadsFor(got).map((f) => f.label)).toEqual(["雙語：上中文、下馬來文", "全中文版", "原話版（照實際講的話）"]);
+    expect(downloadsFor(got).map((f) => f.label)).toEqual(["雙語", "全中文版", "原話版（照實際講的話）"]);
     expect(episodeFiles("x", ep())[2].content).toContain("我想去 pasar 買菜");
     const old = await recordTranslate({ subs: [{ id: "1", timestamp: "00:00:00,000 --> 00:00:01,000", text: "你好" }], trans: [{ original: "你好", 馬來語: "Hai", 繁體中文: "你好" }], lang1: "馬來語", lang2: "繁體中文", name: "old", standard: true, mixed: false });
     expect(downloadsFor((await getEntry(old.id))!)[0].content).toContain("Hai");
@@ -375,10 +375,10 @@ describe("翻譯頁：從影音轉字幕帶來 Episode", () => {
     await act(async () => button("鎖定全部原文")!.click());
     await wait(() => !!container.textContent?.includes("全部 4 句原文都鎖定了"));
     expect(container.textContent).toContain("雙語的中文行");
-    expect(container.textContent).toContain("這次要送 4 句：3 句寫中文行、3 句寫馬來文行");
+    expect(container.textContent).toContain("這次要送 4 句：3 句寫中文行、3 句寫第二行");
     await act(async () => button("開始翻譯")!.click());
     await wait(() => !!container.textContent?.includes("翻譯完成"));
-    expect(container.textContent).toContain("送模型翻了 3 句中文行、3 句馬來文行");
+    expect(container.textContent).toContain("送模型翻了 3 句中文行、3 句第二行");
     const preview = () => container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value;
     expect(preview()).toContain("我想去巴剎買菜\nTerjemahan l0004");
     expect(preview()).toContain("我們今天去夜市\nTerjemahan l0001");

@@ -526,7 +526,7 @@ export async function translateLines(input: LineRecord[], opts: TranslateLinesOp
         const ms = fin.ms && fin.ms !== UNCLEAR_MARKER ? fin.ms : "";
         const unsure = msg(["unclear", "long", "glossary", "name"]) ?? (!ms && opts.keepBlank ? "AI 沒有寫出這句" : undefined);
         if (ms || unsure) rec = setTranslation(rec, "ms", { text: ms, model: opts.model, ...(unsure ? { unsure } : {}) }, { spoken: true });
-        else flags.push({ id: l.id, row: "ms", kind: "unclear", msg: "模型沒有寫這句的馬來文，下次翻譯會再送一次" });
+        else flags.push({ id: l.id, row: "ms", kind: "unclear", msg: "模型沒有寫這句的第二行，下次翻譯會再送一次" });
         for (const f of lineFlags) if (f.kind !== "zhMissing") flags.push({ id: l.id, row: "ms", kind: f.kind, msg: f.msg });
       }
     }
