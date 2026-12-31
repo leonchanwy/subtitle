@@ -77,8 +77,15 @@ export function presetFor(preset: Preset, o: Output): Preset {
   return writing === writingOf(preset) ? preset : { ...preset, writing };
 }
 
+/** 畫面上怎麼叫翻譯的那一行：雙語叫「第二行」，只有一行的才寫語言 */
+export const rowName = (lang: OutLang, withZh: boolean) => (withZh ? "第二行" : outLang(lang).label);
+/** 按鈕、標題上做的事：「做雙語」「寫英文」 */
+export const makeName = (lang: OutLang, withZh: boolean) => (withZh ? "做雙語" : `寫${outLang(lang).label}`);
+
 export function outputName(o: Output): string {
   if (o.kind === "source") return "原文";
   if (o.kind === "zh") return "中文";
-  return o.withZh ? `中文＋${outLang(o.lang).label}` : outLang(o.lang).label;
+  if (!o.withZh) return outLang(o.lang).label;
+  // 平常就是「雙語」；第二行換成別的語言才寫出是哪一種
+  return o.lang === "ms" ? "雙語" : `雙語（${outLang(o.lang).label}）`;
 }

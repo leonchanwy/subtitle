@@ -16,7 +16,9 @@ import { toRows } from "./twoRows";
 
 export type PremiereLink = { port: number; token: string };
 /** 這個分頁正在改哪一份；存在分頁裡（sessionStorage），重新整理還在，別的分頁看不到 */
-export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes; /** 人說不要等 Claude、要自己改：重新整理也不要又自己開始 */ self?: boolean; /** 面板選了付費的、還沒開始；開始了就拿掉，重新整理不會又花一次 */ way?: "paid"; /** 什麼時候記的：舊分頁被 Chrome 收掉再點回來，它記的是舊的 */ at?: number; /** 付費的開始過：停掉或沒做成之後從面板再打開一頁，要停下來讓人選，不能自己又開始、也不能悄悄改走免費的 */ tried?: boolean; /** 上次放回去的那一份（hashString）：重新整理之後沒改過，就不要再放一條一樣的 */ sent?: string };
+/** paid＝全部交給付費 AI；eleven＝只請 ElevenLabs 聽，字還是 Claude 改 */
+export type PaidWay = "paid" | "eleven";
+export type PremiereSession = PremiereLink & { name: string; video: string; cuts: number[]; from?: PremiereJob["from"]; color?: string; notes?: EpisodeNotes; /** 人說不要等 Claude、要自己改：重新整理也不要又自己開始 */ self?: boolean; /** 面板選了付費的、還沒開始；開始了就拿掉，重新整理不會又花一次 */ way?: PaidWay; /** 什麼時候記的：舊分頁被 Chrome 收掉再點回來，它記的是舊的 */ at?: number; /** 付費的開始過：停掉或沒做成之後從面板再打開一頁，要停下來讓人選，不能自己又開始、也不能悄悄改走免費的。true 是以前存的，都是 paid */ tried?: PaidWay | boolean; /** 上次放回去的那一份（hashString）：重新整理之後沒改過，就不要再放一條一樣的 */ sent?: string };
 
 /** 看得懂的格式是第幾版。多加一個可以沒有的欄位不用變；拿掉、改名、改意思才加一，而且網站要先上線 */
 export const LINK_VERSION = 1;
@@ -44,8 +46,8 @@ export type PremiereJob = {
   topic?: string;
   /** 這一集的剪輯腳本或現場文字稿：面板從 Drive 帶來的。舊的面板、沒綁影片的沒有 */
   notes?: EpisodeNotes;
-  /** 在面板按了「最準的（付費）」：打開就直接做付費的，不用再按一次（面板上寫了價錢） */
-  way?: "paid";
+  /** 在面板選了付費的：打開就直接做，不用再按一次（面板上寫了價錢） */
+  way?: PaidWay;
   /** 已經改好放回去過的那一份：不是草稿了，不要又自己請 AI 從頭改 */
   edited?: boolean;
   /** 時間軸上那條字幕本來上的顏色（#RRGGBB）：自己下載 SRT 時要帶著；放回去的由面板加 */
@@ -217,7 +219,7 @@ export function readJob(v: unknown): PremiereJob {
     ...(typeof j.names === "string" && j.names.trim() ? { names: j.names.trim().slice(0, 500) } : {}),
     ...(typeof j.topic === "string" && j.topic.trim() ? { topic: j.topic.trim().slice(0, 200) } : {}),
     ...(readNotes(j.notes) ? { notes: readNotes(j.notes) } : {}),
-    ...(j.way === "paid" ? { way: "paid" as const } : {}),
+    ...(j.way === "paid" || j.way === "eleven" ? { way: j.way } : {}),
     ...(j.edited === true ? { edited: true } : {}),
     ...(typeof j.color === "string" && /^#[0-9a-f]{6}$/i.test(j.color) ? { color: j.color } : {}),
   };

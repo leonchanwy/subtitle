@@ -118,7 +118,7 @@ describe("雙語字幕翻譯的預設", () => {
     expect(standard()).toBe(false);
     await choose("第一種語言", "繁體中文");
     expect(standard()).toBe(true);
-    expect(Array.from(box.querySelectorAll("summary")).find((s) => s.textContent!.includes("翻譯風格"))!.textContent).toContain("馬來文照 CCY 的寫法");
+    expect(Array.from(box.querySelectorAll("summary")).find((s) => s.textContent!.includes("翻譯風格"))!.textContent).toContain("第二行照 CCY 的寫法");
     await act(async () => (Array.from(box.querySelectorAll("label.check")).find((l) => l.textContent!.includes("套用 CCY 長影片標準"))!.querySelector("input") as HTMLInputElement).click());
     expect(standard()).toBe(false);
     expect(ai()).toContain("Claude"); // 只有 Claude 的 key，不換成要另一把 key 的
@@ -180,7 +180,7 @@ describe("按不下去的時候說缺什麼", () => {
       expect(said).toContain("Claude、OpenAI、Google AI Studio 有一把就能用");
       expect(said).toContain("在 Premiere 面板「剪輯 › 上字幕」處理。");
     }
-    expect(box.querySelector(".need-key")!.textContent).not.toContain("馬來文");
+    expect(box.querySelector(".need-key")!.textContent).not.toContain("雙語");
     await act(async () => setKey("openai", "x"));
     expect(box.querySelector(".need-key small")).toBeNull();
   });

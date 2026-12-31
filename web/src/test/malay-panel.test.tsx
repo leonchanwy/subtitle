@@ -80,7 +80,7 @@ describe("馬來文面板", () => {
     expect(now[1].ms).toMatchObject({ text: "Entahlah", stale: false });
     expect(now[1].ms!.unsure).toBeUndefined();
     expect(malayStatus(now, true)).toEqual({ missing: 0, stale: 0 });
-    expect(text()).toContain("馬來文寫好了");
+    expect(text()).toContain("雙語寫好了");
     expect(left).toBe(0);
   });
 
@@ -101,7 +101,7 @@ describe("馬來文面板", () => {
     await act(async () => root.render(<Host auto={() => false} />));
     await tick();
     expect(sent).toEqual([]);
-    expect(text()).toContain("從校對好的中文寫成馬來文");
+    expect(text()).toContain("從校對好的中文寫成第二行");
     const done: LineRecord[] = start().map((l) => ({ ...l, ms: { text: "Sudah", model: "m" } }));
     done[0] = editZh(done[0], "我們去河邊");
     act(() => root.unmount());
@@ -164,7 +164,7 @@ describe("馬來文面板", () => {
     try {
       await act(async () => root.render(<Host auto={() => true} lines={lockNew([line(3, "你要吃什麼？", { source: "awak nak makan apa", lang: "ms" })])} />));
       await tick(200);
-      expect(text()).toContain("馬來文寫好了");
+      expect(text()).toContain("雙語寫好了");
       expect(left).toBe(0);
     } finally {
       reply.l0003 = old;

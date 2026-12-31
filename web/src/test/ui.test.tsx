@@ -508,7 +508,7 @@ describe("影音轉字幕（合併 ExactSub）", () => {
       expect(cueTexts()).toEqual(["吃飯然後回去"]);
       expect(container.querySelector(".level-chip")!.textContent).toBe("信心低");
       expect(container.querySelector(".heard")!.textContent).toContain("「吃飯然後回家」");
-      expect(button("寫馬來文")).toBeTruthy();
+      expect(button("做雙語")).toBeTruthy();
       await clickText("沒問題");
       expect(container.textContent).toContain("AI 已經處理好 2 句，沒有要看的句子");
       expect(cueTexts()).toEqual(["今天我們去吉隆坡", "吃飯然後回去"]);
@@ -587,7 +587,7 @@ describe("CCY 長影片字幕標準", () => {
       expect(panel().querySelector("summary")!.textContent).toContain("自動檢查：");
       // 預設收起來
       expect(panel().open).toBe(false);
-      expect(panel().textContent).toContain("馬來文由母語同事看過");
+      expect(panel().textContent).toContain("第二行由母語同事看過");
       const item = Array.from(panel().querySelectorAll<HTMLButtonElement>("button.check-item")).find((b) => b.textContent!.includes("第 2 句"))!;
       await act(async () => item.click());
       expect(container.querySelectorAll(".cue-row")[1].className).toContain("selected");
@@ -620,19 +620,19 @@ describe("CCY 長影片字幕標準", () => {
         el.dispatchEvent(new Event("input", { bubbles: true }));
       });
     };
-    expect(field("規則：馬來文最多字元").value).toBe("50");
-    await setVal(field("規則：馬來文最多字元"), "36");
+    expect(field("規則：第二行最多字元").value).toBe("50");
+    await setVal(field("規則：第二行最多字元"), "36");
     await setVal(field("規則：用字表"), "什麽=什麼\n部份=部分");
     await setVal(field("規則：語助詞"), "嗯, 啊，喔");
-    await setVal(field("規則：馬來文規則"), "句尾不加句號\n統一用 saja");
+    await setVal(field("規則：第二行規則"), "句尾不加句號\n統一用 saja");
     const p = getPreset("ccy-long");
     expect(p.malay).toEqual({ ...basePreset("ccy-long").malay, maxChars: 36, rules: ["句尾不加句號", "統一用 saja"] });
     expect(p.variants).toBe("什麽=什麼\n部份=部分");
     expect(p.fillers).toEqual(["嗯", "啊", "喔"]);
-    expect(container.textContent).toContain("馬來文最多 36 個字元");
+    expect(container.textContent).toContain("第二行最多 36 個字元");
     await clickText("恢復 CCY 長影片 的預設規則");
     expect(getPreset("ccy-long")).toEqual(basePreset("ccy-long"));
-    expect(field("規則：馬來文最多字元").value).toBe("50");
+    expect(field("規則：第二行最多字元").value).toBe("50");
     expect(field("規則：語助詞").value).toBe("嗯, 哦, 對, 喔, 噢");
   });
 
@@ -673,7 +673,7 @@ describe("CCY 長影片字幕標準", () => {
     await wait(() => !!std());
     expect(std()!.checked).toBe(true);
     // 語體預設正式
-    expect(container.querySelector<HTMLSelectElement>('select[aria-label="馬來文人稱和語體"]')!.value).toBe("formal");
+    expect(container.querySelector<HTMLSelectElement>('select[aria-label="第二行的人稱和語體"]')!.value).toBe("formal");
     const start = () => Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "開始翻譯")!;
     await wait(() => !start().disabled);
     await act(async () => start().click());

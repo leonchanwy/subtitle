@@ -783,10 +783,10 @@ describe("從 Premiere 打開", () => {
       heard.push(e.data);
       if (!e.data.ask) return;
       told.push(e.data.force);
-      c.postMessage({ to: e.data.from, ...(e.data.force ? { say: "gone" } : { say: "busy", why: "ai", what: "請 Claude 寫馬來文" }) });
+      c.postMessage({ to: e.data.from, ...(e.data.force ? { say: "gone" } : { say: "busy", why: "ai", what: "請 Claude 做雙語" }) });
     };
     await open();
-    await wait(() => text().includes("在另一個分頁做到一半，Claude 還在做「請 Claude 寫馬來文」"));
+    await wait(() => text().includes("在另一個分頁做到一半，Claude 還在做「請 Claude 做雙語」"));
     expect(loadSession()).toBeNull();
     expect(panel.asked.filter((x) => x === "audio")).toHaveLength(0);
     await press(button(/^找不到那一頁，在這裡重新做$/)[0]);
@@ -1424,32 +1424,32 @@ describe("從 Premiere 打開", () => {
       it("按錯了：「不要了」就收掉，別的按鈕馬上可以按", async () => {
         await heardOne();
         await byMyself();
-        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await press(button(/^請 Claude 做雙語$/)[0]);
         await wait(() => text().includes("寫完會自己回到這裡"));
         const fix = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "請 Claude 改一遍")!;
         expect(fix().disabled).toBe(true);
         await press(button(/^不要了$/)[0]);
         expect(box.drops).toBe(1);
         await wait(() => !fix().disabled);
-        expect(button(/^請 Claude 寫馬來文$/)).toHaveLength(1);
+        expect(button(/^請 Claude 做雙語$/)).toHaveLength(1);
       }, 20000);
 
       it("在寫馬來文就放回去：不說可以關掉、關了會提醒；換到別步看得到它還在寫，也有地方可以說不要", async () => {
         await heardOne();
         await byMyself();
-        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await press(button(/^請 Claude 做雙語$/)[0]);
         await wait(() => text().includes("寫完會自己回到這裡"));
         await press(button(/^放回 Premiere/).at(-1)!);
         await wait(() => text().includes("已經放上時間軸"));
-        expect(text()).toContain("Claude 還在做「請 Claude 寫馬來文」，好之前先不要關掉這一頁。");
+        expect(text()).toContain("Claude 還在做「請 Claude 做雙語」，好之前先不要關掉這一頁。");
         expect(text()).not.toContain("這一頁可以關掉了");
         await pause(1100); // 剛打開 Claude 的那一秒不提醒：打開別的程式也會觸發
         const bye = new Event("beforeunload", { cancelable: true });
         window.dispatchEvent(bye);
         expect(bye.defaultPrevented).toBe(true);
-        expect(text()).toContain("「請 Claude 寫馬來文」還在寫");
+        expect(text()).toContain("「請 Claude 做雙語」還在寫");
         await press([...container.querySelectorAll<HTMLButtonElement>(".ask-note button")][0]);
-        expect(text()).not.toContain("「請 Claude 寫馬來文」還在寫");
+        expect(text()).not.toContain("「請 Claude 做雙語」還在寫");
         expect(box.drops).toBe(1);
       }, 20000);
 
@@ -1466,16 +1466,16 @@ describe("從 Premiere 打開", () => {
 
       it("一次只請一件：改字幕的時候看不到馬來文那顆；好了才可以，看完那一頁也有", async () => {
         await asked();
-        const malay = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "請 Claude 寫馬來文");
+        const malay = () => [...container.querySelectorAll("button")].find((b) => b.textContent === "請 Claude 做雙語");
         expect(malay()).toBeUndefined();
         await hand(`${numberOf("什麼都好吃")}|什麼都很好吃\n完`);
         await wait(() => text().includes("Claude 改好了"));
         await allLines();
         expect(malay()!.disabled).toBe(false);
         await press(malay()!);
-        await wait(() => lastPut().what === "寫馬來文");
+        await wait(() => lastPut().what === "做雙語");
         await hand("1|Hari ini\n2|Sedap\n完");
-        await wait(() => /寫好 \d 句馬來文/.test(text()));
+        await wait(() => /寫好 \d 句雙語/.test(text()));
       }, 20000);
 
       it("從面板再打開一頁：說 Claude 正在別的分頁做，不會當成沒請過", async () => {
@@ -1609,6 +1609,61 @@ describe("從 Premiere 打開", () => {
         await pause(900);
         await workSaved();
         expect((await listHistory())[0].service).toBe("ElevenLabs ＋ 訂閱的 Claude");
+      });
+
+      describe("在面板選的就是「ElevenLabs 聽、Claude 改」", () => {
+        const from = async (k: string) => {
+          panel.job = { ...(panel.job as object), way: "eleven" };
+          panel.token = k;
+          await open(`#/premiere?p=51234&k=${k}`);
+        };
+
+        it("一打開就請 ElevenLabs 聽，聽完接著請 Claude 改；免費的不會同時跑，重新整理不會再付", async () => {
+          setKey("elevenlabs", "sk_test_1234567890");
+          let asks = 0;
+          panel.claude = () => (asks++, new Promise(() => {}));
+          await from("a7".repeat(24));
+          await wait(() => asks === 1);
+          expect([paid.length, ear.times]).toEqual([1, 0]);
+          expect(loadSession()).toMatchObject({ tried: "eleven" });
+          expect(loadSession()?.way).toBeUndefined();
+          await pause(700);
+          act(() => root.unmount());
+          keepFile(null);
+          root = createRoot(container);
+          await open("#/transcribe/2");
+          await wait(() => asks === 2 || text().includes("Claude 正在寫"));
+          expect(paid).toHaveLength(1);
+          expect(text()).not.toContain("停掉了，或沒有做完");
+        }, 20000);
+
+        it("沒有 key：先停下來請人存，不會悄悄改走免費的；存好自己開始", async () => {
+          panel.claude = () => new Promise(() => {});
+          await from("a8".repeat(24));
+          await wait(() => button(/^先存 ElevenLabs key$/).length > 0);
+          expect(button(/^改用免費的$/)).toHaveLength(1);
+          await pause(300);
+          expect([paid.length, ear.times]).toEqual([0, 0]);
+          await act(async () => setKey("elevenlabs", "sk_test_1234567890"));
+          await wait(() => paid.length === 1);
+        }, 20000);
+
+        it("沒聽成：停下來讓人選，不會自己又送一次、也不會改走免費的；按了才接著做", async () => {
+          setKey("elevenlabs", "sk_test_1234567890");
+          const good = reply;
+          reply = () => new Response(JSON.stringify({ detail: { status: "quota_exceeded", message: "quota" } }), { status: 401 });
+          let asks = 0;
+          panel.claude = () => (asks++, new Promise(() => {}));
+          await from("a9".repeat(24));
+          await wait(() => button(/^接著做（約 US\$0\.04）$/).length === 1, 20000);
+          const sent = paid.length;
+          await pause(300);
+          expect([paid.length, ear.times, asks]).toEqual([sent, 0, 0]);
+          reply = good;
+          await press(button(/^接著做（/)[0]);
+          await wait(() => asks === 1);
+          expect([paid.length, ear.times]).toEqual([sent + 1, 0]);
+        }, 40000);
       });
 
       it("講什麼語言照這個風格平常的設定送：CCY 是華馬混講，面板只說得出「中文」", async () => {
@@ -2478,16 +2533,16 @@ describe("從 Premiere 打開", () => {
         const says = [{ ok: false, text: "Claude 沒有回應，再按一次。" }, { ok: true, text: "好的，我來寫" }];
         panel.claude = async (p) => says.shift() ?? malay(p, "1|Kami makan di pasar malam", "2|Pernah makan?");
         await mine();
-        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
+        await wait(() => button(/^請 Claude 做雙語$/).length === 1);
         expect(button(/複製給 Claude/)).toHaveLength(0);
-        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await press(button(/^請 Claude 做雙語$/)[0]);
         await wait(() => text().includes("Claude 沒有回應"));
         expect(sub(1)).toBeNull();
         expect(button(/^改用複製貼上$/)).toHaveLength(1);
         await press(button(/^再試一次$/)[0]);
         await wait(() => text().includes("Claude 這次的回答用不了")); // 不是「整段貼回來」：沒有人貼
         await press(button(/^再試一次$/)[0]);
-        await wait(() => text().includes("寫好 2 句馬來文"));
+        await wait(() => text().includes("寫好 2 句雙語"));
         await press(button(/^全部/)[0]);
         expect([sub(1)!.value, sub(2)!.value]).toEqual(["Kami makan di pasar malam", "Pernah makan?"]);
       });
@@ -2499,8 +2554,8 @@ describe("從 Premiere 打開", () => {
         const got: string[] = [];
         panel.claude = (p) => (got.push(p), new Promise((r) => (finish = () => r({ ok: true, text: `${/代碼 \w+/.exec(p)![0]}\n1|Kami makan di pasar malam\n2|Pernah makan?\n完` }))));
         await mine();
-        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
-        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => button(/^請 Claude 做雙語$/).length === 1);
+        await press(button(/^請 Claude 做雙語$/)[0]);
         await wait(() => got.length === 1);
         await pause(100);
         const c = new BroadcastChannel("atsub.premiere-tab");
@@ -2508,14 +2563,14 @@ describe("從 Premiere 打開", () => {
         c.onmessage = (e) => void heard.push(e.data);
         c.postMessage({ ask: panel.token, from: "乙", force: false });
         await wait(() => heard.some((m) => m.to && m.say !== "wait"));
-        expect(heard.at(-1)).toMatchObject({ say: "busy", why: "ai", what: "請 Claude 寫馬來文" });
+        expect(heard.at(-1)).toMatchObject({ say: "busy", why: "ai", what: "請 Claude 做雙語" });
         // 等的時候走到別的工具也一樣
         await act(async () => void (window.location.hash = "#/correct"));
         await pause(50);
         const n = heard.length;
         c.postMessage({ ask: panel.token, from: "乙", force: false });
         await wait(() => heard.slice(n).some((m) => m.to && m.say !== "wait"));
-        expect(heard.at(-1)).toMatchObject({ say: "busy", why: "ai", what: "請 Claude 寫馬來文" });
+        expect(heard.at(-1)).toMatchObject({ say: "busy", why: "ai", what: "請 Claude 做雙語" });
         await act(async () => void (window.location.hash = "#/transcribe/2"));
         await pause(100);
         await act(async () => finish());
@@ -2533,15 +2588,15 @@ describe("從 Premiere 打開", () => {
         panel.job = two;
         panel.claude = async () => ({ ok: false, text: "這個月的 Claude 額度用完了。" });
         await mine();
-        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
-        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => button(/^請 Claude 做雙語$/).length === 1);
+        await press(button(/^請 Claude 做雙語$/)[0]);
         await wait(() => button(/^改用複製貼上$/).length === 1);
         await press(button(/^改用複製貼上$/)[0]);
-        await press(button(/複製給 Claude 寫馬來文/)[0]);
+        await press(button(/複製給 Claude 做雙語/)[0]);
         expect(board).toMatch(/\n1\|\d+\|我們去夜市吃飯\n/);
         board = malay(board, "1|Kami makan di pasar malam", "2|Pernah makan?").text;
         await press(button(/貼上 Claude 的回答/)[0]);
-        await wait(() => text().includes("寫好 2 句馬來文"));
+        await wait(() => text().includes("寫好 2 句雙語"));
       });
 
       it("等的時候又改了字：收下的是照現在的字幕，不會把剛改的蓋回去", async () => {
@@ -2549,8 +2604,8 @@ describe("從 Premiere 打開", () => {
         let finish = () => {};
         panel.claude = (p) => new Promise((r) => (finish = () => r(malay(p, "1|Kami makan di pasar malam", "2|Pernah makan?"))));
         await mine();
-        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
-        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => button(/^請 Claude 做雙語$/).length === 1);
+        await press(button(/^請 Claude 做雙語$/)[0]);
         await wait(() => text().includes("Claude 正在寫"));
         await press(button(/^全部/)[0]);
         await type(line(2), "你有吃過嗎？");
@@ -2566,15 +2621,15 @@ describe("從 Premiere 打開", () => {
         let asked = 0;
         panel.claude = (p) => (asked++, new Promise((r) => (finish = () => r(malay(p, "1|Kami makan di pasar malam", "2|Pernah makan?")))));
         await mine();
-        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
-        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => button(/^請 Claude 做雙語$/).length === 1);
+        await press(button(/^請 Claude 做雙語$/)[0]);
         await wait(() => text().includes("Claude 正在寫"));
         await press(button(/^邊播邊看$/)[0]);
-        await wait(() => text().includes("「請 Claude 寫馬來文」還在寫"));
+        await wait(() => text().includes("「請 Claude 做雙語」還在寫"));
         await act(async () => finish());
-        await wait(() => text().includes("「請 Claude 寫馬來文」寫好了，還沒放進字幕"));
+        await wait(() => text().includes("「請 Claude 做雙語」寫好了，還沒放進字幕"));
         await press(button(/整份清單|回.*清單/)[0]);
-        await wait(() => text().includes("寫好 2 句馬來文"));
+        await wait(() => text().includes("寫好 2 句雙語"));
         expect(asked).toBe(1);
         expect(text()).not.toContain("寫好了，還沒放進字幕");
       });
@@ -2640,13 +2695,13 @@ describe("從 Premiere 打開", () => {
         await mine();
         await byMyself();
         asked.length = 0;
-        await wait(() => button(/^請 Claude 寫馬來文$/).length === 1);
-        await press(button(/^請 Claude 寫馬來文$/)[0]);
+        await wait(() => button(/^請 Claude 做雙語$/).length === 1);
+        await press(button(/^請 Claude 做雙語$/)[0]);
         await wait(() => text().includes("Claude 正在寫"));
         expect(button(/^請 Claude 改一遍$/)).toHaveLength(0);
-        expect(text()).toContain("Claude 正在做「請 Claude 寫馬來文」，做完再按。");
+        expect(text()).toContain("Claude 正在做「請 Claude 做雙語」，做完再按。");
         await act(async () => finish());
-        await wait(() => text().includes("寫好 2 句馬來文"));
+        await wait(() => text().includes("寫好 2 句雙語"));
         expect(asked).toEqual(["馬來文"]);
       });
 
@@ -2673,14 +2728,14 @@ describe("從 Premiere 打開", () => {
       panel.job = { ...JOB, from: "timeline", words: [], cuts: [], names: "小美", cues: [{ start: 0, end: 2, text: "我們去夜市吃飯" }, { start: 2, end: 3, text: "小美你吃過嗎？" }, { start: 3, end: 4, text: "蝦米碗糕" }] };
       const sub = (n: number) => container.querySelector<HTMLInputElement>(`input[aria-label="第 ${n} 句的第二行"]`);
       await open();
-      await wait(() => button(/複製給 Claude 寫馬來文/).length === 1);
+      await wait(() => button(/複製給 Claude 做雙語/).length === 1);
       expect(sub(1)).toBeNull();
-      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      await press(button(/複製給 Claude 做雙語/)[0]);
       expect(board).toMatch(/\n1\|\d+\|我們去夜市吃飯\n/);
       const answer = `${/代碼 \w+/.exec(board)![0]}\n1|kami makan di pasar malam\n2|Siao Mei pernah makan\n3|? 看不出在講什麼\n完`;
       board = answer;
       await press(button(/貼上 Claude 的回答/)[0]);
-      await wait(() => text().includes("寫好 2 句馬來文；1 句請你看一下"));
+      await wait(() => text().includes("寫好 2 句雙語；1 句請你看一下"));
       await press(button(/^全部/)[0]);
       expect([1, 2, 3].map((n) => sub(n)!.value)).toEqual(["Kami makan di pasar malam", "Siao Mei pernah makan?", ""]);
 
@@ -2689,7 +2744,7 @@ describe("從 Premiere 打開", () => {
       await act(async () => void line(1).dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true, cancelable: true })));
       expect(sub(1)).toBeNull();
       expect(text()).not.toContain("寫好 2 句");
-      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      await press(button(/複製給 Claude 做雙語/)[0]);
       board = answer;
       await press(button(/貼上 Claude 的回答/)[0]);
       await wait(() => !!sub(1));
@@ -2700,7 +2755,7 @@ describe("從 Premiere 打開", () => {
       expect(panel.posts[0].srt).toContain("蝦米碗糕\nKuih apa ini\n");
 
       await press(button(/回去看字幕/)[0]);
-      await press(button(/不要馬來文了/)[0]);
+      await press(button(/不要雙語了/)[0]);
       expect(sub(1)).toBeNull();
       expect(line(1).value).toBe("我們去夜市吃飯");
     });
@@ -2712,11 +2767,11 @@ describe("從 Premiere 打開", () => {
       await press(button(/貼上 Claude 的回答/)[0]);
       await wait(() => text().includes("Claude 改好了"));
       await press(button(/^整份清單$/)[0]);
-      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      await press(button(/複製給 Claude 做雙語/)[0]);
       const n = board.split("\n").filter((l) => /^\d+\+?\|\d+\|/.test(l)).length;
       board = [/代碼 \w+/.exec(board)![0], ...Array.from({ length: n }, (_, i) => `${i + 1}|Ayat ${i + 1}`), "完"].join("\n");
       await press(button(/貼上 Claude 的回答/)[0]);
-      await wait(() => text().includes(`寫好 ${n} 句馬來文`));
+      await wait(() => text().includes(`寫好 ${n} 句雙語`));
       await press(button(/^放回 Premiere/).at(-1)!);
       await wait(() => panel.posts.length === 1);
       expect(panel.posts[0].srt).toMatch(/\nAyat 1\n/);
@@ -2729,7 +2784,7 @@ describe("從 Premiere 打開", () => {
     it("貼錯格就擋下來、說是哪一格的，字都沒有動", async () => {
       await open();
       await byMyself();
-      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      await press(button(/複製給 Claude 做雙語/)[0]);
       const code = /代碼 \w+/.exec(board)![0];
       board = "1|今天我們去夜市吃飯\n2|什麼都好吃\n完";
       await press(button(/貼上 Claude 的回答/)[0]);
@@ -2741,7 +2796,7 @@ describe("從 Premiere 打開", () => {
       for (const t of [`${code}\n1|Hari ini kami makan\n2|Semua sedap\n完`, "1|Hari ini kami makan\n2|Semua sedap\n完"]) {
         board = t;
         await press(button(/貼上 Claude 的回答/)[0]);
-        await wait(() => text().includes("這是馬來文的回答，貼到"));
+        await wait(() => text().includes("這是做雙語的回答，貼到"));
       }
       expect(container.querySelector(".making")).not.toBeNull();
     });
@@ -2767,19 +2822,19 @@ describe("從 Premiere 打開", () => {
       await byMyself();
       expect(line(1).value).toBe("我自己改的");
 
-      await press(button(/複製給 Claude 寫馬來文/)[0]);
+      await press(button(/複製給 Claude 做雙語/)[0]);
       board = `${/代碼 \w+/.exec(board)![0]}\n1|Ayat saya`;
       await press(button(/貼上 Claude 的回答/).at(-1)!);
-      await wait(() => text().includes("寫好 1 句馬來文"));
+      await wait(() => text().includes("寫好 1 句雙語"));
       expect(button(/^請 Claude 改一遍$/)).toHaveLength(0);
       // 還有幾句沒有：照現在算，自己打完就不說了
-      expect(text()).toContain("還有 1 句沒有馬來文");
+      expect(text()).toContain("還有 1 句沒有第二行");
       await type(container.querySelector<HTMLInputElement>('input[aria-label="第 2 句的第二行"]')!, "Semua sedap");
-      expect(text()).not.toContain("沒有馬來文");
-      expect(button(/不要馬來文了/)).toHaveLength(1);
+      expect(text()).not.toContain("沒有第二行");
+      expect(button(/不要雙語了/)).toHaveLength(1);
     });
 
-    it("本來就是雙語、只請 Claude 補一句：不給「不要馬來文了」，人寫好的不會被拿掉", async () => {
+    it("本來就是雙語、只請 Claude 補一句：不給「不要雙語了」，人寫好的不會被拿掉", async () => {
       panel.job = { ...JOB, made: JOB.made + 2, from: "timeline", words: [], cuts: [], cues: [{ start: 0, end: 2, text: "我們去夜市\nKami pergi pasar malam" }, { start: 2, end: 3, text: "走吧" }] };
       await open();
       await wait(() => button(/複製給 Claude 補這 1 句/).length === 1);
@@ -2787,7 +2842,7 @@ describe("從 Premiere 打開", () => {
       board = `${/代碼 \w+/.exec(board)![0]}\n2|Jom`;
       await press(button(/貼上 Claude 的回答/)[0]);
       await wait(() => !!container.querySelector<HTMLInputElement>('input[aria-label="第 2 句的第二行"]')?.value);
-      expect(button(/不要馬來文了/)).toHaveLength(0);
+      expect(button(/不要雙語了/)).toHaveLength(0);
       expect(container.querySelector<HTMLInputElement>('input[aria-label="第 1 句的第二行"]')!.value).toBe("Kami pergi pasar malam");
     });
 

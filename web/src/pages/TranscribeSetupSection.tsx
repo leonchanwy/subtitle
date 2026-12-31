@@ -181,7 +181,7 @@ export function TranscribeSetupSection({
         <div className="names-field">
           <span className="names-label"><IconGlobe size={20} /><span>字幕要什麼語言？</span></span>
           <OutputPick value={out} last={() => lastTranslation(presetId)} onChange={setOut} disabled={running} {...(local ? { onlySource: true } : {})} />
-          {!local && (mode === "rule" || (effectiveMode === "rule" && canTranscribe)) && out.kind !== "source" && <p className="fallback-note">「依停頓斷句」不經過 AI，只能出原文。要中文或翻譯，請到「改設定」選別的做法。</p>}
+          {!local && (mode === "rule" || (effectiveMode === "rule" && canTranscribe)) && out.kind !== "source" && <p className="fallback-note">「依停頓斷句」不經過 AI，只能出原文。要中文或雙語，請到「改設定」選別的做法。</p>}
           {effectiveMode === "opus" && !composing && out.kind === "zh" && <p className="fallback-note">Claude 分步寫的是原文，外語句的中文要到下載頁再翻一次。要一次寫成中文，請到「改設定」選「最準確」。</p>}
         </div>
         <div className="names-field">

@@ -166,23 +166,23 @@ export function TranscribeProviderSection({
           </Field>
           {preset.malay && (
             <>
-              <p className="hint">雙語字幕的馬來文：翻譯和交片前檢查會照這些規則。</p>
+              <p className="hint">雙語字幕的第二行選馬來文時，翻譯和交片前檢查會照這些規則。</p>
               <div className="seg-controls">
                 <label className="mini">
-                  <span>馬來文最多 {preset.malay.maxChars} 個字元</span>
-                  <input type="range" min={20} max={60} value={preset.malay.maxChars} onChange={(e) => editMalay({ maxChars: +e.target.value })} aria-label="規則：馬來文最多字元" />
+                  <span>第二行最多 {preset.malay.maxChars} 個字元</span>
+                  <input type="range" min={20} max={60} value={preset.malay.maxChars} onChange={(e) => editMalay({ maxChars: +e.target.value })} aria-label="規則：第二行最多字元" />
                 </label>
                 <label className="mini">
-                  <span>馬來文每秒目標 {preset.malay.cpsTarget} 個字元</span>
-                  <input type="range" min={8} max={30} value={preset.malay.cpsTarget} onChange={(e) => editMalay({ cpsTarget: +e.target.value })} aria-label="規則：馬來文每秒目標字元" />
+                  <span>第二行每秒目標 {preset.malay.cpsTarget} 個字元</span>
+                  <input type="range" min={8} max={30} value={preset.malay.cpsTarget} onChange={(e) => editMalay({ cpsTarget: +e.target.value })} aria-label="規則：第二行每秒目標字元" />
                 </label>
                 <label className="mini">
-                  <span>馬來文每秒上限 {preset.malay.cpsMax} 個字元</span>
-                  <input type="range" min={8} max={30} value={preset.malay.cpsMax} onChange={(e) => editMalay({ cpsMax: +e.target.value })} aria-label="規則：馬來文每秒上限" />
+                  <span>第二行每秒上限 {preset.malay.cpsMax} 個字元</span>
+                  <input type="range" min={8} max={30} value={preset.malay.cpsMax} onChange={(e) => editMalay({ cpsMax: +e.target.value })} aria-label="規則：第二行每秒上限" />
                 </label>
               </div>
-              <Field label="馬來文規則" hint="一行一條，翻成馬來文時會照這些規則。">
-                <textarea rows={6} value={(loadPresetEdits(presetId).malay?.rules ?? preset.malay.rules).join("\n")} onChange={(e) => editMalay({ rules: e.target.value.split("\n") })} aria-label="規則：馬來文規則" />
+              <Field label="第二行規則" hint="一行一條，翻譯時會照這些規則。">
+                <textarea rows={6} value={(loadPresetEdits(presetId).malay?.rules ?? preset.malay.rules).join("\n")} onChange={(e) => editMalay({ rules: e.target.value.split("\n") })} aria-label="規則：第二行規則" />
               </Field>
               <Field label="用字表" hint="一行一組「錯的寫法=對的寫法」，字幕做好時會自動改，交片前檢查也會列出來。">
                 <textarea rows={4} value={loadPresetEdits(presetId).variants ?? preset.variants ?? ""} onChange={(e) => editPreset({ variants: e.target.value })} aria-label="規則：用字表" />
