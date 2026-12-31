@@ -55,7 +55,7 @@ export function TranscribeDownloadStep({
   autoMalay, setMalayLeft, malayLeft, downloadSrt, colored, malay, toName, ccyStyle,
   needZh, kind, gotFile, zhIssues, exportLinesList, name, srt, runMeta, testRanges,
   downloadRunResult, newFlow, outStale, handToTranslate, ownSrt, biIssues, issues,
-  checkTimes, setJump, mixed, file, minutes, keys, highlights, mode, highlightSrt,
+  checkTimes, checkClear, setJump, mixed, file, minutes, keys, highlights, mode, highlightSrt,
   setHighlights, extras, cardsStep, downloadPremiere, shortCards, fps, setFps,
 }: {
   premiere: Premiere | null; backToPremiere: () => Promise<void>; downloadOwn: () => void;
@@ -75,7 +75,7 @@ export function TranscribeDownloadStep({
   exportLinesList: LineRecord[]; name: string; srt: string; runMeta: RunMeta | null;
   testRanges: unknown[] | null; downloadRunResult: () => void; newFlow: boolean; outStale: boolean;
   handToTranslate: () => void; ownSrt: (t: string) => string; biIssues: { missing: number; stale: number };
-  issues: Issue[]; checkTimes: number[]; setJump: Dispatch<SetStateAction<{ i: number; n: number } | undefined>>;
+  issues: Issue[]; checkTimes: number[]; checkClear: string | undefined; setJump: Dispatch<SetStateAction<{ i: number; n: number } | undefined>>;
   mixed: boolean; file: File | null; minutes: number | null;
   keys: { anthropic: string; openai: string; google: string }; highlights: Highlight[] | null;
   mode: SegMode; highlightSrt: (h: Highlight, whole: boolean) => string;
@@ -190,7 +190,7 @@ export function TranscribeDownloadStep({
                       {(zhIssues.missing > 0 || biIssues.missing > 0) && <p className="hint">{zhIssues.missing > 0 ? "全中文和雙語要先翻譯：" : "雙語要先翻譯："}<a className="btn small" href="#/translate" onClick={handToTranslate}>{zhIssues.missing > 0 ? "做全中文／雙語 →" : "做雙語 →"}</a></p>}
                       {newFlow && runMeta && <p className="hint"><button type="button" className="link-btn" onClick={downloadRunResult}>{testRanges ? "下載測試結果檔" : "下載結果檔（給 Claude 看各家寫法和判斷理由）"}</button></p>}
                     </div>
-                    <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => { setJump((j) => ({ i, n: (j?.n ?? 0) + 1 })); go(PROOF); }} />
+                    <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} clear={checkClear} onJump={(i) => { setJump((j) => ({ i, n: (j?.n ?? 0) + 1 })); go(PROOF); }} />
                     <div className="next-steps">
                       <p className="next-title">{mixed ? "接下來：每句補另一種語言，合併成雙語" : "接下來"}</p>
                       <div className="next-links">
