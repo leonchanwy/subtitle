@@ -82,7 +82,7 @@ const units = (t: string) => t.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Scrip
 /**
  * 聽不懂的幾段：有聲音卻幾乎沒寫出字，或整支片講中文、英文，突然有一段寫成韓文、日文。
  * 模型沒學過的語言（馬來語）就是這兩種樣子；配樂也是。它不會自己說聽不懂，所以要替它說。
- * 抓不到全部：有時會寫成像英文的怪字，看不出來。most 是大半支都這樣。
+ * 抓不到全部：有時會寫成像英文的怪字，看不出來。most 是有聲音的地方一半以上都這樣。
  */
 export function oddPieces(pcm: Float32Array, heard: (Piece & { text: string; lang?: string })[]): { odd: Piece[]; most: boolean } {
   const all = heard.map((h) => ({ ...h, sec: loudSec(pcm, h) }));
@@ -96,7 +96,7 @@ export function oddPieces(pcm: Float32Array, heard: (Piece & { text: string; lan
     if (last && from - last.to < RATE) last.to = to;
     else joined.push({ from, to });
   }
-  return { odd: joined, most: odd.reduce((n, h) => n + h.sec, 0) > total * 0.4 };
+  return { odd: joined, most: odd.reduce((n, h) => n + h.sec, 0) >= total / 2 && odd.length > 0 };
 }
 
 /** 改過的文字稿還算不算電腦聽的：改幾個字算，整份換成自己的就不算 */

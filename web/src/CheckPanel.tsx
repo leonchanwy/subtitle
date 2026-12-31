@@ -36,6 +36,7 @@ export default function CheckPanel({
   times,
   onJump,
   manual = false,
+  clear = "可以自動檢查的項目都沒有問題",
 }: {
   issues: Issue[];
   /** 每句的開始時間（秒），用來顯示時間 */
@@ -44,6 +45,8 @@ export default function CheckPanel({
   onJump?: (i: number) => void;
   /** 列出要人來做的項目 */
   manual?: boolean;
+  /** 一個問題都沒找到時說什麼 */
+  clear?: string;
 }) {
   const [all, setAll] = useState<Record<string, boolean>>({});
   const [ticked, setTicked] = useState<Record<number, boolean>>({});
@@ -55,7 +58,7 @@ export default function CheckPanel({
         <span className="chev" aria-hidden>
           ›
         </span>
-        <span>自動檢查：{summary || "可以自動檢查的項目都沒有問題"}</span>
+        <span>自動檢查：{summary || clear}</span>
       </summary>
       <div className="check-body">
         {groups.length > 0 && <p className="hint">這些是照長影片字幕標準自動找出來的，不擋下一步；{onJump ? "點一下會跳到那一句。" : "可以回到校對步驟修改。"}</p>}

@@ -22,7 +22,7 @@ import { hasAsked } from "./AskClaude";
 import FreeFix from "./FreeFix";
 import FreeMalay from "./FreeMalay";
 import { withoutMalay } from "../lib/pipeline/freeMalay";
-import HereNote from "./HereNote";
+import HereNote, { onlyLooks } from "./HereNote";
 import { fileKey } from "./HighlightsPanel";
 import type { PendingNames } from "./NamesPanel";
 import type { Premiere } from "./PremiereBack";
@@ -229,7 +229,7 @@ export function TranscribeProofStep({
       {error && <Alert kind="error">{error}</Alert>}
       {!making && (
         <>
-          {view === "list" && <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />}
+          {view === "list" && <CheckPanel issues={issues} times={checkTimes} manual={!!preset.malay} clear={episode ? undefined : onlyLooks(result.here)} onJump={(i) => setJump((j) => ({ i, n: (j?.n ?? 0) + 1 }))} />}
           <SubtitlePreview
             key={take}
             watch={view === "watch" ? { onFinished: setWatchDone, raw: !newFlow && (premiere ? premiere.session.from !== "timeline" : !!result.here), issues, seen, onSeen: setSeen, intro: nameGroupsLen || canUndoRename ? namesPanel(true) : null, names: nameGroupsLen ? pendingNames : undefined, ok: okCues, onOk: (k) => setOkCues((s) => new Set(s).add(k)), askLang, log: watched, onLog: setWatched, ...(canAskSuspects ? { suspects, ...(premiere && !hasAsked(`suspect:${fileKey(file)}`) ? {} : { helper: suspectBox(false) }), later: suspectBox(true) } : {}), next: { ...proofNext, onClick: nextFromProof, disabled: running || translating, ...(canMalay ? { also: { label: "加馬來文，再放回", onClick: malayNext } } : {}), noSkip: !!premiere } } : undefined}
