@@ -65,7 +65,7 @@ export default function Premiere() {
       // 重新整理、從面板再打開一頁：說過要自己改的、放回去過的、付費的開始過了，都還記得
       const was = didBefore(link.token, video);
       const same = was ? { self: was.self || job.edited, sent: was.sent, way: was.way, tried: was.tried } : job.edited ? { self: true } : { way: job.way };
-      saveSession({ ...same, port: link.port, token: link.token, name: job.name, video, cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}), ...(notes ? { notes } : {}) });
+      saveSession({ ...same, port: link.port, token: link.token, name: job.name, video, cuts: job.cuts, from: job.from, ...(job.color ? { color: job.color } : {}), ...(job.second ? { second: job.second } : {}), ...(notes ? { notes } : {}) });
       keepFile(file);
       window.location.replace("#/transcribe/2");
     } catch (e) {

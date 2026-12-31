@@ -185,7 +185,8 @@ export function TranscribeProofStep({
           cues={cues}
           second={second}
           onSecond={(r) => setSecond((now) => (now?.by ? now : r))}
-          mac={premiere.session.from === "local" ? premiere.session : null}
+          mac={premiere.session.from === "local" || premiere.session.second ? premiere.session : null}
+          {...(premiere.session.second ? { macBy: premiere.session.second } : {})}
           panel={premiere.session}
           {...(betterEar ? { better: betterEar } : {})}
           {...(fullWay ? { full: fullWay } : {})}
