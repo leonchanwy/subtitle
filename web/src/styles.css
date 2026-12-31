@@ -18,8 +18,8 @@
   --warn-bg: #fff6e0;
   --err: #b42318;
   --err-bg: #fdecea;
-  --info-bg: #eef4ff;
-  --info: #1d4ed8;
+  --info-bg: #e6f1fc;
+  --info: #175891;
   --mark: #c2255c;
   --mark-bg: #fdeef4;
   /* 藍底上的字；接下來要按的那一顆（深藍）和上面的字 */
@@ -62,8 +62,8 @@
     --mark-bg: #3a1726;
     --err: #f58f97;
     --err-bg: #34161a;
-    --info-bg: #15203a;
-    --info: #9bb8ff;
+    --info-bg: #1c2a36;
+    --info: #8dd1ff;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, 0.6);
   }
@@ -4990,4 +4990,7 @@ select:not([multiple]) {
   .btn:active:not(:disabled) {
     transform: none;
   }
+}
+.alert + .preview-wrap {
+  margin-top: 14px;
 }
