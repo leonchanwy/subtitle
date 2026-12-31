@@ -30,7 +30,7 @@ export default function HereNote({ here, cues, onJump, onOwn }: { here: NonNulla
       {here.missed.length > 0 && <Alert kind="warn">有 {here.missed.length} 段沒有聽成，多半是記憶體不夠，要自己補，或關掉其他程式再做一次：{list(here.missed)}</Alert>}
       {here.most ? (
         <Alert kind="warn">
-          這支片大半聽不懂，寫出來的不能直接用。可能是馬來語這類它沒學過的語言，或音樂太大聲。要準的話
+          這支片大半聽不懂，可能是馬來語這類它沒學過的語言，或音樂太大聲。這幾段不能直接用，要自己補：{list(here.odd)}。要準的話
           <button type="button" className="link-btn" onClick={onOwn}>
             用自己的 AI key
           </button>
@@ -41,6 +41,13 @@ export default function HereNote({ here, cues, onJump, onOwn }: { here: NonNulla
       )}
     </>
   );
+}
+
+/** 自動檢查只看得出寫法，看不出有沒有聽錯；上面才說聽不懂，這裡不能說都沒有問題 */
+export function onlyLooks(here: ChunkResult["here"]): string | undefined {
+  if (!here) return undefined;
+  const n = here.odd.length + here.missed.length;
+  return `寫法沒有找到問題；${n ? `聽不懂或沒聽成的 ${n} 段` : "有沒有聽錯"}，要自己聽`;
 }
 
 /** 問這台電腦的聽寫程式要下載多大、是不是已經有了；null 是還沒問到 */
