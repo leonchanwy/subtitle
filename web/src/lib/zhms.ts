@@ -608,7 +608,7 @@ export function applyFixes(cues: ZhMsCue[], lines: ZhMsLine[], fixed: Map<string
         ? [{ i, kind: "long", msg: `縮短後還是 ${n} 個字元，這句 ${cues[i].sec} 秒最多 ${cues[i].max} 個` }]
         : [];
     const han = cues[i].lang !== "ms" && l.ms !== UNCLEAR_MARKER ? hanIn(l.ms) : "";
-    const left: TranslateFlag[] = han ? [{ i, kind: "unclear", msg: `馬來文行還有中文字「${han}」` }] : [];
+    const left: TranslateFlag[] = han ? [{ i, kind: "unclear", msg: `第二行還有中文字「${han}」` }] : [];
     return { ...l, cont: lines[i].cont, flags: [...keptFlags, ...glossary, ...long, ...left].filter(dedupe()) };
   });
 }

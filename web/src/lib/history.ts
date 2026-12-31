@@ -273,7 +273,7 @@ export function recordTranslate(
 /** 新框架的三種輸出：原話版、全中文版、雙語（中文行照 zhRow） */
 export function episodeFiles(base: string, ep: Episode, zhRow: "zh" | "source" = "zh"): HistoryFile[] {
   return [
-    { label: "雙語：上中文、下馬來文", name: `${base}_雙語.srt`, content: linesToSrt(ep.lines, "bilingual", { zhRow }) },
+    { label: "雙語", name: `${base}_雙語.srt`, content: linesToSrt(ep.lines, "bilingual", { zhRow }) },
     { label: "全中文版", name: `${base}_全中文.srt`, content: linesToSrt(ep.lines, "zh") },
     { label: "原話版（照實際講的話）", name: `${base}_原話.srt`, content: linesToSrt(ep.lines, "source") },
   ];

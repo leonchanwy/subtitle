@@ -6,7 +6,7 @@ import CheckPanel from "../CheckPanel";
 import type { Card } from "../lib/cards";
 import type { Issue } from "../lib/checks";
 import type { Glossary } from "../lib/glossary";
-import type { OutLang, Output } from "../lib/output";
+import { type OutLang, type Output, outLang } from "../lib/output";
 import { HIGHLIGHTS_FROM, type Highlight } from "../lib/pipeline/highlights";
 import { MISSING, lineText } from "../lib/pipeline/lock";
 import { hashString } from "../lib/pipeline/stages";
@@ -126,7 +126,7 @@ export function TranscribeDownloadStep({
                 <button className={malayLeft ? "btn big" : "btn primary big"} onClick={() => downloadSrt("bilingual", colored ? CCY_COLOR : undefined)} disabled={malay.missing > 0 || translating}>
                   <IconDownload size={24} />{out.kind === "to" && !out.withZh ? `下載${toName} SRT` : "下載雙語 SRT"}
                 </button>
-                <small>{malay.missing > 0 ? `${toName}寫好就能下載。` : malay.stale > 0 ? `有 ${malay.stale} 句改過中文，${toName}還沒更新。` : out.kind === "to" && !out.withZh ? `只有${toName}一行。` : ccyStyle && to === "ms" ? "中文在上、馬來文在下，和 CCY 定稿的格式一樣。" : `${zhMain || ccyStyle || needZh ? "中文" : "原文"}在上、${toName}在下。`}</small>
+                <small>{malay.missing > 0 ? `${toName}寫好就能下載。` : malay.stale > 0 ? `有 ${malay.stale} 句改過中文，${toName}還沒更新。` : out.kind === "to" && !out.withZh ? `只有${toName}一行。` : ccyStyle && to === "ms" ? "上下兩行，和 CCY 定稿的格式一樣。" : `${zhMain || ccyStyle || needZh ? "中文" : "原文"}在上、${outLang(to).label}在下。`}</small>
               </div>
               {kind === "short" && zhMain && (
                 <div className="final second">
@@ -138,8 +138,8 @@ export function TranscribeDownloadStep({
               <p className="hint">放進 Premiere：檔案 &gt; 讀入，選下載的 SRT，再拖到時間軸、套上字幕樣式。</p>
               <Advanced title="其他格式" summary="全中文、原話、不加顏色、純文字">
                 <div className="srt-outputs">
-                  <div className="srt-output"><div><strong>全中文 SRT</strong><small>{zhIssues.missing ? `有 ${zhIssues.missing} 句講馬來文或英文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : "只有中文一行。"}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("zh")} disabled={translating}>下載全中文 SRT</button></div></div>
-                  <div className="srt-output"><div><strong>原話 SRT</strong><small>{zhMain ? "照實際講的話；外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，華文、馬來文、英文混著照寫。"}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("source")} disabled={translating}>下載原話 SRT</button></div></div>
+                  <div className="srt-output"><div><strong>全中文 SRT</strong><small>{zhIssues.missing ? `有 ${zhIssues.missing} 句不是講華文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : "只有中文一行。"}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("zh")} disabled={translating}>下載全中文 SRT</button></div></div>
+                  <div className="srt-output"><div><strong>原話 SRT</strong><small>{zhMain ? "照實際講的話；外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，混著講也照寫。"}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("source")} disabled={translating}>下載原話 SRT</button></div></div>
                   <div className="srt-output"><div><strong>雙語 SRT（不加顏色）</strong><small>給 Premiere 以外的軟體用。</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("bilingual")} disabled={malay.missing > 0 || translating}>下載不加顏色的雙語 SRT</button></div></div>
                   <div className="srt-output"><div><strong>純文字</strong><small>全中文版，一句一行，沒有時間。</small></div><div className="actions"><button className="btn" onClick={() => downloadText(exportLinesList.filter((l) => l.source.trim()).map((l) => lineText(l, "zh")[0]).join("\n"), `${name}.txt`)}>下載純文字</button><CopyButton text={srt} label="複製全中文 SRT" /></div></div>
                 </div>
@@ -176,7 +176,7 @@ export function TranscribeDownloadStep({
                           <div>
                             <strong>{m === "zh" ? "全中文版" : "原話版"}</strong>{i === 0 && "（預設）"}
                             <small>
-                              {m === "source" ? (zhMain ? "外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，華文、馬來文、英文混著照寫。") : zhIssues.missing ? `有 ${zhIssues.missing} 句講馬來文或英文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : zhMain ? "就是你剛才校對的字幕。" : "講華文的照原文，講馬來文或英文的用中文意思。"}
+                              {m === "source" ? (zhMain ? "外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，混著講也照寫。") : zhIssues.missing ? `有 ${zhIssues.missing} 句不是講華文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : zhMain ? "就是你剛才校對的字幕。" : "講華文的照原文，其他的用中文意思。"}
                               {m === "zh" && zhIssues.stale ? ` 有 ${zhIssues.stale} 句改過原文，翻譯要更新。` : ""}
                             </small>
                           </div>
@@ -186,7 +186,7 @@ export function TranscribeDownloadStep({
                           </div>
                         </div>
                       ))}
-                      <div className="srt-output"><div><strong>雙語版</strong><small>{biIssues.missing ? `還沒翻譯（${biIssues.missing} 句缺中文或馬來文），先做翻譯才能下載完整的雙語字幕。` : "中文在上、馬來文在下。"}{biIssues.stale ? ` 有 ${biIssues.stale} 句改過原文，翻譯要更新。` : ""}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("bilingual")} disabled={biIssues.missing > 0}>下載雙語 SRT</button></div></div>
+                      <div className="srt-output"><div><strong>雙語版</strong><small>{biIssues.missing ? `還沒翻譯（${biIssues.missing} 句還缺一行），先做翻譯才能下載完整的雙語字幕。` : "上下兩行都在裡面。"}{biIssues.stale ? ` 有 ${biIssues.stale} 句改過原文，翻譯要更新。` : ""}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("bilingual")} disabled={biIssues.missing > 0}>下載雙語 SRT</button></div></div>
                       {(zhIssues.missing > 0 || biIssues.missing > 0) && <p className="hint">{zhIssues.missing > 0 ? "全中文和雙語要先翻譯：" : "雙語要先翻譯："}<a className="btn small" href="#/translate" onClick={handToTranslate}>{zhIssues.missing > 0 ? "做全中文／雙語 →" : "做雙語 →"}</a></p>}
                       {newFlow && runMeta && <p className="hint"><button type="button" className="link-btn" onClick={downloadRunResult}>{testRanges ? "下載測試結果檔" : "下載結果檔（給 Claude 看各家寫法和判斷理由）"}</button></p>}
                     </div>

@@ -10,7 +10,7 @@ import { isMalayAnswer } from "../lib/pipeline/freeMalay";
 import type { Cue } from "../lib/pipeline/highlights";
 import { type Progress as Hearing, listen } from "../lib/sense/listen";
 import { findModel, hasModel } from "../lib/sense/store";
-import { type PremiereLink, hearOnMac, macEar, spentOn, spentText } from "../lib/premiereLink";
+import { type PaidWay, type PremiereLink, hearOnMac, macEar, spentOn, spentText } from "../lib/premiereLink";
 import type { ChunkResult } from "../lib/transcribe";
 import AskClaude, { type AskState, forgetAsked, useOtherAsk } from "./AskClaude";
 import { useClaudeReady } from "./DoorAsk";
@@ -32,7 +32,7 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
 const LEFT = { free: "約 3 處", free3: "約 2.3 處", notes3: "約 1.9 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, panel = null, better, full, notes, onNotes, ask, knows, take, edited, paidFirst = false, onPaidFirst, tried = false, on, onTurn, extra, offer = true, warn, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, panel = null, better, full, notes, onNotes, ask, knows, take, edited, paidFirst, onPaidFirst, tried, on, onTurn, extra, offer = true, warn, done }: {
   id: string;
   file: File;
   cues: Cue[];
@@ -62,12 +62,12 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   take: (text: string, all: boolean) => Promise<void>;
   /** 已經自己改過字：收下之後會整份換掉，先問 */
   edited: boolean;
-  /** 在面板按的是付費的：直接開始，不走免費的 */
-  paidFirst?: boolean;
+  /** 在面板選的是付費的哪一種：直接開始，不走免費的 */
+  paidFirst?: PaidWay;
   /** 付費的開始了，或改用免費的：這一次的選擇用掉了 */
-  onPaidFirst?: (how: "paid" | "free") => void;
+  onPaidFirst?: (how: PaidWay | "free") => void;
   /** 上一頁付費的停掉了、沒做完：停下來讓人選 */
-  tried?: boolean;
+  tried?: PaidWay;
   /** 正在自動改：整個畫面只有這一塊。不是的話，只留一顆「請 Claude 改一遍」 */
   on: boolean;
   /** 開始改（true）、不改了自己來（false） */
@@ -97,7 +97,13 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   const [made, setMade] = useState<{ of: ChunkResult; text: string; notes: string } | null>(null);
   /** 付費的開始過、還沒做完：在這一頁停掉的、從面板再打開的都算 */
   const [stopped, setStopped] = useState(tried);
-  const halted = stopped && !!full && done === null;
+  /** 只請 ElevenLabs 聽的，也照「全付費」那一張的樣子：停住、缺 key、接著做，兩種走同一段畫面 */
+  const ways = {
+    paid: full && { ...full, title: "付費的 AI 聽和寫" },
+    eleven: better && !second?.by && { ...better, start: better.hear, lack: [better.name], title: `${better.name} 再聽一遍` },
+  };
+  const halfWay = stopped && ways[stopped];
+  const halted = !!halfWay && done === null;
   const prompt = made && made.of === second && !halted ? made.text : "";
   const noteText = notes?.text ?? "";
   /** 換了文字稿、新的題目還沒做好：先不能按，不然拿去問的是舊的 */
@@ -174,19 +180,24 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
 
   // 打開就自己開始；聽過的（重新整理回來）直接接著請 Claude。沒聽成就停下來等人按，不要一直重來
   const paid = paying !== null || !!full?.running;
-  const waitPaid = paidFirst && !!full;
+  const firstWay = (paidFirst && ways[paidFirst]) || null;
+  const waitPaid = !!firstWay;
   useEffect(() => {
     if (on && !second && !paid && !other && !waitPaid && !halted && !ear.current) void hear();
   }, [on, !other, waitPaid]); // eslint-disable-line react-hooks/exhaustive-deps
-  const startPaid = on && waitPaid ? full?.start : null;
+  const startPaid = on && !paid ? firstWay?.start : null;
   useEffect(() => {
     if (!startPaid) return;
+    if (paidFirst === "eleven") {
+      setStopped("eleven");
+      onPaidFirst?.("eleven"); // 聲音一送出去就算錢：先記下來，重新整理不會又送一次
+    }
     startPaid();
   }, [!startPaid]); // eslint-disable-line react-hooks/exhaustive-deps
   const paidOn = !!full?.running;
   useEffect(() => {
     if (!paidOn) return;
-    setStopped(true);
+    setStopped("paid");
     onPaidFirst?.("paid"); // 面板選的、在這裡按的都算：開始過了
   }, [paidOn]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 改用別的做法了：面板選的付費、付費停在一半，都不算數了 */
@@ -198,7 +209,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     ear.current?.abort();
     forgetAsked(id);
     setError("");
-    setStopped(false);
+    setStopped(undefined);
     onTurn(false);
     notPaid(); // 不然之後按「請 Claude 改一遍」，會照面板那時候選的直接開始付費
   };
@@ -302,7 +313,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
                       ear.current?.abort();
                       forgetAsked(id);
                       if (w.id === "better") {
-                        setStopped(false); // 不接著做全付費的了
+                        setStopped(undefined); // 不接著做全付費的了
                         onTurn(true); // 聽好了接著請 Claude 改
                         notPaid();
                       }
@@ -329,7 +340,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
 
   // 走開也知道：分頁標題寫做到哪、好了或要按一下的時候說
   /** 停下來等人：沒有公司的 Claude 可以直接問、要按「收下」 */
-  const yourTurn = (!!second && !!prompt && asking === "turn") || (waitPaid && !full?.start);
+  const yourTurn = (!!second && !!prompt && asking === "turn") || (waitPaid && !firstWay.start);
   const stuck = (halted && !paid) || (!!second && !!prompt && asking === "stuck");
   const busy = on && done === null && !paid && !problem && !yourTurn && !stuck;
   const doing = hearing?.step === "model" ? "第一次用，先準備一下" : hearing ? "電腦再聽一遍" : "Claude 正在改";
@@ -416,17 +427,17 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
         {halted && !paid ? (
           step(
             "now",
-            "付費的 AI 聽和寫",
+            halfWay.title,
             <div className="free-again">
               <small>停掉了，或沒有做完。聽好的、寫好的會留著，不用再付；停的時候正在聽、正在寫的那一段，可能會再算一次錢。</small>
-              <button type="button" className="btn primary" onClick={full!.start ?? full!.getKey}>
-                {full!.start ? `接著做（${full!.price}）` : `先存 ${full!.lack.join("、")} key`}
+              <button type="button" className="btn primary" onClick={() => (setError(""), onStart?.(), (halfWay.start ?? halfWay.getKey)())}>
+                {halfWay.start ? `接著做（${halfWay.price}）` : `先存 ${halfWay.lack.join("、")} key`}
               </button>
               <button
                 type="button"
                 className="link-btn"
                 onClick={() => {
-                  setStopped(false);
+                  setStopped(undefined);
                   onPaidFirst?.("free");
                   onStart?.();
                   if (!second) void hear();
@@ -437,18 +448,18 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
               {meWay}
             </div>,
           )
-        ) : waitPaid && !full?.running ? (
+        ) : firstWay && !paid ? (
           step(
             "now",
-            "付費的 AI 聽和寫",
+            firstWay.title,
             <div className="free-again">
-              <button type="button" className="btn primary" onClick={full!.getKey}>
-                先存 {full!.lack.join("、")} key
+              <button type="button" className="btn primary" onClick={firstWay.getKey}>
+                先存 {firstWay.lack.join("、")} key
               </button>
               <button type="button" className="link-btn" onClick={() => onPaidFirst?.("free")}>
                 改用免費的
               </button>
-              <small>存好就會自己開始，{full!.price}。</small>
+              <small>存好就會自己開始，{firstWay.price}。</small>
             </div>,
           )
         ) : full?.running ? (
@@ -535,7 +546,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
                     stamp={noteText}
                     children={stuck && meWay}
                     take={(text, _before, sure) => {
-                      if (isMalayAnswer(text) || onlyLatin(text, cues)) throw new Error("這是馬來文的回答，貼到「加馬來文」那一格。");
+                      if (isMalayAnswer(text) || onlyLatin(text, cues)) throw new Error("這是做雙語的回答，貼到「要做雙語？」那一格。");
                       checkPasted(text, prompt, knows);
                       if (edited && !sure && !window.confirm("收下 Claude 改的會整份換掉，你剛才自己改過的字也會換掉。要換嗎？")) return false;
                       setSaving(true);

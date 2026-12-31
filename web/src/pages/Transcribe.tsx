@@ -39,7 +39,7 @@ import { hasRows, isBlank } from "../lib/twoRows";
 import { thirdAgain } from "../lib/pipeline/breaks";
 import { type Highlight } from "../lib/pipeline/highlights";
 import { speechTimes } from "../lib/pipeline/speechTimes";
-import { type Output, defaultOutput, isOutput, loadOutput, outLang, saveOutput } from "../lib/output";
+import { type Output, defaultOutput, isOutput, loadOutput, makeName, rowName, saveOutput } from "../lib/output";
 import { AskClaudeNote, useAsksOf } from "./AskClaude";
 import { ClaudeDoor } from "./DoorAsk";
 import SuspectHelper from "./SuspectHelper";
@@ -475,7 +475,7 @@ export default function Transcribe() {
   const name = file ? baseName(file.name) : "subtitle";
   const bilingualFlow = newFlow && out.kind === "to";
   const to = out.kind === "to" ? out.lang : "ms";
-  const toName = outLang(to).label;
+  const pair = out.kind === "to" && out.withZh, toName = rowName(to, pair);
   const trLines = useMemo(() => (episode ? linesFor(episode, to) : []), [episode, to]);
   const needZh = out.kind === "to" && to !== "ms" && out.withZh && !zhMain;
   const outStale = !!composedBy && zhMain !== (out.kind !== "source");
@@ -516,7 +516,7 @@ export default function Transcribe() {
   const planPrice = (p: "best" | "saver") => per((m) => estimate({ minutes: m, main: { id: provider.id, model, label: provider.short }, second: null, third: p === "best" && third ? { id: "openai", model: GPT_TRANSCRIBE_MODEL, label: "GPT Transcribe", share: 1 } : null, opus: false, composer: { model: COMPOSE_PLANS[p].model, label: COMPOSE_PLANS[p].label, flex: p === "saver" && flex, window: p === "best" && wait !== "now" ? wait : undefined }, terms: provider.supportsTerms && sttTerms.length > 0 }).total);
   const needMalay = bilingualFlow && (malay.missing > 0 || malay.stale > 0);
   const malayUsd = useMemo(() => (needMalay && step === PROOF ? malayCost(trLines, { presetId, glossary, people: episodePeople, keys, fromZh: zhMain, to }) : null), [needMalay, step, trLines, presetId, glossary, episodePeople, keys, zhMain, to]);
-  const proofNext = needMalay ? { label: `寫${toName}`, icon: <IconGlobe size={22} />, hint: `下一步自動寫${toName}${malayUsd ? `，${aboutUsd(malayUsd).trim()}` : ""}，一兩分鐘。` } : premiere ? { label: "放回 Premiere", icon: <IconFilm size={22} />, hint: "會放上時間軸，時間自己對好。" } : { label: "去下載", icon: <IconDownload size={22} /> };
+  const proofNext = needMalay ? { label: makeName(to, pair), icon: <IconGlobe size={22} />, hint: `下一步自動${makeName(to, pair)}${malayUsd ? `，${aboutUsd(malayUsd).trim()}` : ""}，一兩分鐘。` } : premiere ? { label: "放回 Premiere", icon: <IconFilm size={22} />, hint: "會放上時間軸，時間自己對好。" } : { label: "去下載", icon: <IconDownload size={22} /> };
   const sentThis = !!premiere && step === downloadStep && (premiere.state === "ok" || premiere.state === "todo") && sentSrt === hashString(exp.mainSrt(exportLines));
   useEffect(() => {
     if (!premiere) return;

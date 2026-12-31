@@ -71,17 +71,17 @@ export const KIND_LABEL: Record<IssueKind, string> = {
   money: "金額寫法",
   glossary: "對照表",
   lines: "行數",
-  msLong: "馬來文太長",
-  msFast: "馬來文太快",
+  msLong: "第二行太長",
+  msFast: "第二行太快",
   msQ: "問號不一致",
-  msPunct: "馬來文標點",
+  msPunct: "第二行標點",
   msCase: "句首大寫",
-  msWord: "馬來文用詞",
+  msWord: "第二行用詞",
   intro: "片頭預告和正片不一樣",
 };
 
 /** 要人來做的項目：列成提醒 */
-export const MANUAL_CHECKS = ["兩行意思相同，數字、地點和時間一致", "片頭預告和正片的字幕一樣", "馬來文由母語同事看過", "匯入影片後從頭看一遍，時間對得上聲音"];
+export const MANUAL_CHECKS = ["兩行意思相同，數字、地點和時間一致", "片頭預告和正片的字幕一樣", "第二行由母語同事看過", "匯入影片後從頭看一遍，時間對得上聲音"];
 
 const isMsText = (c: CheckCue) => c.lang === "ms";
 // 講英文的句子（還沒翻譯）不套中文規則，也不套馬來文規則
@@ -127,12 +127,12 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
     }
     if (msLine != null && msLine !== "" && m) {
       const n = [...msLine].length;
-      if (n > m.maxChars) add(i, "msLong", `馬來文 ${n} 個字元，最多 ${m.maxChars}`);
+      if (n > m.maxChars) add(i, "msLong", `第二行 ${n} 個字元，最多 ${m.maxChars}`);
       const cps = n / Math.max(0.1, dur);
       const most = malayBudget(dur, m).max;
       if (cps > m.cpsMax && n > most) add(i, "msFast", `每秒 ${cps.toFixed(0)} 個字元，上限 ${m.cpsMax}（這句 ${dur.toFixed(1)} 秒最多 ${most} 個）`);
       if (/[.。]\s*$/.test(msLine)) add(i, "msPunct", "句尾不加句號");
-      if (/？/.test(msLine)) add(i, "msPunct", "馬來文用半形 ?");
+      if (/？/.test(msLine)) add(i, "msPunct", "第二行用半形 ?");
       if (/,(?!\d)|(?<!\d),|[，;；]|[^\d.]\.\s+\S|(?<!\d):|:(?!\d)/.test(msLine)) add(i, "msPunct", "句子中間不用逗號、句號，停頓用空格");
       if (/^[a-z]/.test(msLine.trim()) && !c.cont) add(i, "msCase", "句首要大寫");
       if (/\b(sahaja|saje)\b/i.test(msLine)) add(i, "msWord", "統一用 saja");
@@ -140,9 +140,9 @@ export function runChecks(cues: CheckCue[], p: Preset, opts: { pairs?: [string, 
       if (zhLine != null && c.ms != null) {
         const zq = /[？?]\s*$/.test(zhLine);
         const mq = /\?\s*$/.test(msLine);
-        if (zq !== mq) add(i, "msQ", zq ? "中文是問句，馬來文也要加 ?" : "中文不是問句，馬來文不要加 ?");
+        if (zq !== mq) add(i, "msQ", zq ? "中文是問句，第二行也要加 ?" : "中文不是問句，第二行不要加 ?");
         for (const [zh, ms] of opts.pairs ?? []) {
-          if (zh !== ms && zhLine.includes(zh) && !msLine.toLowerCase().includes(ms.toLowerCase())) add(i, "glossary", `「${zh}」的馬來文要寫「${ms}」`);
+          if (zh !== ms && zhLine.includes(zh) && !msLine.toLowerCase().includes(ms.toLowerCase())) add(i, "glossary", `「${zh}」的第二行要寫「${ms}」`);
         }
       }
     }

@@ -286,8 +286,8 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
     <div>
       <PageHeader icon={<IconGlobe size={24} />} title="雙語字幕翻譯" desc="上傳 SRT，一次翻成兩種語言。下載時自己選第一行、第二行放什麼。" />
 
-      {handoff?.langs && <Alert kind="info">已接上剛才的混講字幕：講華文的句子保留原話、補馬來文；講馬來文的句子保留原話、補中文；講英文的句子中文和馬來文都用翻譯。下載時預設就是上中文、下馬來文的深藍字。</Alert>}
-      {ccy && handoff && !handoff.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：中文行照原樣保留、只翻馬來文，下載時預設就是上中文、下馬來文的深藍字。</Alert>}
+      {handoff?.langs && <Alert kind="info">已接上剛才的混講字幕：原話照留，另一行用翻譯補上；講英文的句子兩行都用翻譯。下載時預設就是雙語的深藍字，中文在上。</Alert>}
+      {ccy && handoff && !handoff.langs && <Alert kind="info">已接上剛才的中文字幕，並套用 CCY 設定：中文行照原樣保留、只翻第二行，下載時預設就是雙語的深藍字，中文在上。</Alert>}
       <Section step={1} title="上傳字幕">
         <FileDrop accept=".srt" label="選擇 SRT 字幕檔" hint="拖進來，或點一下選檔案（.srt）" file={file} onFile={setFile} />
       </Section>
@@ -326,7 +326,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
           />
           <span>
             華馬混講
-            <small>每句講的是華文就保留中文、補馬來文；講馬來文就保留馬來文、補中文。{mixed && !handoff?.langs ? "會從字面判斷每句的語言。" : ""}</small>
+            <small>每句講的話照留，另一種語言用翻譯補上。{mixed && !handoff?.langs ? "會從字面判斷每句的語言。" : ""}</small>
           </span>
         </label>
         {hasMalay && (
@@ -346,16 +346,16 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
             />
             <span>
               套用 CCY 長影片標準
-              <small>中文行照原樣保留，只翻馬來文（講馬來文或英文的句子才補中文意思）；照 CCY 的規則和中馬對照表，依每句停留時間限制長度，太長的再縮短一次；翻完列出交片前檢查。</small>
+              <small>中文行照原樣保留，只翻第二行（不是講華文的句子才補中文意思）；照 CCY 的規則和對照表，依每句停留時間限制長度，太長的再縮短一次；翻完列出交片前檢查。</small>
             </span>
           </label>
         )}
         {standard && hasMalay && !zhMsPair && <Alert kind="warn">CCY 長影片標準要翻成「馬來語」和「繁體中文」才會套用。</Alert>}
         {useStandard && (
           <div className="row">
-            <Field label="馬來文人稱和語體" hint="存在 CCY 長影片的規則裡，下次也會用這個。">
+            <Field label="第二行的人稱和語體" hint="存在 CCY 長影片的規則裡，下次也會用這個。">
               <select
-                aria-label="馬來文人稱和語體"
+                aria-label="第二行的人稱和語體"
                 value={register}
                 onChange={(e) => {
                   const v = e.target.value as MalayRegister;
@@ -383,7 +383,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
               />
               <span>
                 被切開的句子，後半句開頭小寫
-                <small>一句話切成兩三句字幕時，後面幾句的馬來文照句子中間的寫法；關掉就每句都大寫開頭。</small>
+                <small>一句話切成兩三句字幕時，後面幾句的第二行照句子中間的寫法；關掉就每句都大寫開頭。</small>
               </span>
             </label>
           </div>
@@ -424,7 +424,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
           )}
           <PriceLine fn={costFor(model)} stats={stats} model={model} />
         </Field>
-        <Advanced title="翻譯風格" summary={useStandard ? "馬來文照 CCY 的寫法" : `${briefStyle(prompt1)}／${briefStyle(prompt2)}`}>
+        <Advanced title="翻譯風格" summary={useStandard ? "第二行照 CCY 的寫法" : `${briefStyle(prompt1)}／${briefStyle(prompt2)}`}>
           <div className="row">
             <Field label={`${lang1}的風格`}>
               <input value={prompt1} onChange={(e) => setPrompt1(e.target.value)} disabled={running} />
@@ -459,7 +459,7 @@ function SrtTranslate({ handoff, reopen }: { handoff: Handoff | null; reopen: Re
             </Field>
           )}
         </Advanced>
-        <NeedAiKey id={provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"} what="中文加馬來文可以" />
+        <NeedAiKey id={provider === "OpenAI" ? "openai" : provider === "Gemini" ? "google" : "anthropic"} what="做雙語可以" />
         <RunButton running={running} disabled={!file || !apiKey} need={!file ? "先放字幕檔" : "先填上面的 API Key"} onRun={start} onStop={() => abort.current?.abort()} label="開始翻譯" runningLabel="翻譯中…" />
         {(running || active.length > 0) && (
           <>
