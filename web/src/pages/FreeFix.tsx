@@ -32,7 +32,7 @@ function onlyLatin(text: string, cues: Cue[]): boolean {
 const LEFT = { free: "約 3 處", free3: "約 2.3 處", notes3: "約 1.9 處", better: "約 1.7 處", full: "約 0.8 處" };
 const minutes = (sec: number) => `${Math.max(1, Math.round(sec / 60))} 分鐘`;
 
-export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, panel = null, better, full, notes, onNotes, ask, knows, take, edited, paidFirst, onPaidFirst, tried, on, onTurn, extra, offer = true, warn, done }: {
+export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac = null, macBy, panel = null, better, full, notes, onNotes, ask, knows, take, edited, paidFirst, onPaidFirst, tried, on, onTurn, extra, offer = true, warn, done }: {
   id: string;
   file: File;
   cues: Cue[];
@@ -43,6 +43,8 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
   onStart?: () => void;
   /** 面板那台 Mac：裝了 Whisper 就請它一起聽 */
   mac?: PremiereLink | null;
+  /** 面板請別人聽的：名字（例如 OpenAI）；沒有就是 Mac 上加裝的那個 */
+  macBy?: string;
   /** 面板：做到哪裡跟它說一聲 */
   panel?: PremiereLink | null;
   /**
@@ -124,7 +126,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     if (mac && !second)
       void macEar(mac).then((e) => {
         installed.current = ["ready", "running", "done"].includes(e.state);
-        if (alive.current) setThree(installed.current);
+        if (alive.current) setThree(installed.current && !macBy); // 剩幾處錯是用 Mac 那個量的，別人的沒量過
       });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => ear.current?.abort(), []);
@@ -151,13 +153,13 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
     };
   }, [second, done, noteText]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /** 請 Mac 上加裝的那個聽。沒裝就什麼都不加；有裝但沒用到，把原因留在這一份裡 */
+  /** 請 Mac 上加裝的那個（或面板說的 macBy）聽。沒裝就什麼都不加；有裝但沒用到，把原因留在這一份裡 */
   async function askMac(signal: AbortSignal, onProgress: (v: number) => void): Promise<Pick<ChunkResult, "more" | "missed">> {
     if (!mac) return {};
     const stop = (macStop.current = new AbortController());
     const both = AbortSignal.any([signal, stop.signal]);
     const heard = await hearOnMac(mac, { signal: both, onProgress }).catch(() => "沒有回應");
-    if (Array.isArray(heard)) return { more: [{ name: "whisper", parts: heard }] };
+    if (Array.isArray(heard)) return { more: [{ name: macBy ?? "whisper", parts: heard }] };
     if (stop.signal.aborted && !signal.aborted) return { missed: "你沒有等它聽完" };
     // 剛打開的時候它說有裝，按下去卻問不到：不是沒裝，是面板不在了
     return heard || installed.current ? { missed: heard || "面板關掉了，或 Premiere 沒有回應" } : {};
@@ -493,7 +495,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
                   />
                   {onlyMac && (
                     <small>
-                      在等 Mac 上加裝的那個聽完，錯會少大約三成。{" "}
+                      {macBy ? `在等 ${macBy} 聽完，多一份可以對照。` : "在等 Mac 上加裝的那個聽完，錯會少大約三成。"}{" "}
                       <button type="button" className="link-btn" onClick={() => macStop.current?.abort()}>
                         不等它，先用聽好的
                       </button>
@@ -520,7 +522,7 @@ export default function FreeFix({ id, file, cues, second, onSecond, onStart, mac
                 <>
                   {second?.missed && !second.by && !direct && (
                     <small>
-                      這一份沒用到 Mac 上加裝的聽寫程式（{second.missed}），錯會多一點。
+                      這一份沒用到{macBy ? ` ${macBy}` : " Mac 上加裝的聽寫程式"}（{second.missed}），錯會多一點。
                       {mac && (
                         <button type="button" className="link-btn" onClick={() => void addMac()}>
                           再試一次

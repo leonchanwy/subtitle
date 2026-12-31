@@ -25,7 +25,8 @@
       "topic": "夜市吃一晚",
       "notes": { "title": "EP42 剪輯腳本", "text": "阿明：我們先吃炒粿條" },
       "color": "#32347C",
-      "way": "paid"
+      "way": "paid",
+      "second": "OpenAI"
     },
     "oldest": {
       "v": 1,

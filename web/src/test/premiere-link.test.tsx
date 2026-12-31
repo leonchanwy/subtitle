@@ -1107,6 +1107,34 @@ describe("從 Premiere 打開", () => {
         }
       }, 30000);
 
+      it("面板請別人再聽一遍（second）：不是這台 Mac 轉的也會去拿；畫面寫它的名字，不拿 Mac 量過的數字來說", async () => {
+        panel.job = { ...(panel.job as typeof JOB), from: "audit", second: "OpenAI" } as typeof panel.job;
+        mac = [{ state: "running", value: 0.3 }, heard];
+        await open();
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1, 9000);
+        await press(button(/複製(一次)?，打開 Claude/)[0]);
+        expect(board.split("\n").find((l) => l.includes("爺市"))).toMatch(/AB.*爺市.* ┃ C.*夜市吃飯/);
+        expect(text()).not.toContain("2.3 處錯");
+      }, 20000);
+
+      it("別人沒聽成：寫是誰、為什麼；沒有 second 的 Audit 草稿不會去問", async () => {
+        panel.job = { ...(panel.job as typeof JOB), from: "audit", second: "OpenAI" } as typeof panel.job;
+        mac = [{ state: "failed", text: "額度用完了" }];
+        await open();
+        await wait(() => text().includes("這一份沒用到 OpenAI（額度用完了），錯會多一點"), 9000);
+        act(() => root.unmount());
+        keepFile(null);
+        clearWork();
+        await workSaved();
+        sessionStorage.clear();
+        root = createRoot(container);
+        panel.job = { ...(panel.job as typeof JOB), from: "audit", second: undefined } as typeof panel.job;
+        const before = asks.length;
+        await open();
+        await wait(() => button(/複製(一次)?，打開 Claude/).length === 1, 9000);
+        expect(asks.slice(before).filter((a) => a.startsWith("more"))).toEqual([]);
+      }, 30000);
+
       it("瀏覽器先聽完：可以不等 Mac，聽好的那份留著用", async () => {
         mac = [{ state: "running", value: 0.2 }];
         await open();
