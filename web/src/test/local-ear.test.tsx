@@ -94,8 +94,26 @@ describe("第一次來、沒有 key", () => {
     expect(box.textContent).toContain("這 1 段聽不太懂");
     await act(async () => button("0:10–0:20")!.click());
     await wait(() => !!box.querySelector(".cue-list"));
+    // 上面才說有一段聽不懂，下面不能又說都沒有問題
+    const check = () => box.querySelector('[data-testid="check-panel"] summary')!.textContent;
+    expect(check()).toContain("寫法沒有找到問題；聽不懂或沒聽成的 1 段，要自己聽");
+    await act(async () => button("去下載")!.click());
+    await wait(() => !!box.querySelector('[aria-label="下載"]'));
+    expect(check()).toContain("要自己聽");
+    await act(async () => button("回去看字幕")!.click());
+    await wait(() => !!box.querySelector(".cue-list"));
     expect(box.querySelector(".cue-list")!.innerHTML).toContain("今天天氣很好");
     expect(asked.filter((u) => /^https?:/.test(u) && !u.includes("localhost"))).toEqual([]);
+  });
+
+  it("大半聽不懂：直說不能用，也說是哪幾段，點了跳過去", async () => {
+    hear = async () => heard({ odd: [{ from: 10, to: 28 }], most: true });
+    await open();
+    await act(async () => button("開始做字幕")!.click());
+    await wait(() => !!box.querySelector('[aria-label="看一遍"]'));
+    expect(box.textContent).toContain("大半聽不懂");
+    await act(async () => button("0:10–0:28")!.click());
+    await wait(() => !!box.querySelector(".cue-list"));
   });
 
   it("沒做成：說原因、還能怎麼辦，可以馬上再按", async () => {
@@ -139,6 +157,9 @@ describe("聽不懂的幾段", () => {
     expect(oddPieces(loud, [piece(0, 5, "오늘은날씨가좋아요", "ko")]).odd).toEqual([]);
     expect(oddPieces(new Float32Array(10 * S), [piece(0, 10, "", "zh")]).odd).toEqual([]);
     expect(oddPieces(loud, [piece(0, 10, "", "en"), piece(10, 20, zh, "zh")]).most).toBe(true);
+  });
+  it("不到一半聽不懂就不說大半：40 秒裡有 18 秒", () => {
+    expect(oddPieces(loud, [piece(0, 11, zh, "zh"), piece(11, 29, "리니티", "ko"), piece(29, 40, zh, "zh")])).toEqual({ odd: [{ from: 11 * S, to: 29 * S }], most: false });
   });
   it("只跑幾段：其他地方沒有聲音，時間不動", () => {
     const out = onlyRanges(loud, [{ start: 2, end: 3 }]);
