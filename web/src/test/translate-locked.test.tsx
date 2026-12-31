@@ -375,10 +375,10 @@ describe("翻譯頁：從影音轉字幕帶來 Episode", () => {
     await act(async () => button("鎖定全部原文")!.click());
     await wait(() => !!container.textContent?.includes("全部 4 句原文都鎖定了"));
     expect(container.textContent).toContain("雙語的中文行");
-    expect(container.textContent).toContain("這次要送 4 句：3 句寫中文行、3 句寫馬來文行");
+    expect(container.textContent).toContain("這次要送 4 句：3 句寫中文行、3 句寫第二行");
     await act(async () => button("開始翻譯")!.click());
     await wait(() => !!container.textContent?.includes("翻譯完成"));
-    expect(container.textContent).toContain("送模型翻了 3 句中文行、3 句馬來文行");
+    expect(container.textContent).toContain("送模型翻了 3 句中文行、3 句第二行");
     const preview = () => container.querySelector<HTMLTextAreaElement>("textarea.preview")!.value;
     expect(preview()).toContain("我想去巴剎買菜\nTerjemahan l0004");
     expect(preview()).toContain("我們今天去夜市\nTerjemahan l0001");

@@ -138,8 +138,8 @@ export function TranscribeDownloadStep({
               <p className="hint">放進 Premiere：檔案 &gt; 讀入，選下載的 SRT，再拖到時間軸、套上字幕樣式。</p>
               <Advanced title="其他格式" summary="全中文、原話、不加顏色、純文字">
                 <div className="srt-outputs">
-                  <div className="srt-output"><div><strong>全中文 SRT</strong><small>{zhIssues.missing ? `有 ${zhIssues.missing} 句講馬來文或英文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : "只有中文一行。"}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("zh")} disabled={translating}>下載全中文 SRT</button></div></div>
-                  <div className="srt-output"><div><strong>原話 SRT</strong><small>{zhMain ? "照實際講的話；外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，華文、馬來文、英文混著照寫。"}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("source")} disabled={translating}>下載原話 SRT</button></div></div>
+                  <div className="srt-output"><div><strong>全中文 SRT</strong><small>{zhIssues.missing ? `有 ${zhIssues.missing} 句不是講華文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : "只有中文一行。"}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("zh")} disabled={translating}>下載全中文 SRT</button></div></div>
+                  <div className="srt-output"><div><strong>原話 SRT</strong><small>{zhMain ? "照實際講的話；外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，混著講也照寫。"}</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("source")} disabled={translating}>下載原話 SRT</button></div></div>
                   <div className="srt-output"><div><strong>雙語 SRT（不加顏色）</strong><small>給 Premiere 以外的軟體用。</small></div><div className="actions"><button className="btn" onClick={() => downloadSrt("bilingual")} disabled={malay.missing > 0 || translating}>下載不加顏色的雙語 SRT</button></div></div>
                   <div className="srt-output"><div><strong>純文字</strong><small>全中文版，一句一行，沒有時間。</small></div><div className="actions"><button className="btn" onClick={() => downloadText(exportLinesList.filter((l) => l.source.trim()).map((l) => lineText(l, "zh")[0]).join("\n"), `${name}.txt`)}>下載純文字</button><CopyButton text={srt} label="複製全中文 SRT" /></div></div>
                 </div>
@@ -176,7 +176,7 @@ export function TranscribeDownloadStep({
                           <div>
                             <strong>{m === "zh" ? "全中文版" : "原話版"}</strong>{i === 0 && "（預設）"}
                             <small>
-                              {m === "source" ? (zhMain ? "外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，華文、馬來文、英文混著照寫。") : zhIssues.missing ? `有 ${zhIssues.missing} 句講馬來文或英文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : zhMain ? "就是你剛才校對的字幕。" : "講華文的照原文，講馬來文或英文的用中文意思。"}
+                              {m === "source" ? (zhMain ? "外語句留轉錄服務聽到的原文，沒有逐句校對過。" : "照實際講的話，混著講也照寫。") : zhIssues.missing ? `有 ${zhIssues.missing} 句不是講華文，還沒有中文意思；現在下載，這幾句會寫「${MISSING}原文」。` : zhMain ? "就是你剛才校對的字幕。" : "講華文的照原文，其他的用中文意思。"}
                               {m === "zh" && zhIssues.stale ? ` 有 ${zhIssues.stale} 句改過原文，翻譯要更新。` : ""}
                             </small>
                           </div>

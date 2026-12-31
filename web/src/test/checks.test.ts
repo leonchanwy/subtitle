@@ -144,7 +144,7 @@ describe("馬來文行的檢查", () => {
   it("對照表：中文有「小胖」，馬來文要寫 Lim Li；兩邊一樣的來賓名字不檢查", () => {
     const issues = runChecks([cue("小胖來了", "Xiao Pang sudah sampai"), cue("小胖來了", "Lim Li sudah sampai", 2, 3.5), cue("Zaza 來了", "Dia sudah sampai", 4, 5.5)], ccy, { pairs });
     expect(issues.map((x) => [x.i, x.kind])).toEqual([[0, "glossary"]]);
-    expect(issues[0].msg).toBe("「小胖」的馬來文要寫「Lim Li」");
+    expect(issues[0].msg).toBe("「小胖」的第二行要寫「Lim Li」");
   });
 
   it("華馬混講：講馬來文的句子照馬來文規則檢查，不算中文字數", () => {

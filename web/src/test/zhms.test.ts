@@ -280,7 +280,7 @@ describe("馬來文行不能有中文字", () => {
   });
   it("改不掉就標成要人看；講馬來文的原話不檢查", () => {
     const l = finishLines([c], [raw("Awak tahu maksud “絕了”?")], setup(), noGap);
-    expect(applyFixes([c], l, new Map(), setup(), noGap)[0].flags.map((f) => f.msg)).toEqual(["馬來文行還有中文字「絕了」"]);
+    expect(applyFixes([c], l, new Map(), setup(), noGap)[0].flags.map((f) => f.msg)).toEqual(["第二行還有中文字「絕了」"]);
     const m = cue("2", "saya nak 絕了", { lang: "ms" });
     expect(fixItems([m], finishLines([m], [null], setup(), noGap))).toEqual([]);
   });

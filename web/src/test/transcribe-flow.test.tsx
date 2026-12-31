@@ -361,7 +361,7 @@ describe("影音轉字幕：分步的流程（Claude 模式）", () => {
     expect(source).not.toContain("speaker");
     expect(source).not.toContain("〔待翻譯〕");
 
-    expect(container.textContent).toContain("有 1 句講馬來文或英文，還沒有中文意思");
+    expect(container.textContent).toContain("有 1 句不是講華文，還沒有中文意思");
     await clickText("下載全中文 SRT");
     const zh = await lastBlobText();
     expect(zh).toContain("〔待翻譯〕kau nak makan apa");
@@ -406,7 +406,7 @@ describe("影音轉字幕：一次寫定稿（CCY 長影片預設）", () => {
     expect([calls.eleven.length, calls.gemini, calls.openai.length, calls.listen.length, calls.judge.length]).toEqual([1, 0, 1, 0, 0]);
     // 一打開只列沒把握的那一句，顯示的是中文意思；這句講馬來文，但檢查時當中文看
     expect(container.textContent).toContain("AI 已經處理好 3 句，剩 1 句沒把握");
-    expect(container.textContent).not.toContain("馬來文標點");
+    expect(container.textContent).not.toContain("第二行標點");
     expect(cueTexts()).toEqual(["你要吃什麼？"]);
     const box = container.querySelector<HTMLInputElement>(".cue-text")!;
     await act(async () => box.focus());
