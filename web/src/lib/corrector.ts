@@ -3,6 +3,7 @@
 import { convertLinesToTraditional } from "./exactsub";
 import { kindKey } from "./presets";
 import { uniqueIds } from "./srt";
+import { noBlankRows } from "./twoRows";
 import { type ApiProvider, AuthenticationError, ClaudeRefusalError, claudeText, geminiText, isAuthError, isQuotaError, openaiClient } from "./llm";
 
 // gpt-4o 2027/1/14 停用，改用 OpenAI 目前的便宜模型
@@ -245,5 +246,5 @@ export function whichCues(cues: Pick<Cue, "index">[], ids: string[]): string {
 }
 
 export function buildSrt(cues: { start: string; end: string; content: string }[]): string {
-  return cues.map((c, i) => `${i + 1}\n${c.start} --> ${c.end}\n${c.content}\n`).join("\n");
+  return cues.map((c, i) => `${i + 1}\n${c.start} --> ${c.end}\n${noBlankRows(c.content)}\n`).join("\n");
 }

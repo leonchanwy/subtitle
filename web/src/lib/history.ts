@@ -8,6 +8,7 @@ import type { ReviewedCue } from "./review";
 import type { Subtitle, Translation } from "./srt";
 import { clear, countOf, estimateUsage, get, kvGet, kvSet, list, put, remove, sizeOf, type StorageUsage } from "./store";
 import { cuesToSrt } from "./transcribe";
+import { noBlankRows } from "./twoRows";
 import type { SavedWork } from "./work";
 import { savedSrt, textOf } from "./workSrt";
 import type { ScriptState } from "./script";
@@ -302,7 +303,7 @@ export function recordOutput(tool: "timesync" | "resize", sourceName: string, fi
 }
 
 export function correctedSrt(cues: CorrectedCue[], edits: Record<string, string>): string {
-  return cues.map((c, i) => `${i + 1}\n${c.start} --> ${c.end}\n${edits[c.index] ?? c.content}\n`).join("\n");
+  return cues.map((c, i) => `${i + 1}\n${c.start} --> ${c.end}\n${noBlankRows(edits[c.index] ?? c.content)}\n`).join("\n");
 }
 
 /** 字幕重建成 SRT（翻譯打開繼續時當作來源檔） */
