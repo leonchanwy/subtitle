@@ -36,7 +36,7 @@ channel?.addEventListener("message", (e: MessageEvent<string>) => {
     // 這邊還有沒存完的：先不動，存完會換成合起來的那份
     if (pending.has(e.data)) return;
     if (s) cache.set(e.data, s);
-    else cache.delete(e.data);
+    else if (!detour) cache.delete(e.data); // 退到別的地方存的時候找不到，多半是被另一個分頁搬回資料庫，不是刪了
     tell();
   });
 });
@@ -60,15 +60,18 @@ const save = (id: string): Promise<void> =>
     if (!todo) return;
     try {
       await alone(id, async () => {
-        const n = todo.changes.length;
+        let n = todo.changes.length;
         const base = todo.create ?? (await kvGet<Session>(PREFIX + id));
+        // 退到別的地方存的時候，另一個分頁會把它搬回資料庫：這裡找不到不是刪了，照畫面上這份（改的都在裡面）存回去。當成刪了，錄音也會跟著清掉
+        const moved = !base && detour ? cache.get(id) : undefined;
+        if (moved) n = todo.changes.length;
         // 別的分頁把這一場刪了：不要又把它寫回來
-        if (!base) {
+        if (!base && !moved) {
           pending.delete(id);
           cache.delete(id);
           return tell();
         }
-        const next = todo.changes.slice(0, n).reduce((s, f) => f(s), base);
+        const next = moved ?? todo.changes.slice(0, n).reduce((s, f) => f(s), base!);
         await kvSet(PREFIX + id, next);
         todo.changes.splice(0, n);
         delete todo.create;
@@ -108,7 +111,9 @@ async function bringBack() {
     const at = `atsub.store.kv.${PREFIX}`;
     for (const k of Object.keys(localStorage).filter((x) => x.startsWith(at))) {
       const s = JSON.parse(localStorage.getItem(k)!) as Session;
-      if (s?.v === 1 && goodId(s.id) && !(await kvGet(PREFIX + s.id))) await kvSet(PREFIX + s.id, s);
+      const old = await kvGet<Session>(PREFIX + s?.id);
+      // 兩邊都有就留比較新的：不能只因為資料庫有一份舊的，就把新的丟掉
+      if (s?.v === 1 && goodId(s.id) && (!old || s.updatedAt > old.updatedAt)) await kvSet(PREFIX + s.id, s);
       localStorage.removeItem(k);
     }
   } catch {

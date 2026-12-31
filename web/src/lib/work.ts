@@ -135,6 +135,8 @@ function setState(x: Partial<WorkState>) {
 /** 這個分頁什麼時候打開的：在這之後才存進來、又不是這一頁存的，就是別的分頁做的 */
 const openedAt = Date.now();
 let chain: Promise<unknown> = Promise.resolve();
+/** 資料庫裡的存檔讀過了沒有。還沒讀到、或讀失敗的時候，那一格裡可能有這一頁不知道的上一集 */
+let read = false;
 
 /** 背景寫入排隊進行，順序和呼叫的順序一樣 */
 function queue(fn: () => Promise<unknown>) {
@@ -170,6 +172,7 @@ export async function hydrateWork(): Promise<void> {
   try {
     const v = await kvGet<SavedWork>(WORK_KEY);
     if (valid(v)) stored = v;
+    read = true;
   } catch {
     // 讀不到就當作沒有
   }
@@ -178,6 +181,8 @@ export async function hydrateWork(): Promise<void> {
   if (best && !best.id) best = { ...best, id: newId() };
   if (best && best !== stored) {
     try {
+      // 讀得太慢，這一頁已經開始做別集：上一集還沒下載的先放進「紀錄」，不要直接蓋掉
+      if (stored && !stored.downloaded && stored.id !== best.id) await archiveWork(stored);
       await kvSet(WORK_KEY, best);
     } catch {
       // 寫不進去：舊的先留著，下次再搬
@@ -225,7 +230,7 @@ export function saveWork(w: Omit<SavedWork, "v" | "savedAt">): boolean {
       await letGo();
       // 別的分頁可能剛存了另一支影片，或改過這一頁做過的那一支：還沒下載的先放進「紀錄」再蓋
       const other = await kvGet<SavedWork>(WORK_KEY).catch(() => undefined);
-      if (valid(other) && other.id !== full.id && !other.downloaded && other.savedAt > (known.get(other.id)?.at ?? openedAt)) await archiveWork(other);
+      if (valid(other) && other.id !== full.id && !other.downloaded && ((!read && !known.has(other.id)) || other.savedAt > (known.get(other.id)?.at ?? openedAt))) await archiveWork(other);
       // 同一集在另一個分頁改過（這一頁是舊的）：先不要存，讓人選要哪一份
       if (await rivalOf(full)) return setState({ newer: true });
       // 另一個分頁花錢請人聽好了、這一頁還不知道：不要把付過錢的蓋掉

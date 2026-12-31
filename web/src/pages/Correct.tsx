@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Advanced, Alert, Field, FileDrop, PageHeader, PriceLine, Progress, RunButton, Section, Segmented, modelPrice, useLeaveWarning, useSrtStats } from "../components";
 import { NeedAiKey } from "../NeedAiKey";
 import { errorNote } from "../errorNote";
@@ -40,16 +40,31 @@ export default function Correct() {
   // 重送的時候人還可以繼續改字，存的時候要拿最新的
   const editsNow = useRef(edits);
   editsNow.current = edits;
-  // 存進「紀錄」：完成時和下載時（下載時連同手動改的地方）
-  const record = (c: CorrectedCue[], e: Record<string, string>, l: string[]) => void recordCorrect(name.current, c, e, `${provider} ${model}`, handoff?.preset, l).catch(() => {});
+  // 存進「紀錄」：完成時、手動改了字、下載時。從紀錄打開的沒有重做過，就留著當時用的服務
+  const record = (c: CorrectedCue[], e: Record<string, string>, l: string[]) => void recordCorrect(name.current, c, e, reopen && c === reopen.data.cues ? reopen.service : `${provider} ${model}`, handoff?.preset ?? reopen?.preset, l).catch(() => {});
   /** 畫面上這份結果的檔名：做好之後可能又選了別的檔 */
   const name = useRef(file?.name ?? "subtitle.srt");
   const abort = useRef<AbortController | null>(null);
+  /** 自己改過字：停手半秒就存；切到別頁這一頁會收掉，收掉之前也要存 */
+  const typed = useRef(false);
+  const saveNow = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!cues || !typed.current) return;
+    saveNow.current = () => {
+      saveNow.current = null;
+      record(cues, edits, left);
+    };
+    const t = setTimeout(() => saveNow.current?.(), 500);
+    return () => clearTimeout(t);
+  }, [cues, edits, left]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => saveNow.current?.(), []);
 
   const termList = () => terms.split("\n").map((t) => t.trim()).filter(Boolean);
 
   async function run() {
     if (!file || !apiKey) return;
+    saveNow.current?.();
+    typed.current = false;
     setError(null);
     setCues(null);
     setLeft([]);
@@ -213,7 +228,7 @@ export default function Correct() {
                     {unchecked.has(c.index) && "・AI 還沒檢查，只轉了繁體"}
                   </div>
                   <div className="change-orig">{c.original}</div>
-                  <textarea rows={2} value={edits[c.index] ?? c.content} onChange={(e) => setEdits({ ...edits, [c.index]: e.target.value })} />
+                  <textarea rows={2} value={edits[c.index] ?? c.content} onChange={(e) => ((typed.current = true), setEdits({ ...edits, [c.index]: e.target.value }), setDownloaded(false))} />
                 </div>
               ))}
             </Advanced>
