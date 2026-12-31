@@ -1,6 +1,7 @@
 // 鎖定原文和輸出：原文（照實際講的話）鎖定了才翻譯；鎖定後再改原文，中文和馬來文自動標成需要更新。
 // 三種 SRT（原話版、全中文版、雙語）都從同一份 LineRecord 產生，不重新呼叫模型。說話者不寫進字幕。
 import type { OutLang } from "../output";
+import { noBlankRows } from "../twoRows";
 import type { LineRecord, TranslatedLine } from "./types";
 
 /**
@@ -167,7 +168,7 @@ export function linesToSrt(lines: LineRecord[], mode: SrtMode, o: SrtOptions = {
   for (const l of lines) {
     if (!l.source.trim()) continue;
     n++;
-    const rows = lineText(l, mode, o).map((r) => (o.color ? `<font color=${o.color}>${r.trim()}</font>` : r));
+    const rows = lineText(l, mode, o).map(noBlankRows).filter(Boolean).map((r) => (o.color ? `<font color=${o.color}>${r.trim()}</font>` : r));
     out.push(`${n}\n${srtTime(l.start)} --> ${srtTime(l.end)}\n${rows.join("\n")}\n`);
   }
   return out.join("\n");
