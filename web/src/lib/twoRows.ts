@@ -8,8 +8,10 @@ const HAN = /\p{Script=Han}/u;
 export const hasRows = (cues: Rows[]): boolean => cues.some((c) => c.sub !== undefined);
 /** 兩行都刪光了：這句不要了 */
 export const isBlank = (c: Rows): boolean => !c.text.trim() && !c.sub?.trim();
+/** 一句字幕中間的空行拿掉：SRT 用空行分句，留著的話，別的軟體讀到空行就斷，後面的字不見 */
+export const noBlankRows = (s: string): string => s.split(/\r\n?|\n/).filter((r) => r.trim()).join("\n");
 /** 寫進 SRT 的字：空的那行不寫，不然空行會把後面切掉 */
-export const rowsText = (c: Rows): string => (c.sub === undefined ? c.text : [c.text, c.sub].map((r) => r.trim()).filter(Boolean).join("\n"));
+export const rowsText = (c: Rows): string => (c.sub === undefined ? noBlankRows(c.text) : [c.text, c.sub].map((r) => r.trim()).filter(Boolean).join("\n"));
 
 /** 一段字裡換行的 → 上下兩格。有一句兩行，整份就都當兩行的 */
 export function toRows<T extends Rows>(cues: T[]): T[] {

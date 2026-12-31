@@ -1,29 +1,36 @@
 /* Audit 網頁版：安靜、清楚的工具介面。淺色和深色都支援。 */
 :root {
-  --bg: #f7f7f8;
+  --bg: #f1f6fb;
   --panel: #ffffff;
-  --panel-2: #f3f3f5;
-  --text: #17171c;
-  --muted: #6b6b76;
-  --faint: #6f6f7a;
-  --border: #e7e7ea;
-  --border-strong: #d6d6dc;
-  --accent: #5b4cf0;
-  --accent-hover: #4b3ce0;
-  --accent-soft: #efedfe;
-  --accent-text: #4a3bd6;
+  --panel-2: #eef3f8;
+  --text: #16263d;
+  --muted: #4b5d76;
+  --faint: #5a6b82;
+  --border: #e1e8f0;
+  --border-strong: #cdd8e4;
+  --accent: #1d68ab;
+  --accent-hover: #17568f;
+  --accent-soft: #e2f0fd;
+  --accent-text: #175891;
   --ok: #157f3b;
   --ok-bg: #e8f6ed;
   --warn: #8a5300;
   --warn-bg: #fff6e0;
   --err: #b42318;
   --err-bg: #fdecea;
-  --info-bg: #eef4ff;
-  --info: #1d4ed8;
+  --info-bg: #e6f1fc;
+  --info: #175891;
   --mark: #c2255c;
   --mark-bg: #fdeef4;
+  /* 藍底上的字；接下來要按的那一顆（深藍）和上面的字 */
+  --on-accent: #ffffff;
+  --primary: #16263d;
+  --primary-hover: #24395a;
+  --on-primary: #ffffff;
+  /* 可以按的是圓的，裝東西的 14，填字的 9 */
+  --pill: 999px;
   --radius: 14px;
-  --radius-sm: 10px;
+  --radius-sm: 9px;
   --shadow: 0 1px 2px rgba(16, 16, 24, 0.04), 0 1px 3px rgba(16, 16, 24, 0.06);
   --shadow-lg: 0 24px 48px -12px rgba(16, 16, 24, 0.25);
   --sidebar: 248px;
@@ -31,28 +38,32 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e0e11;
-    --panel: #17171b;
-    --panel-2: #1f1f24;
+    --bg: #18181b;
+    --panel: #222226;
+    --panel-2: #2a2a30;
     --text: #ececf1;
-    --muted: #a0a0ab;
-    --faint: #8f8f9a;
-    --border: #2a2a31;
-    --border-strong: #3a3a42;
-    --accent: #7c6ff7;
-    --accent-hover: #8d82f8;
-    --accent-soft: #24213f;
-    --accent-text: #b3aaff;
-    --ok: #5ad38a;
+    --muted: #a8a8b5;
+    --faint: #a0a0ad;
+    --border: #2e2e36;
+    --border-strong: #44444e;
+    --accent: #6cc4ff;
+    --on-accent: #06202f;
+    --primary: #6cc4ff;
+    --primary-hover: #8dd1ff;
+    --on-primary: #06202f;
+    --accent-hover: #8dd1ff;
+    --accent-soft: #22323f;
+    --accent-text: #8dd1ff;
+    --ok: #5fd39a;
     --ok-bg: #11271a;
-    --warn: #f2c264;
+    --warn: #ffb866;
     --warn-bg: #2b2210;
     --mark: #f783ac;
     --mark-bg: #3a1726;
-    --err: #ff8f86;
+    --err: #f58f97;
     --err-bg: #34161a;
-    --info-bg: #15203a;
-    --info: #9bb8ff;
+    --info-bg: #1c2a36;
+    --info: #8dd1ff;
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, 0.6);
   }
@@ -145,8 +156,8 @@ nav {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 10px;
-  border-radius: 8px;
+  padding: 4px 12px 4px 6px;
+  border-radius: var(--pill);
   color: var(--text);
   text-decoration: none;
   font-size: 14px;
@@ -160,8 +171,56 @@ nav {
   font-weight: 600;
 }
 .nav-icon {
-  width: 20px;
-  text-align: center;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: var(--tool-soft, var(--panel-2));
+  color: var(--tool, var(--muted));
+}
+/* 每個工具一個冰棒色，跟 Premiere 面板、過檔 app 同一套：只用在圖示，不當狀態 */
+[data-tool="transcribe"],
+[data-tool="resize"] {
+  --tool: #1d68ab;
+  --tool-soft: rgba(79, 181, 255, 0.2);
+}
+[data-tool="clips"] {
+  --tool: #6a48d7;
+  --tool-soft: rgba(157, 128, 255, 0.2);
+}
+[data-tool="translate"],
+[data-tool="live"] {
+  --tool: #a86400;
+  --tool-soft: rgba(255, 177, 47, 0.24);
+}
+[data-tool="correct"] {
+  --tool: #c02c50;
+  --tool-soft: rgba(255, 125, 151, 0.2);
+}
+[data-tool="sync"] {
+  --tool: #16764a;
+  --tool-soft: rgba(79, 203, 141, 0.22);
+}
+@media (prefers-color-scheme: dark) {
+  [data-tool="transcribe"],
+  [data-tool="resize"] {
+    --tool: #4fb5ff;
+  }
+  [data-tool="clips"] {
+    --tool: #b09aff;
+  }
+  [data-tool="translate"],
+  [data-tool="live"] {
+    --tool: #ffb12f;
+  }
+  [data-tool="correct"] {
+    --tool: #ff7d97;
+  }
+  [data-tool="sync"] {
+    --tool: #4fcb8d;
+  }
 }
 .sidebar-foot {
   display: flex;
@@ -205,7 +264,7 @@ nav {
   align-items: center;
   padding: 1px 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   background: var(--panel-2);
   color: var(--muted);
@@ -245,28 +304,27 @@ nav {
   min-height: 38px;
   padding: 8px 16px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--pill);
   background: var(--panel);
   color: var(--text);
   font-weight: 600;
   font-size: 14px;
   text-decoration: none;
-  transition: background 0.15s, border-color 0.15s, transform 0.05s;
+  transition: background 0.12s, border-color 0.12s, transform 0.12s;
 }
 .btn:hover:not(:disabled) {
   background: var(--panel-2);
 }
 .btn:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: scale(0.97);
 }
 .btn.primary {
   border-color: transparent;
-  background: var(--accent);
-  color: #fff;
-  box-shadow: 0 1px 2px rgba(91, 76, 240, 0.3);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 .btn.primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--primary-hover);
 }
 .btn.big {
   min-height: 46px;
@@ -342,10 +400,8 @@ nav {
   flex: none;
   width: 44px;
   height: 44px;
-  border-radius: 12px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
+  border-radius: 14px;
+  background: linear-gradient(var(--tool-soft, transparent), var(--tool-soft, transparent)), var(--panel);
   font-size: 22px;
 }
 .page-header h1 {
@@ -360,7 +416,7 @@ nav {
 }
 .card {
   background: var(--panel);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--radius);
   padding: 20px 22px;
   margin-bottom: 14px;
@@ -388,7 +444,7 @@ nav {
   border-radius: 50%;
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 700;
 }
 
@@ -414,7 +470,7 @@ input,
 select,
 textarea {
   font: inherit;
-  font-size: 14.5px;
+  font-size: 14px;
   color: var(--text);
   background: var(--panel);
   border: 1px solid var(--border-strong);
@@ -453,7 +509,7 @@ textarea {
 }
 .hint {
   color: var(--faint);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
 }
 .check {
@@ -467,7 +523,7 @@ textarea {
 .check small {
   display: block;
   color: var(--faint);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .segmented {
   display: inline-flex;
@@ -497,7 +553,7 @@ textarea {
 }
 .seg-sub {
   display: block;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted);
 }
@@ -516,7 +572,7 @@ textarea {
 }
 .price-line {
   margin: 6px 0 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -636,7 +692,7 @@ textarea {
 /* 對方原本的訊息，收起來 */
 .error-raw {
   margin-top: 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 .error-raw summary {
@@ -702,7 +758,7 @@ textarea {
 .progress > div {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #7c6ff7, var(--accent));
+  background: var(--accent);
   transition: width 0.3s;
 }
 .log {
@@ -764,7 +820,7 @@ textarea {
 table.cues {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: 14px;
 }
 table.cues th,
 table.cues td {
@@ -828,7 +884,7 @@ table.cues tr:last-child td {
 }
 .provider small {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .provider-note {
   margin: 12px 0 0;
@@ -859,7 +915,13 @@ table.cues tr:last-child td {
 
 /* ---------- 首頁 ---------- */
 .hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(100vh - 190px);
   padding: 8px 0 28px;
+  text-align: center;
 }
 .hero-kicker {
   display: inline-flex;
@@ -888,7 +950,7 @@ table.cues tr:last-child td {
   padding: 14px 16px;
   border-radius: var(--radius);
   background: var(--panel-2);
-  font-size: 13.5px;
+  font-size: 14px;
   color: var(--muted);
 }
 .feature strong {
@@ -946,7 +1008,7 @@ table.cues tr:last-child td {
 .drawer-head p {
   margin: 4px 0 0;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: 14px;
 }
 .drawer-head .icon-btn {
   margin-left: auto;
@@ -978,7 +1040,7 @@ table.cues tr:last-child td {
 .key-label small {
   flex-basis: 100%;
   color: var(--faint);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .key-input {
   position: relative;
@@ -987,7 +1049,7 @@ table.cues tr:last-child td {
 .key-input input {
   padding-right: 64px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13.5px;
+  font-size: 14px;
 }
 .key-input .ghost {
   position: absolute;
@@ -1070,7 +1132,7 @@ table.cues tr:last-child td {
 .solo-path .now > span {
   border-color: var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .solo-path .done > span {
   border-color: var(--ok);
@@ -1203,7 +1265,7 @@ table.cues th:nth-child(3) {
   gap: 4px;
   padding: 1px 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   background: var(--panel-2);
   color: var(--muted);
@@ -1229,7 +1291,7 @@ table.cues th:nth-child(3) {
 .key-msg {
   display: block;
   margin-top: 5px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .key-msg.invalid {
   color: var(--err);
@@ -1243,7 +1305,7 @@ table.cues th:nth-child(3) {
   background: linear-gradient(135deg, #fff1e6, #ffe4f0);
   color: #b4234d;
   margin-left: 6px;
-  font-size: 10.5px;
+  font-size: 12px;
   letter-spacing: 0.03em;
   vertical-align: middle;
 }
@@ -1301,11 +1363,11 @@ table.cues th:nth-child(3) {
   align-items: center;
   gap: 6px;
   font-weight: 600;
-  font-size: 14.5px;
+  font-size: 14px;
 }
 .preset small {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
 }
 .preset-rules {
@@ -1315,7 +1377,7 @@ table.cues th:nth-child(3) {
   margin-top: 6px;
 }
 .chip {
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--panel-2);
@@ -1342,7 +1404,7 @@ table.cues th:nth-child(3) {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   min-width: 150px;
 }
@@ -1495,7 +1557,7 @@ table.cues th:nth-child(3) {
   border-left: 1px dashed rgba(255, 120, 120, 0.8);
 }
 .safe-area span {
-  font-size: 10.5px;
+  font-size: 12px;
   color: #ffd1d1;
   padding: 4px 6px;
   margin-bottom: 18%;
@@ -1522,7 +1584,7 @@ table.cues th:nth-child(3) {
   gap: 10px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
-  font-size: 13.5px;
+  font-size: 14px;
 }
 .cue-panel-head .hint {
   margin: 0;
@@ -1560,7 +1622,7 @@ table.cues th:nth-child(3) {
 .cue-meta {
   display: flex;
   flex-direction: column;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--faint);
   font-variant-numeric: tabular-nums;
   line-height: 1.35;
@@ -1578,7 +1640,7 @@ table.cues th:nth-child(3) {
   background: transparent;
   padding: 5px 7px;
   border-radius: 7px;
-  font-size: 14.5px;
+  font-size: 14px;
   color: var(--text);
   min-width: 0;
 }
@@ -1588,7 +1650,7 @@ table.cues th:nth-child(3) {
 /* 雙語字幕的第二行：貼著上面那行，小一號，看得出是同一句 */
 .cue-text.sub {
   margin-top: -4px;
-  font-size: 13.5px;
+  font-size: 14px;
   color: var(--muted);
 }
 .cue-text.sub:focus {
@@ -1626,7 +1688,7 @@ table.cues th:nth-child(3) {
 .result-note {
   margin: -4px 0 0;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: 14px;
 }
 @media (max-width: 860px) {
   .preview-wrap.vertical {
@@ -1667,7 +1729,7 @@ table.cues th:nth-child(3) {
   padding: 14px 16px;
   border-radius: var(--radius-sm);
   background: var(--panel-2);
-  font-size: 13.5px;
+  font-size: 14px;
 }
 .next-title {
   margin: 0 0 6px;
@@ -1770,14 +1832,14 @@ table.cues th:nth-child(3) {
 }
 .kind-card.selected .kind-icon {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .kind-card strong {
-  font-size: 15.5px;
+  font-size: 15px;
 }
 .kind-card small {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .kind-check {
   position: absolute;
@@ -1787,7 +1849,7 @@ table.cues th:nth-child(3) {
   height: 22px;
   border-radius: 50%;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1909,7 +1971,7 @@ table.cues th:nth-child(3) {
     flex-direction: column;
     gap: 4px;
     padding: 8px 4px;
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .compact-row {
     grid-template-columns: 1fr;
@@ -2022,7 +2084,7 @@ table.cues th:nth-child(3) {
 .switch-row small {
   display: block;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .provider-list.compact {
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -2057,7 +2119,7 @@ kbd {
   align-items: center;
   gap: 6px 14px;
   margin-top: 10px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 .key-hints-actions {
@@ -2071,7 +2133,7 @@ kbd {
   color: var(--text);
   border-radius: 999px;
   padding: 4px 11px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -2142,7 +2204,7 @@ kbd {
 }
 .check-box {
   padding: 2px 8px 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 .check-box p,
@@ -2222,7 +2284,7 @@ kbd {
   background: none;
   color: var(--muted);
   padding: 5px 10px;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -2263,7 +2325,7 @@ kbd {
   padding: 22px 14px;
   text-align: center;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: 14px;
 }
 @media (max-width: 860px) {
   .cue-main {
@@ -2281,7 +2343,7 @@ kbd {
     padding: 8px 2px;
   }
   .stepper-label {
-    font-size: 11.5px;
+    font-size: 12px;
   }
 }
 .media-error {
@@ -2300,7 +2362,7 @@ kbd {
 .cost-line small,
 .cost-parts {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 p.cost-line {
   color: var(--muted);
@@ -2312,7 +2374,7 @@ p.cost-line {
   background: var(--accent-soft);
   color: var(--accent-text);
   font-weight: 700;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .cue-row:has(.cue-text:focus) {
   background: var(--panel);
@@ -2355,7 +2417,7 @@ p.cost-line {
   border: 1px solid var(--border);
   background: var(--panel-2);
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1;
   padding: 3px 6px;
@@ -2769,16 +2831,16 @@ button.check-item:hover {
   color: var(--text);
 }
 .scan-status {
-  font-size: 12.5px;
+  font-size: 13px;
   margin: 6px 0;
 }
 .scan-status .link-btn {
   margin: 0 0 0 8px;
   padding: 0;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .auto-cut-msg {
-  font-size: 12.5px;
+  font-size: 13px;
   margin: 6px 0 0;
   color: var(--muted, #888);
 }
@@ -2788,7 +2850,7 @@ button.check-item:hover {
 .auto-cut-msg .link-btn {
   margin: 0;
   padding: 0;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 /* ---------- 鍵盤快速校對：速度、時間軸標記、之後回來看、各家版本 ---------- */
@@ -2805,7 +2867,7 @@ button.check-item:hover {
   gap: 4px;
 }
 .speed-label {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   margin-right: 2px;
 }
@@ -2854,7 +2916,7 @@ button.check-item:hover {
 }
 .proof-msgs {
   margin-top: 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 .proof-msg {
@@ -2879,7 +2941,7 @@ button.check-item:hover {
   border-radius: 999px;
   background: var(--mark);
   color: #fff;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1.6;
 }
@@ -2893,7 +2955,7 @@ button.check-item:hover {
   align-items: baseline;
   padding: 8px 12px;
   border-top: 1px solid var(--border);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 
@@ -2965,7 +3027,7 @@ button.check-item:hover {
 .cost-more summary {
   cursor: pointer;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .cost-more p {
   margin: 6px 0 2px;
@@ -3180,7 +3242,8 @@ button.check-item:hover {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
-  margin: 22px 0;
+  width: 100%;
+  margin: 22px 0 28px;
   padding: 0;
   list-style: none;
 }
@@ -3188,10 +3251,10 @@ button.check-item:hover {
   display: grid;
   justify-items: center;
   gap: 4px;
-  padding: 22px 14px;
-  border: 1px solid var(--border);
+  padding: 28px 16px 26px;
   border-radius: var(--radius);
   background: var(--panel);
+  box-shadow: var(--shadow);
   text-align: center;
 }
 .hero-steps small {
@@ -3200,12 +3263,29 @@ button.check-item:hover {
 .hero-icon {
   display: grid;
   place-items: center;
-  width: 60px;
-  height: 60px;
-  margin-bottom: 6px;
-  border-radius: 50%;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 10px;
+  border-radius: 20px;
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+/* 三步各一個顏色，跟過檔 app 的冰棒一樣；只用在圖示，不當狀態 */
+.hero-steps li:nth-child(1) .hero-icon {
+  background: rgba(255, 177, 47, 0.22);
+  color: #b26a00;
+}
+.hero-steps li:nth-child(3) .hero-icon {
+  background: rgba(79, 203, 141, 0.22);
+  color: #16764a;
+}
+@media (prefers-color-scheme: dark) {
+  .hero-steps li:nth-child(1) .hero-icon {
+    color: #ffb12f;
+  }
+  .hero-steps li:nth-child(3) .hero-icon {
+    color: #4fcb8d;
+  }
 }
 .hero-go {
   min-height: 54px;
@@ -3291,7 +3371,7 @@ button.check-item:hover {
   line-height: 1.4;
 }
 .page-icon {
-  color: var(--accent-text);
+  color: var(--tool, var(--accent-text));
 }
 .view-switch {
   margin-left: auto;
@@ -3436,7 +3516,7 @@ button.check-item:hover {
   display: block;
   margin-top: 6px;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 400;
 }
 /* 按鍵用樣式畫：按鈕念出來還是「開始看」 */
@@ -3584,7 +3664,7 @@ button.watch-line:hover {
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .watch-side:hover:not(:disabled) {
   background: var(--panel);
@@ -3600,7 +3680,7 @@ button.watch-line:hover {
   gap: 4px 16px;
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 @media (max-width: 860px) {
   .watch-keys {
@@ -4087,7 +4167,7 @@ button.watch-line:hover {
 }
 .highlights .ask-claude li.now::before {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .highlights .ask-claude li .btn {
   justify-content: center;
@@ -4145,7 +4225,7 @@ button.watch-line:hover {
 }
 .highlights .guess.hot {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .like {
   margin-top: 12px;
@@ -4211,7 +4291,7 @@ button.watch-line:hover {
 }
 .clip-parts button.on {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .clip-lines {
   max-height: 46vh;
@@ -4351,7 +4431,7 @@ button.watch-line:hover {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .watch-skip:hover:not(:disabled) {
   color: var(--accent-text);
@@ -4455,7 +4535,7 @@ button.watch-line:hover {
 }
 .output-card small {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 .output-card:hover:not(:disabled) {
   border-color: var(--accent);
@@ -4878,4 +4958,39 @@ button.watch-line:hover {
   .view-tab {
     min-height: 38px;
   }
+}
+
+/* 捲軸和下拉箭頭：細的，跟面板、審片網頁一樣 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--pill);
+  background-color: var(--border-strong);
+  background-clip: content-box;
+}
+select:not([multiple]) {
+  padding-right: 34px;
+  -webkit-appearance: none;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23808a99' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn {
+    transition: none;
+  }
+  .btn:active:not(:disabled) {
+    transform: none;
+  }
+}
+.alert + .preview-wrap {
+  margin-top: 14px;
 }

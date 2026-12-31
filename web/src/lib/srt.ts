@@ -1,5 +1,6 @@
 // SRT 讀取與輸出，邏輯對應 SubtitleX 的 SubtitleProcessor
 import type { Episode } from "./pipeline/types";
+import { noBlankRows } from "./twoRows";
 
 export type Subtitle = { id: string; timestamp: string; text: string };
 
@@ -76,7 +77,7 @@ export function formatSrt(
 ): string {
   const output: string[] = [];
   // CCY 定稿字幕每一行都包一層字色（Premiere 等軟體會讀）
-  const paint = (text: string) => (color ? text.split("\n").map((l) => `<font color=${color}>${l.trim()}</font>`).join("\n") : text);
+  const paint = (text: string) => (color ? noBlankRows(text).split("\n").map((l) => `<font color=${color}>${l.trim()}</font>`).join("\n") : noBlankRows(text));
   subtitles.forEach((sub, i) => {
     const t: Translation =
       translations[i] ?? ({ original: sub.text, [lang1]: MISSING_MARKER_ZH, [lang2 ?? ""]: MISSING_MARKER_EN } as Translation);
@@ -101,7 +102,7 @@ export const ORIGINAL_ROW = "原文";
  * 某句沒有翻好就寫缺失標記；給 color 就每行包一層字色（CCY 定稿的深藍字）。
  */
 export function formatSrtRows(subtitles: Subtitle[], translations: (Translation | null | undefined)[], rows: string[], color?: string): string {
-  const paint = (text: string) => (color ? text.split("\n").map((l) => `<font color=${color}>${l.trim()}</font>`).join("\n") : text);
+  const paint = (text: string) => (color ? noBlankRows(text).split("\n").map((l) => `<font color=${color}>${l.trim()}</font>`).join("\n") : noBlankRows(text));
   return subtitles
     .map((sub, i) => {
       const t = translations[i];

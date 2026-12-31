@@ -263,7 +263,7 @@ export default function App() {
                 <div className="nav-title">{g.label}</div>
                 {ROUTES.filter((r) => r.group === g.id).map((r) => (
                   <a key={r.path} href={r.path === "transcribe" && path !== "transcribe" && runState === "done" ? "#/transcribe/2" : `#/${r.path}`} className={path === r.path ? "active" : ""} aria-current={path === r.path ? "page" : undefined}>
-                    <span className="nav-icon" aria-hidden>
+                    <span className="nav-icon" data-tool={r.path} aria-hidden>
                       {r.icon}
                     </span>
                     {r.label}
@@ -290,7 +290,7 @@ export default function App() {
           </div>
         </aside>
       )}
-      <main className="content">
+      <main data-tool={path} className="content">
         {/* 字幕做到一半切到別頁：那一頁留在背景跑完，付過錢的結果才不會不見 */}
         {(path === "transcribe" || runState === "running" || runState === "failed") && (
           <div hidden={path !== "transcribe"}>
