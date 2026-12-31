@@ -546,13 +546,13 @@ export const CCY_MALAY_STYLE = "自然好懂的馬來西亞馬來文，寫意思
 export function downloadFormats(lang1: string, lang2: string, mixed = false, zhMs = false): DownloadFormat[] {
   if ((mixed || zhMs) && [lang1, lang2].includes("馬來語") && [lang1, lang2].includes("繁體中文")) {
     return [
-      { label: `CCY 雙語${mixed ? "（華馬混講）" : ""}：上中文、下馬來文（深藍字）`, type: "dual_lang", l1: "繁體中文", l2: "馬來語", color: CCY_COLOR },
-      { label: "上中文、下馬來文", type: "dual_lang", l1: "繁體中文", l2: "馬來語" },
+      { label: `CCY 雙語${mixed ? "（華馬混講）" : ""}（深藍字）`, type: "dual_lang", l1: "繁體中文", l2: "馬來語", color: CCY_COLOR },
+      { label: "雙語（不加顏色）", type: "dual_lang", l1: "繁體中文", l2: "馬來語" },
       { label: "只有中文", type: "single", l1: "繁體中文" },
       { label: "只有馬來文", type: "single", l1: "馬來語" },
     ];
   }
-  const ccy: DownloadFormat[] = [lang1, lang2].includes("馬來語") ? [{ label: "CCY 雙語：原文 + 馬來語（深藍字）", type: "bilingual", l1: "馬來語", color: CCY_COLOR }] : [];
+  const ccy: DownloadFormat[] = [lang1, lang2].includes("馬來語") ? [{ label: "CCY 雙語：原文在上（深藍字）", type: "bilingual", l1: "馬來語", color: CCY_COLOR }] : [];
   return [
     ...ccy,
     { label: `原文 + ${lang1}`, type: "bilingual", l1: lang1 },

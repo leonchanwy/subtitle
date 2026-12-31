@@ -16,7 +16,7 @@ describe("字幕要什麼語言", () => {
     localStorage.setItem("atsub.output.long", '{"kind":"to","lang":"xx","withZh":true}');
     expect(loadOutput("long")).toEqual({ kind: "source" });
     expect(isOutput(null)).toBe(false);
-    expect([{ kind: "source" }, { kind: "zh" }, { kind: "to", lang: "ja", withZh: true }, { kind: "to", lang: "ms", withZh: false }].map((o) => outputName(o as never))).toEqual(["原文", "中文", "中文＋日文", "馬來文"]);
+    expect([{ kind: "source" }, { kind: "zh" }, { kind: "to", lang: "ja", withZh: true }, { kind: "to", lang: "ms", withZh: false }].map((o) => outputName(o as never))).toEqual(["原文", "中文", "雙語（日文）", "馬來文"]);
   });
   it("AI 怎麼寫：要原文就照講的語言；要中文或翻譯先寫成中文，CCY 用自己的規則、其他不套 CCY 的規則", () => {
     const ccy = getPreset("ccy-long");

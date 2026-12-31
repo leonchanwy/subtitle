@@ -122,7 +122,7 @@ describe("短影片的兩個風格", () => {
     expect(container.textContent).toContain("創作短片");
     expect(container.textContent).toContain("節目短片");
     await clickText("節目短片");
-    expect(container.textContent).toContain("寫法、斷句、馬來文都照 CCY 長影片");
+    expect(container.textContent).toContain("寫法、斷句、雙語都照 CCY 長影片");
     expect(localStorage.getItem("atsub.preset")).toBe("short-show");
     expect(container.textContent).toContain("量自最近 10 支節目短片");
     expect(field("規則：小字字級").value).toBe("46");

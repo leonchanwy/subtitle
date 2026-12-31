@@ -243,7 +243,7 @@ export const PRESETS: Preset[] = [
     writing: "ccy",
     kind: "long",
     label: "CCY 長影片",
-    desc: "中文在上、馬來文在下；中文最多 14 字、停頓用空格、問句用全形？",
+    desc: "雙語字幕；中文最多 14 字、停頓用空格、問句用全形？",
     ...CCY_STYLE,
     aiStyle: "youtube",
   },
@@ -307,7 +307,7 @@ export const PRESETS: Preset[] = [
     kind: "short",
     label: "節目短片",
     pickLabel: "節目短片",
-    desc: "從 CCY 長片剪出來的：寫法、斷句、馬來文都照 CCY 長影片，字的大小和位置照短片",
+    desc: "從 CCY 長片剪出來的：寫法、斷句、雙語都照 CCY 長影片，字的大小和位置照短片",
     source:
       "寫法和斷句照兩集 CCY 定稿：從兩集各剪三段一分鐘來比，和定稿的字差從 18.8% 降到 11.6%（2026-12-22）。字級和位置量自最近 10 支節目短片的截圖，數字會有幾 px 誤差：字約佔畫面寬 4.3%（46 px）；中心在由上往下約 64%（y 1229）；底框不固定。全部可以改。",
     ...CCY_STYLE,
